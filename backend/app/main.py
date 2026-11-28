@@ -529,8 +529,16 @@ async def lifespan(app: FastAPI):
                 app.state.audio_analyzer.process_chunk(audio_data), _PROCESS_TIMEOUT_S
             )
 
-        def on_audio_chunk(audio_data):
-            """Process captured system audio through the analysis pipeline."""
+        def on_audio_chunk(audio_data, sample_rate=None, source="live"):
+            """Process captured system audio through the analysis pipeline.
+
+            The built-in demo track calls this too (source="demo", with its
+            own sample rate); while it plays, the live device's chunks are
+            dropped here, so exactly one source feeds the analyser.
+            """
+            demo = getattr(app.state, "demo_track", None)
+            if demo is not None and not demo.admits(source):
+                return
             pending_since = _processing[0]
             if pending_since is not None:
                 if time.monotonic() - pending_since < 2 * _PROCESS_TIMEOUT_S:
@@ -539,8 +547,9 @@ async def lifespan(app: FastAPI):
             if not (app.state.audio_analyzer and app.state.effects_engine):
                 return
             try:
-                capture = getattr(app.state, "audio_capture", None)
-                sample_rate = getattr(capture, "sample_rate", None)
+                if sample_rate is None:
+                    capture = getattr(app.state, "audio_capture", None)
+                    sample_rate = getattr(capture, "sample_rate", None)
                 _loop = app.state._audio_loop
                 if _loop and _loop.is_running():
                     _processing[0] = time.monotonic()
@@ -589,6 +598,15 @@ async def lifespan(app: FastAPI):
                 _processing[0] = None
 
         app.state._audio_loop = asyncio.get_event_loop()
+        # The built-in demo track, for a venue with no DJ feed plugged in yet.
+        # Rendered lazily on first start; plays into the same handler.
+        from app.services.audio.demo_track import DemoTrackSource
+
+        app.state.demo_track = DemoTrackSource(
+            on_audio_chunk,
+            sample_rate=settings.AUDIO_SAMPLE_RATE,
+            chunk_size=settings.AUDIO_CHUNK_SIZE,
+        )
         app.state.audio_capture = SystemAudioCapture(
             sample_rate=settings.AUDIO_SAMPLE_RATE,
             chunk_size=settings.AUDIO_CHUNK_SIZE,
@@ -654,6 +672,8 @@ async def lifespan(app: FastAPI):
         app.state._audio_start_task.cancel()
     if hasattr(app.state, 'broadcast_task') and app.state.broadcast_task:
         app.state.broadcast_task.cancel()
+    if getattr(app.state, 'demo_track', None) is not None:
+        app.state.demo_track.stop()
     if hasattr(app.state, 'audio_capture') and app.state.audio_capture:
         app.state.audio_capture.stop()
     print("Shutting down Intelligent Lighting System...")

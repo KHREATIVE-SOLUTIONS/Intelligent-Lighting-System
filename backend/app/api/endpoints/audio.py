@@ -432,6 +432,66 @@ async def stop_capture(request: Request):
     return {"status": "stopped"}
 
 
+# === Built-in demo track (no DJ feed connected) ===
+
+def _demo_status(request: Request) -> dict:
+    demo = getattr(request.app.state, "demo_track", None)
+    capture = getattr(request.app.state, "audio_capture", None)
+    status = demo.get_status() if demo is not None else {"playing": False}
+    status["available"] = demo is not None
+    live = bool(capture is not None and capture.is_running)
+    status["live_running"] = live
+    status["live_device"] = capture.device_name if live else None
+    # Where the analyser is listening right now.
+    status["feeding"] = "demo" if status.get("playing") else ("live" if live else None)
+    return status
+
+
+@router.get("/demo/status")
+async def get_demo_status(request: Request):
+    """Whether the built-in demo track is playing, and what it would hand back to."""
+    return _demo_status(request)
+
+
+@router.post("/demo/start")
+async def start_demo_track(request: Request):
+    """Play the built-in 128 BPM demo track into the live analysis path.
+
+    The live capture device (if any) keeps running, its chunks set aside
+    while the demo plays, so stopping the demo hands straight back to it.
+    """
+    demo = getattr(request.app.state, "demo_track", None)
+    if demo is None:
+        raise HTTPException(500, "Demo track not available")
+    import asyncio
+
+    # The first start renders the track (a second or two of numpy); keep it
+    # off the event loop.
+    started = await asyncio.get_event_loop().run_in_executor(None, demo.start)
+    if started:
+        arm_show_for_live_audio(getattr(request.app.state, "effects_engine", None))
+    return {"status": "started" if started else "already_playing", **_demo_status(request)}
+
+
+@router.post("/demo/stop")
+async def stop_demo_track(request: Request):
+    """Stop the demo track and return the analysis to the live device."""
+    demo = getattr(request.app.state, "demo_track", None)
+    if demo is None:
+        raise HTTPException(500, "Demo track not available")
+    import asyncio
+
+    stopped = await asyncio.get_event_loop().run_in_executor(None, demo.stop)
+    status = _demo_status(request)
+    if stopped and not status["live_running"]:
+        # Nothing to hand back to: tell the engine the input stopped on
+        # purpose, so it does not read the silence as a lost cable.
+        engine = getattr(request.app.state, "effects_engine", None)
+        if engine is not None:
+            engine.audio_input_stopped()
+    return {"status": "stopped" if stopped else "not_playing", **status}
+
+
 @router.post("/reactive/disable")
 async def disable_reactive_mode(request: Request):
     """Disable reactive lighting mode."""
