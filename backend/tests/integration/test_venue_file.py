@@ -17,9 +17,9 @@ import zlib
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
-from app.models.fixture import Fixture, FixtureMode, FixtureType
+from app.models.fixture import ChannelType, Fixture, FixtureChannel, FixtureMode, FixtureType
 from app.models.rig import Rig, RigFixture
 from app.models.stage_plot import RigStagePlot
 from app.services.rig import venue_file
@@ -301,7 +301,8 @@ class TestVenueFileImportIsSafe:
 class TestVenueFileProfiles:
 
     @pytest.mark.asyncio
-    async def test_an_unknown_profile_is_skipped_and_listed(self, client: AsyncClient, db_session):
+    async def test_an_unknown_profile_with_no_definition_in_the_file_is_skipped(self, client: AsyncClient, db_session):
+        # The edit replaces the whole reference, so it points at no profile the file carries.
         rig = await full_rig(db_session)
         library = await rig_count(db_session), (await db_session.execute(select(func.count(Fixture.id)))).scalar_one()
 
@@ -379,6 +380,329 @@ class TestVenueFileProfiles:
         assert "its DMX universe or address is out of range" in reasons
 
 
+async def channeled_profile(db, manufacturer: str, model: str, fixture_type=FixtureType.MOVING_HEAD,
+                            gdtf_id=None, source=None, source_id=None) -> Fixture:
+    """A profile as a GDTF import or a hand edit leaves it: values in every
+    kind of column, two modes, channels with ranges and a fine pair."""
+    profile = Fixture(
+        manufacturer=manufacturer, model=model, fixture_type=fixture_type, gdtf_id=gdtf_id,
+        gdtf_file="spot.gdtf" if gdtf_id else None, weight=21.5, power=440.0, beam_angle=14.0,
+        pan_range=540.0, tilt_range=265.0, has_rgb=False, has_cmy=True, has_color_wheel=True,
+        color_temp_range=[2700, 6500], source=source, source_id=source_id,
+        categories=["spot", "led"], popularity_score=3, is_bundled=False,
+    )
+    db.add(profile)
+    await db.flush()
+    layouts = {
+        "Basic": [(1, ChannelType.DIMMER, "Dimmer", None), (2, ChannelType.PAN, "Pan", None),
+                  (3, ChannelType.TILT, "Tilt", None)],
+        "Extended": [(1, ChannelType.PAN, "Pan", None), (2, ChannelType.PAN_FINE, "Pan fine", 1),
+                     (3, ChannelType.TILT, "Tilt", None), (4, ChannelType.GOBO, "Gobo", None),
+                     (5, ChannelType.DIMMER, "Dimmer", None)],
+    }
+    for name, channels in layouts.items():
+        mode = FixtureMode(fixture_id=profile.id, name=name, channel_count=len(channels) + 1,
+                           description=f"{name} mode")
+        db.add(mode)
+        await db.flush()
+        for number, kind, label, coarse in channels:
+            db.add(FixtureChannel(
+                mode_id=mode.id, channel_number=number, channel_type=kind, name=label,
+                default_value=128 if kind in (ChannelType.PAN, ChannelType.TILT) else 0,
+                min_value=0, max_value=255, is_fine=coarse is not None, coarse_channel=coarse,
+                value_ranges=[{"name": "Open", "min_value": 0, "max_value": 9},
+                              {"name": "Stars", "min_value": 10, "max_value": 19}] if kind == ChannelType.GOBO else None,
+            ))
+    await db.flush()
+    return profile
+
+
+async def profile_state(db, profile_id: int):
+    """A library profile, its modes and channels, without ids or timestamps."""
+    profile = (await db.execute(select(Fixture).where(Fixture.id == profile_id))).scalar_one()
+    modes = (await db.execute(select(FixtureMode).where(FixtureMode.fixture_id == profile_id))).scalars().all()
+    out = {"profile": {c: getattr(profile, c) for c in venue_file.profile_columns()}, "modes": {}}
+    for mode in modes:
+        channels = (await db.execute(
+            select(FixtureChannel).where(FixtureChannel.mode_id == mode.id).order_by(FixtureChannel.channel_number)
+        )).scalars().all()
+        out["modes"][mode.name] = {
+            **{c: getattr(mode, c) for c in venue_file.mode_columns()},
+            "channels": [{c: getattr(ch, c) for c in venue_file.channel_columns()} for ch in channels],
+        }
+    return out
+
+
+def without_origin(state):
+    """A profile state less the three columns a profile added from a file sets itself."""
+    profile = {k: v for k, v in state["profile"].items() if k not in ("source", "source_id", "is_bundled")}
+    return {"profile": profile, "modes": state["modes"]}
+
+
+async def venue_rig(db):
+    """Three fixtures on two profiles: one with a GDTF id, one added by hand with none."""
+    tag = uuid.uuid4().hex[:6]
+    spot = await channeled_profile(db, f"Acme {tag}", "Spot 300", gdtf_id=f"gdtf-{uuid.uuid4()}",
+                                   source="gdtf", source_id=f"acme-{tag}")
+    wash = await channeled_profile(db, f"Foo {tag}", "Wash 19", fixture_type=FixtureType.WASH, source="manual")
+    spot_modes, wash_modes = await modes_of(db, spot), await modes_of(db, wash)
+    rig = Rig(name=f"Profiles rig {tag}", universes=[])
+    db.add(rig)
+    await db.flush()
+    db.add_all([
+        RigFixture(rig_id=rig.id, fixture_id=spot.id, mode_id=spot_modes["Extended"].id, name="Spot 1", dmx_address=1),
+        RigFixture(rig_id=rig.id, fixture_id=spot.id, mode_id=spot_modes["Extended"].id, name="Spot 2", dmx_address=7),
+        RigFixture(rig_id=rig.id, fixture_id=wash.id, mode_id=wash_modes["Basic"].id, name="Wash 1", dmx_address=13),
+    ])
+    await db.flush()
+    return rig, spot, wash
+
+
+async def forget(db, rig: Rig, *profiles: Fixture) -> None:
+    """Take the rig and its profiles out of this database: the PC the file is loaded on never had them."""
+    ids = [p.id for p in profiles]
+    mode_ids = select(FixtureMode.id).where(FixtureMode.fixture_id.in_(ids))
+    await db.execute(delete(RigFixture).where(RigFixture.rig_id == rig.id))
+    await db.execute(delete(Rig).where(Rig.id == rig.id))
+    await db.execute(delete(FixtureChannel).where(FixtureChannel.mode_id.in_(mode_ids)))
+    await db.execute(delete(FixtureMode).where(FixtureMode.fixture_id.in_(ids)))
+    await db.execute(delete(Fixture).where(Fixture.id.in_(ids)))
+    await db.flush()
+    db.expunge_all()
+
+
+async def loaded_fixtures(db, rig_id: int):
+    rows = (await db.execute(select(RigFixture).where(RigFixture.rig_id == rig_id))).scalars().all()
+    return {rf.name: rf for rf in rows}
+
+
+async def profiles_named(db, manufacturer: str):
+    return (await db.execute(select(Fixture).where(Fixture.manufacturer == manufacturer))).scalars().all()
+
+
+def spot_profile_doc(document):
+    """The spot's definition in a file's document."""
+    key = next(f["profile"]["key"] for f in document["fixtures"] if f["name"] == "Spot 1")
+    return next(p for p in document["profiles"] if p["key"] == key)
+
+
+class TestVenueFileCarriesProfiles:
+
+    @pytest.mark.asyncio
+    async def test_each_profile_used_is_in_the_file_once_in_full(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+
+        with zipfile.ZipFile(io.BytesIO(await export(client, rig.id))) as zf:
+            document = json.loads(zf.read("venue.json"))
+
+        assert document["format_version"] == 1
+        assert len(document["profiles"]) == 2
+        keys = {f["name"]: f["profile"]["key"] for f in document["fixtures"]}
+        assert keys["Spot 1"] == keys["Spot 2"] != keys["Wash 1"]
+        assert {p["key"] for p in document["profiles"]} == set(keys.values())
+        definition = spot_profile_doc(document)
+        assert definition["manufacturer"] == spot.manufacturer
+        assert definition["fixture_type"] == "moving_head"
+        assert definition["color_temp_range"] == [2700, 6500]
+        assert "id" not in definition and "created_at" not in definition
+        extended = next(m for m in definition["modes"] if m["name"] == "Extended")
+        assert extended["channel_count"] == 6
+        assert [c["channel_type"] for c in extended["channels"]] == ["pan", "pan_fine", "tilt", "gobo", "dimmer"]
+        assert extended["channels"][1]["coarse_channel"] == 1
+        assert extended["channels"][3]["value_ranges"][1]["name"] == "Stars"
+        assert "id" not in extended and "fixture_id" not in extended
+        assert all("id" not in c and "mode_id" not in c for c in extended["channels"])
+
+    @pytest.mark.asyncio
+    async def test_a_library_without_the_profiles_loads_every_fixture(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        wanted = {spot.manufacturer: await profile_state(db_session, spot.id),
+                  wash.manufacturer: await profile_state(db_session, wash.id)}
+        await forget(db_session, rig, spot, wash)
+
+        response = await load(client, content)
+
+        assert response.status_code == 200, response.text
+        summary = response.json()
+        assert summary["fixtures_imported"] == 3 and summary["skipped"] == [] and summary["warnings"] == []
+        assert summary["profiles_added"] == 2
+        assert summary["profiles_added_names"] == [f"{spot.manufacturer} Spot 300", f"{wash.manufacturer} Wash 19"]
+        assert summary["profiles_matched"] == 0
+
+        fixtures = await loaded_fixtures(db_session, summary["rig_id"])
+        assert fixtures["Spot 1"].fixture_id == fixtures["Spot 2"].fixture_id  # one profile, shared
+        for name, mode_name in (("Spot 1", "Extended"), ("Spot 2", "Extended"), ("Wash 1", "Basic")):
+            rf = fixtures[name]
+            state = await profile_state(db_session, rf.fixture_id)
+            assert without_origin(state) == without_origin(wanted[state["profile"]["manufacturer"]]), name
+            assert state["profile"]["source"] == "venue_file"
+            assert state["profile"]["is_bundled"] is False
+            mode = (await db_session.execute(select(FixtureMode).where(FixtureMode.id == rf.mode_id))).scalar_one()
+            assert mode.fixture_id == rf.fixture_id and mode.name == mode_name
+        added = await profile_state(db_session, fixtures["Spot 1"].fixture_id)
+        assert added["profile"]["source_id"] == f"gdtf:acme-{spot.manufacturer.split()[1]}"
+        assert added["modes"]["Extended"]["channels"][3]["value_ranges"][0]["name"] == "Open"
+
+    @pytest.mark.asyncio
+    async def test_a_library_profile_is_matched_never_duplicated_or_changed(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        before = {p.id: await profile_state(db_session, p.id) for p in (spot, wash)}
+        stamps = {p.id: p.updated_at for p in (spot, wash)}
+        count = (await db_session.execute(select(func.count(Fixture.id)))).scalar_one()
+
+        response = await load(client, content)
+
+        assert response.status_code == 200, response.text
+        summary = response.json()
+        assert summary["fixtures_imported"] == 3
+        assert summary["profiles_matched"] == 2
+        assert summary["profiles_added"] == 0 and summary["profiles_added_names"] == []
+        ids = list(stamps)
+        db_session.expire_all()
+        assert (await db_session.execute(select(func.count(Fixture.id)))).scalar_one() == count
+        for profile_id in ids:
+            assert await profile_state(db_session, profile_id) == before[profile_id]
+        rows = (await db_session.execute(select(Fixture).where(Fixture.id.in_(ids)))).scalars().all()
+        assert {p.id: p.updated_at for p in rows} == stamps
+        fixtures = await loaded_fixtures(db_session, summary["rig_id"])
+        assert {rf.fixture_id for rf in fixtures.values()} == set(ids)
+
+    @pytest.mark.asyncio
+    async def test_the_files_definition_finds_the_library_profile_too(self, client: AsyncClient, db_session):
+        # The fixture's reference names nothing here, but the profile it points at does.
+        rig, spot, wash = await venue_rig(db_session)
+
+        def renamed_ref(document):
+            for f in document["fixtures"]:
+                f["profile"].update(manufacturer="Renamed", model="Elsewhere", gdtf_id=None, source=None, source_id=None)
+
+        response = await load(client, rezip(await export(client, rig.id), edit=renamed_ref))
+
+        assert response.status_code == 200, response.text
+        summary = response.json()
+        assert summary["fixtures_imported"] == 3
+        assert summary["profiles_added"] == 0 and summary["profiles_matched"] == 2
+
+    @pytest.mark.asyncio
+    async def test_a_second_load_uses_the_profiles_the_first_added(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        await forget(db_session, rig, spot, wash)
+
+        first = await load(client, content)
+        second = await load(client, content)
+
+        assert first.status_code == 200 and second.status_code == 200, second.text
+        assert first.json()["profiles_added"] == 2
+        assert second.json()["profiles_added"] == 0
+        assert second.json()["profiles_matched"] == 2
+        assert second.json()["fixtures_imported"] == 3
+        # The spot matches by GDTF id, the hand-made wash (no GDTF id) by manufacturer and model.
+        assert len(await profiles_named(db_session, spot.manufacturer)) == 1
+        assert len(await profiles_named(db_session, wash.manufacturer)) == 1
+        a = await loaded_fixtures(db_session, first.json()["rig_id"])
+        b = await loaded_fixtures(db_session, second.json()["rig_id"])
+        assert {n: (rf.fixture_id, rf.mode_id) for n, rf in a.items()} == {n: (rf.fixture_id, rf.mode_id) for n, rf in b.items()}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("case, expected", [
+        ("not_an_object", "no fixture profile"),
+        ("no_model", "it has no model"),
+        ("bad_fixture_type", "fixture_type 'disco_ball' is not a value"),
+        ("bad_weight", "weight is not a number"),
+        ("modes_not_a_list", "modes is not a list"),
+        ("zero_channels", "channel_count 0 is outside 1 to 512"),
+        ("huge_mode", "channel_count 513 is outside 1 to 512"),
+        ("channel_past_the_mode", "channel_number 40 is outside 1 to 6"),
+        ("channel_twice", "channel 1 is listed twice"),
+        ("not_a_dmx_value", "max_value 300 is outside 0 to 255"),
+        ("bad_channel_type", "channel_type 'laser' is not a value"),
+        ("too_many_modes", "more than 64 modes"),
+        ("huge_ranges", "value_ranges is too large"),
+        ("shared_key", "two fixture profiles under one key"),
+    ])
+    async def test_a_bad_profile_in_the_file_leaves_only_its_fixtures_out(
+        self, client: AsyncClient, db_session, case, expected
+    ):
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        await forget(db_session, rig, spot, wash)
+
+        def corrupt(document):
+            doc = spot_profile_doc(document)
+            extended = next(m for m in doc["modes"] if m["name"] == "Extended")
+            if case == "not_an_object":
+                # It has no key either, so nothing points at it: the fixtures
+                # are left out as when the file carries no profile.
+                document["profiles"][document["profiles"].index(doc)] = ["not", "a", "profile"]
+            elif case == "no_model":
+                doc["model"] = "  "
+            elif case == "bad_fixture_type":
+                doc["fixture_type"] = "disco_ball"
+            elif case == "bad_weight":
+                doc["weight"] = "heavy"
+            elif case == "modes_not_a_list":
+                doc["modes"] = {"Extended": 6}
+            elif case == "zero_channels":
+                extended["channel_count"] = 0
+            elif case == "huge_mode":
+                extended["channel_count"] = 513
+            elif case == "channel_past_the_mode":
+                extended["channels"][4]["channel_number"] = 40
+            elif case == "channel_twice":
+                extended["channels"][1]["channel_number"] = 1
+            elif case == "not_a_dmx_value":
+                extended["channels"][0]["max_value"] = 300
+            elif case == "bad_channel_type":
+                extended["channels"][0]["channel_type"] = "laser"
+            elif case == "too_many_modes":
+                doc["modes"] = [dict(extended, name=f"Mode {i}") for i in range(65)]
+            elif case == "huge_ranges":
+                extended["channels"][3]["value_ranges"] = [{"name": "x" * 100}] * 1000
+            elif case == "shared_key":
+                document["profiles"].append(dict(doc))
+
+        response = await load(client, rezip(content, edit=corrupt))
+
+        assert response.status_code == 200, response.text
+        summary = response.json()
+        assert summary["fixtures_imported"] == 1
+        assert {s["name"] for s in summary["skipped"]} == {"Spot 1", "Spot 2"}
+        assert all(expected in s["reason"] for s in summary["skipped"]), summary["skipped"]
+        assert summary["profiles_added_names"] == [f"{wash.manufacturer} Wash 19"]
+        # Nothing of the bad profile reached the library, not even part of it.
+        assert await profiles_named(db_session, spot.manufacturer) == []
+
+    @pytest.mark.asyncio
+    async def test_a_file_from_before_profiles_were_carried_loads_as_it_did(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+
+        def older(document):
+            document.pop("profiles")
+            for f in document["fixtures"]:
+                f["profile"].pop("key")
+
+        content = rezip(await export(client, rig.id), edit=older)
+
+        # With the profiles in the library: every fixture loads, nothing is added.
+        matched = await load(client, content)
+        assert matched.status_code == 200, matched.text
+        assert matched.json()["fixtures_imported"] == 3
+        assert matched.json()["profiles_matched"] == 2 and matched.json()["profiles_added"] == 0
+
+        # Without them: left out with the reason, as before.
+        await forget(db_session, rig, spot, wash)
+        count = (await db_session.execute(select(func.count(Fixture.id)))).scalar_one()
+        missing = await load(client, content)
+        assert missing.status_code == 200, missing.text
+        summary = missing.json()
+        assert summary["fixtures_imported"] == 0 and summary["profiles_added"] == 0
+        assert all("no fixture profile" in s["reason"] for s in summary["skipped"])
+        assert (await db_session.execute(select(func.count(Fixture.id)))).scalar_one() == count
+
+
 def _zip(members) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as zf:
@@ -402,6 +726,7 @@ class TestVenueFileRejected:
         ("bad_rig_value", "stage_width is not a number"),
         ("plot_not_an_image", "not a PNG, JPEG or WebP"),
         ("plot_other_member", "may not hold"),
+        ("profiles_not_a_list", "profiles is not a list"),
     ])
     async def test_a_bad_file_is_400_and_creates_nothing(self, client: AsyncClient, db_session, case, expected):
         rig = await full_rig(db_session)
@@ -418,6 +743,7 @@ class TestVenueFileRejected:
             "bad_rig_value": lambda: rezip(good, edit=lambda d: d["rig"].update(stage_width="wide")),
             "plot_not_an_image": lambda: rezip(good, extra={"stage_plot.png": b"GIF89a not a png"}),
             "plot_other_member": lambda: rezip(good, edit=lambda d: d["stage_plot"].update(file="../venue.json")),
+            "profiles_not_a_list": lambda: rezip(good, edit=lambda d: d.update(profiles={"a": 1})),
         }[case]()
         count = await rig_count(db_session)
 
