@@ -1484,7 +1484,47 @@ export const importExportApi = {
     const response = await api.get(`/rigs/${rigId}/export/csv`, { responseType: 'blob' });
     return response.data;
   },
+
+  /** The whole venue as one .ilsvenue file (docs/VENUE_FILE.md). */
+  exportVenueFile: async (rigId: number): Promise<{ blob: Blob; filename: string }> => {
+    const response = await api.get(`/rigs/${rigId}/export/venue-file`, { responseType: 'blob' });
+    return {
+      blob: response.data as Blob,
+      filename: filenameFromDisposition(response.headers?.['content-disposition'], `rig_${rigId}.ilsvenue`),
+    };
+  },
+
+  /** Loads a .ilsvenue file as a new rig; never changes an existing one. */
+  importVenueFile: async (file: File): Promise<VenueFileImportResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await api.post('/rigs/import/venue-file', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  },
 };
+
+export interface VenueFileImportResult {
+  rig_id: number;
+  rig_name: string;
+  name_in_file: string;
+  renamed: boolean;
+  fixtures_in_file: number;
+  fixtures_imported: number;
+  fixtures_skipped: number;
+  profiles_matched: number;
+  groups: number;
+  focus_targets: number;
+  room_shell: boolean;
+  stage_plot: boolean;
+  stage_plot_calibrated: boolean;
+  skipped: Array<{ index: number; name: string; reason: string }>;
+  warnings: Array<{ index: number; name: string; warning: string }>;
+  format_version: number;
+  app_version: string | null;
+  exported_at: string | null;
+}
 
 // Back to the console: grandMA2 and MVR, for a database rig or a demo preset.
 // Fetched through `api` so the operator's session token goes with the request.
