@@ -52,6 +52,11 @@ async def download_handoff_pack(
     starter_presets: bool = Query(
         True, description="Add grandMA2 starter presets (dimmer, colour, beam) as their own file",
     ),
+    starter_cues: bool = Query(
+        True, description="Add grandMA2 starter cue lists (colour and dimmer per group, on executors 1.101 up) "
+                          "as their own file. They use the starter presets: with starter_presets off they are "
+                          "left out too",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Everything needed to program this rig, as one zip: patch.csv, groups.csv,
@@ -60,7 +65,9 @@ async def download_handoff_pack(
     README.txt and readiness.md. See docs/HANDOFF_PACK.md.
     """
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
-    content, filename = build_handoff_pack(rig, rows, starter_presets=starter_presets)
+    content, filename = build_handoff_pack(
+        rig, rows, starter_presets=starter_presets, starter_cues=starter_cues,
+    )
     return Response(
         content=content,
         media_type="application/zip",

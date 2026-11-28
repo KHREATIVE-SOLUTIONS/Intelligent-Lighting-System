@@ -17,6 +17,10 @@ memory (nothing is written to disk, nothing is sent anywhere):
 - <rig>_ma2_starter_presets.txt   dimmer, colour and beam presets as grandMA2
   command-line text (console_export/starter_presets.py); left out when the
   caller turns `starter_presets` off
+- <rig>_ma2_starter_cues.txt   a colour and a dimmer cue list per group on
+  executors 1.101 upward, built on those presets (console_export/starter_cues.py);
+  left out when the caller turns `starter_cues` off, and with the presets
+  (README.txt then says why under LEFT OUT)
 - README.txt      what each file is, which positions are guessed, any Fail check,
   and any file that is missing because its writer failed
 
@@ -38,6 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
+from app.services.console_export.starter_cues import build_starter_cues, starter_cues_script
 from app.services.console_export.starter_presets import build_starter_presets, starter_presets_script
 from app.services.focus_presets.table import build_table as build_focus_table, focus_csv
 from app.services.rig.patch_sheet import (  # noqa: F401 - POSITION_* and worst_first are re-exported
@@ -109,7 +114,7 @@ def readiness_md(report: Dict[str, Any], export: ExportRig, read_at: str, missin
 
 def readme_txt(
     report: Dict[str, Any], export: ExportRig, read_at: str,
-    files: Dict[str, str], missing: Dict[str, str],
+    files: Dict[str, str], missing: Dict[str, str], left_out: Optional[Dict[str, str]] = None,
 ) -> str:
     guessed = [f for f in export.fixtures if f.position is not None and f.unconfirmed]
     unplaced = [f for f in export.fixtures if f.position is None]
@@ -126,6 +131,10 @@ def readme_txt(
     if missing:
         lines += ["", "MISSING FILES"]
         for name, why in missing.items():
+            lines.append(f"  {name}: {why}")
+    if left_out:
+        lines += ["", "LEFT OUT"]
+        for name, why in left_out.items():
             lines.append(f"  {name}: {why}")
     lines += ["", "POSITIONS"]
     if guessed:
@@ -185,12 +194,19 @@ def starter_presets_name(export: ExportRig) -> str:
     return f"{export.file_stem()}_ma2_starter_presets.txt"
 
 
+def starter_cues_name(export: ExportRig) -> str:
+    return f"{export.file_stem()}_ma2_starter_cues.txt"
+
+
 def build_handoff_pack(
     rig: Any, rows: Sequence[Any], now: Optional[datetime] = None, starter_presets: bool = True,
+    starter_cues: bool = True,
 ) -> Tuple[bytes, str]:
     """The zip's bytes and its file name. `rows` need `fixture` and `mode` (with channels) loaded.
 
     `starter_presets` adds the grandMA2 dimmer, colour and beam starter presets as their own file.
+    `starter_cues` adds the starter cue lists built on them; with the presets off it is left out
+    too, and README.txt says so.
     """
     read_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
     report = readiness(rig, rows)
@@ -229,6 +245,8 @@ def build_handoff_pack(
             files[name] = what
         except Exception as e:  # noqa: BLE001 - a failed writer leaves its file out, the pack still builds
             missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
+    left_out: Dict[str, str] = {}
+    table = None
     if starter_presets:
         name = starter_presets_name(export)
         try:
@@ -238,11 +256,28 @@ def build_handoff_pack(
                            "from each fixture's profile channels; who is left out and why is in its notes. "
                            "Paste after the MA2 script. See docs/CONSOLE_EXPORT.md.")
         except Exception as e:  # noqa: BLE001 - the presets are left out, the pack still builds
+            table = None
             missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
+    if starter_cues:
+        name = starter_cues_name(export)
+        if not starter_presets:
+            # Asked for, but its cues point at presets this pack does not carry.
+            left_out[name] = ("its cue lists use the starter presets, which were turned off for this pack. "
+                              "Turn the starter presets on to get it.")
+        elif table is None:
+            missing[name] = "its cue lists use the starter presets, and those could not be built"
+        else:
+            try:
+                built[name] = starter_cues_script(export, build_starter_cues(export, table)).encode("utf-8")
+                files[name] = ("grandMA2 starter cue lists: a colour and a dimmer cue list per group, on "
+                               "Sequence and Executor 1.101 upward, using the starter presets. Paste after the "
+                               "starter presets. See docs/CONSOLE_EXPORT.md.")
+            except Exception as e:  # noqa: BLE001 - the cues are left out, the pack still builds
+                missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as pack:
-        pack.writestr("README.txt", readme_txt(report, export, read_at, files, missing))
+        pack.writestr("README.txt", readme_txt(report, export, read_at, files, missing, left_out))
         pack.writestr("patch.csv", patch_csv(rig, rows, export))
         pack.writestr("groups.csv", groups_csv(export))
         pack.writestr("readiness.md", readiness_md(report, export, read_at, missing))
