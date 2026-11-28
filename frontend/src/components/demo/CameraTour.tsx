@@ -6,11 +6,12 @@
  * drag (or wheel zoom) on the controls pauses it; ten seconds after the user
  * lets go it eases back in from wherever they left the camera.
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, rigTourBounds, tourPose, tourViews } from './tourViews';
+import { RESUME_AFTER_MS, rigTourBounds, roomTourViews, tourPose, tourViews } from './tourViews';
 import type { TourPose } from './tourViews';
+import { SceneRoomContext, tourRoomFromScene } from './roomForTour';
 
 /** The part of drei's OrbitControls the tour uses. */
 type TourControls = {
@@ -27,11 +28,17 @@ const MAX_STEP_MS = 100;
 export default function CameraTour({ rig }: { rig: Rig }) {
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls) as unknown as TourControls | null;
+  const canvas = useThree((state) => state.gl.domElement);
+  // The room as the scene draws it; null for a rig with no room shell, or the venue hidden.
+  const sceneRoom = useContext(SceneRoomContext);
 
   const views = useMemo(() => {
-    const { rig: all, movers } = rigTourBounds(rig.fixtures ?? []);
-    return tourViews(all, movers);
-  }, [rig]);
+    const fixtures = rig.fixtures ?? [];
+    const { rig: all, movers } = rigTourBounds(fixtures);
+    const fromFixtures = tourViews(all, movers);
+    if (!sceneRoom) return fromFixtures;
+    return roomTourViews(tourRoomFromScene(sceneRoom, fixtures), all, movers, fromFixtures);
+  }, [rig, sceneRoom]);
 
   const state = useRef({
     dragging: false,
@@ -80,6 +87,9 @@ export default function CameraTour({ rig }: { rig: Rig }) {
     }
     const pose = tourPose(views, s.elapsed, s.startIndex, s.from);
     s.index = pose.index;
+    // Which view is on, for a screen check to read; written only when it changes.
+    const name = views[pose.index].name;
+    if (canvas.dataset.tourView !== name) canvas.dataset.tourView = name;
     camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
     controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
     controls.update();
