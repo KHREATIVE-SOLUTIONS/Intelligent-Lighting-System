@@ -544,6 +544,18 @@ class DMXController:
             if was_connected:
                 await self._connect()
 
+    async def set_config_while_off(self, config: ArtNetConfig) -> bool:
+        """Store a new target only if output is off; False, and nothing changed, if it is on.
+
+        Checked under the connection lock, so output cannot come on between
+        the check and the change and send the live show to the new address.
+        """
+        async with self._connection_lock():
+            if self.is_connected:
+                return False
+            self.config = config
+            return True
+
     def get_universe(self, universe: int) -> DMXUniverse:
         """Get the current state of a universe."""
         if universe not in self.universes:

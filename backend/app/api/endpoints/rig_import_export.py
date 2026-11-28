@@ -10,9 +10,9 @@ import csv
 import io
 import json
 import logging
-from typing import Optional
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, UploadFile, File, Query
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -28,7 +28,7 @@ from app.services.fixture_library.gdtf_parser import parse_gdtf
 from app.services.fixture_library.mvr_parser import parse_mvr
 from app.services.fixture_library.console_parsers import detect_and_parse
 from app.services.rig.live_rig import new_rig_is_active
-from app.services.rig import venue_file
+from app.services.rig import venue_file, venue_settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -288,9 +288,11 @@ async def export_rig_json(rig_id: int, db: AsyncSession = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/rigs/{rig_id}/export/venue-file")
-async def export_rig_venue_file(rig_id: int, db: AsyncSession = Depends(get_db)):
-    """Save the rig, its fixtures, room, focus points and stage plot as one .ilsvenue file."""
-    exported = await venue_file.export_venue_file(db, rig_id)
+async def export_rig_venue_file(rig_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """Save the rig, its fixtures, room, focus points and stage plot as one .ilsvenue file,
+    with this PC's output target and audio input as optional settings."""
+    settings = venue_settings.current_settings(request.app.state)
+    exported = await venue_file.export_venue_file(db, rig_id, settings)
     if exported is None:
         raise HTTPException(status_code=404, detail="Rig not found")
     content, filename = exported
@@ -303,11 +305,13 @@ async def export_rig_venue_file(rig_id: int, db: AsyncSession = Depends(get_db))
 
 @router.post("/rigs/import/venue-file")
 async def import_rig_venue_file(
+    request: Request,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
     """Load a .ilsvenue file as a new rig. Never writes to an existing rig or changes a library
-    profile; adds the file's own profiles only where the library has no match."""
+    profile; adds the file's own profiles only where the library has no match. The file's
+    output target and audio input come back as `suggested_settings`, not applied."""
     # One byte over the cap is enough to know the file is too large.
     content = await file.read(venue_file.MAX_VENUE_FILE_BYTES + 1)
     try:
@@ -315,7 +319,18 @@ async def import_rig_venue_file(
         summary = await venue_file.import_venue_file(db, parsed)
     except venue_file.VenueFileError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    summary.suggested_settings = await venue_settings.suggested_settings(
+        request.app.state, summary.settings_found,
+    )
     return summary.as_dict()
+
+
+@router.post("/rigs/import/venue-file/apply-settings")
+async def apply_venue_file_settings(request: Request, body: Dict[str, Any] = Body(...)):
+    """Apply the output target and audio input a loaded venue file suggested, on the
+    operator's request. Sends nothing to any device: the target changes only while output
+    is off, and the audio device is only remembered, never started, and only if this PC has it."""
+    return await venue_settings.apply_settings(request.app.state, body)
 
 
 @router.get("/rigs/{rig_id}/export/csv")

@@ -21,6 +21,10 @@ existing rig and never changes a profile already in the fixture library. A
 profile the library lacks is added from the file, marked `source` venue_file;
 a fixture whose profile is neither in the library nor usable from the file is
 left out and listed, with the reason. Nothing reaches a device.
+
+An optional `settings` section carries this PC's output target and audio
+input (venue_settings). They are settings of the PC, not the rig, so loading
+only offers them back (`suggested_settings`); it never applies them.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from app.models.fixture import Fixture, FixtureChannel, FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.models.stage_plot import RigStagePlot
 from app.services import stage_plot as plot
+from app.services.rig import venue_settings
 from app.services.rig.live_rig import new_rig_is_active
 
 logger = logging.getLogger(__name__)
@@ -204,8 +209,14 @@ async def load_rig(db: AsyncSession, rig_id: int) -> Tuple[Optional[Rig], List[R
     return rig, list(rows), stage
 
 
-def venue_document(rig: Rig, rows: List[RigFixture], stage: Optional[RigStagePlot]) -> Dict[str, Any]:
-    """What goes in venue.json."""
+def venue_document(
+    rig: Rig,
+    rows: List[RigFixture],
+    stage: Optional[RigStagePlot],
+    settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """What goes in venue.json. `settings` are this PC's output target and
+    audio input (venue_settings.current_settings), carried where there are any."""
     # Each distinct profile once, keyed in order of first use. The key is
     # only a reference inside this file.
     keys: Dict[int, str] = {}
@@ -233,7 +244,7 @@ def venue_document(rig: Rig, rows: List[RigFixture], stage: Optional[RigStagePlo
         stage_entry = {name: getattr(stage, name) for name in PLOT_INCLUDED}
         stage_entry["file"] = PLOT_MEMBERS[stage.content_type]
 
-    return {
+    document = {
         "format": FORMAT_NAME,
         "format_version": FORMAT_VERSION,
         "app_version": app_version(),
@@ -248,6 +259,11 @@ def venue_document(rig: Rig, rows: List[RigFixture], stage: Optional[RigStagePlo
         # know it reads the rest exactly as before.
         "profiles": profiles,
     }
+    # Optional too, and only offered on load, never applied by it.
+    carried = {name: value for name, value in (settings or {}).items() if value is not None}
+    if carried:
+        document["settings"] = carried
+    return document
 
 
 def venue_zip(document: Dict[str, Any], stage: Optional[RigStagePlot]) -> bytes:
@@ -259,12 +275,14 @@ def venue_zip(document: Dict[str, Any], stage: Optional[RigStagePlot]) -> bytes:
     return buffer.getvalue()
 
 
-async def export_venue_file(db: AsyncSession, rig_id: int) -> Optional[Tuple[bytes, str]]:
+async def export_venue_file(
+    db: AsyncSession, rig_id: int, settings: Optional[Dict[str, Any]] = None,
+) -> Optional[Tuple[bytes, str]]:
     """The zip and its download name, or None when there is no such rig."""
     rig, rows, stage = await load_rig(db, rig_id)
     if rig is None:
         return None
-    content = venue_zip(venue_document(rig, rows, stage), stage)
+    content = venue_zip(venue_document(rig, rows, stage, settings), stage)
     return content, f"{file_stem(rig.name, rig.id)}{EXTENSION}"
 
 
@@ -467,6 +485,11 @@ class ImportSummary:
     format_version: int = FORMAT_VERSION
     app_version: Optional[str] = None
     exported_at: Optional[str] = None
+    # The file's settings section, checked; never applied by the load.
+    # The endpoint turns `settings_found` into `suggested_settings`.
+    settings_found: Dict[str, Any] = field(default_factory=dict)
+    settings_ignored: List[Dict[str, str]] = field(default_factory=list)
+    suggested_settings: Dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -490,6 +513,8 @@ class ImportSummary:
             "format_version": self.format_version,
             "app_version": self.app_version,
             "exported_at": self.exported_at,
+            "suggested_settings": self.suggested_settings,
+            "settings_ignored": self.settings_ignored,
         }
 
 
@@ -811,6 +836,8 @@ async def import_venue_file(db: AsyncSession, parsed: ParsedVenue) -> ImportSumm
         app_version=document.get("app_version") if isinstance(document.get("app_version"), str) else None,
         exported_at=document.get("exported_at") if isinstance(document.get("exported_at"), str) else None,
     )
+    found, summary.settings_ignored = venue_settings.read_settings(document.get("settings"))
+    summary.settings_found = {name: value for name, value in found.items() if value is not None}
 
     profiles: Dict[str, Tuple[Optional[Fixture], str]] = {}
     embedded = embedded_profiles_by_key(document.get("profiles"))
