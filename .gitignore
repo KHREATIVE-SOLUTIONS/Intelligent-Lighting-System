@@ -79,6 +79,10 @@ genre_check/
 # Wire-tier and soak output (databases, backend logs, captures, reports)
 .wire_out/
 
+# Screen-check stills and their scratch scripts (owner demo tour check); never committed
+.grok-team-shots/
+.grok-scratch/
+
 # Temporary files
 *.tmp
 *.temp
