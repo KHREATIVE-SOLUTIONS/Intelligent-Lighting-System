@@ -23,6 +23,7 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
   const [starterPresets, setStarterPresets] = useState(true);
   const [starterCues, setStarterCues] = useState(true);
   const [starterEffects, setStarterEffects] = useState(true);
+  const [lookEffects, setLookEffects] = useState(true);
   const [note, setNote] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
   const warning = handoffWarning(failCount);
 
@@ -31,9 +32,11 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
     setNote(null);
     try {
       // Cue lists need the presets: with the presets off, both are left out (the cue flag is then
-      // left at its default). The effects use no preset and go their own way. Trailing defaults
-      // (true) are not passed.
-      const flags: [boolean?, boolean?, boolean?] = [starterPresets, !starterPresets || starterCues, starterEffects];
+      // left at its default). Both effects files use no preset and go their own way. Trailing
+      // defaults (true) are not passed.
+      const flags: [boolean?, boolean?, boolean?, boolean?] = [
+        starterPresets, !starterPresets || starterCues, starterEffects, lookEffects,
+      ];
       while (flags.length && flags[flags.length - 1]) flags.pop();
       const file = await readinessApi.handoffPack(rigId, ...flags);
       saveBlob(file.blob, file.filename);
@@ -102,6 +105,18 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
             />
           }
           label={<Typography variant="caption">Starter effects (dimmer wave, circle, tilt wave)</Typography>}
+        />
+        <FormControlLabel
+          title="The app's own named looks as grandMA2 effects, from Effect 501. They use no preset."
+          control={
+            <Checkbox
+              size="small"
+              checked={lookEffects}
+              onChange={(event) => setLookEffects(event.target.checked)}
+              inputProps={{ 'aria-label': 'Look library effects (named looks, per group)' }}
+            />
+          }
+          label={<Typography variant="caption">Look library effects (named looks, per group)</Typography>}
         />
         <Typography variant="caption" color="text.secondary">
           Patch, groups, this report, a printable patch sheet, grandMA2 and MVR files, in one zip.

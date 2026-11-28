@@ -145,6 +145,42 @@ describe('HandoffPackButton', () => {
     expect(api.handoffPack).toHaveBeenLastCalledWith(7, false, true, false);
   });
 
+  it('has the look library effects on by default and asks for the pack without them when unticked', async () => {
+    render(<HandoffPackButton rigId={7} failCount={0} />);
+    const looks = screen.getByRole('checkbox', { name: 'Look library effects (named looks, per group)' }) as HTMLInputElement;
+    expect(looks.checked).toBe(true);
+    expect(looks.disabled).toBe(false);
+
+    fireEvent.click(looks);
+    expect(looks.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+
+    expect(api.handoffPack).toHaveBeenCalledWith(7, true, true, true, false);
+  });
+
+  it('keeps the look library effects on and enabled with the presets and starter effects unticked', async () => {
+    render(<HandoffPackButton rigId={7} failCount={0} />);
+    const presets = screen.getByRole('checkbox', { name: 'Starter presets (colour, dimmer, beam)' }) as HTMLInputElement;
+    const effects = screen.getByRole('checkbox', { name: 'Starter effects (dimmer wave, circle, tilt wave)' }) as HTMLInputElement;
+    const looks = screen.getByRole('checkbox', { name: 'Look library effects (named looks, per group)' }) as HTMLInputElement;
+
+    fireEvent.click(presets);
+    fireEvent.click(effects);
+    expect(looks.disabled).toBe(false);
+    expect(looks.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+    // The look effects flag is a trailing default: not passed.
+    expect(api.handoffPack).toHaveBeenLastCalledWith(7, false, true, false);
+
+    // Everything optional off: every flag that is not the default is sent.
+    fireEvent.click(looks);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+    expect(api.handoffPack).toHaveBeenLastCalledWith(7, false, true, false, false);
+  });
+
   it('warns first when a check fails, and still downloads', async () => {
     render(<HandoffPackButton rigId={7} failCount={2} />);
 
