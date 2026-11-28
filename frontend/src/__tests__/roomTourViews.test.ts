@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, boxRoom, domeLidAt, insideRoom, orbit, rigTourBounds,
-  roomTourViews, tourPose, tourViews, viewFits,
+  pinnedTourIndex, roomTourViews, tourPose, tourViewId, tourViews, viewFits,
 } from '../components/demo/tourViews';
 import type { TourDome, TourFixture, TourRoom, TourView, Vec3 } from '../components/demo/tourViews';
 import { tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
@@ -227,5 +227,19 @@ describe('room tour fallback', () => {
     // A cupboard the rig does not even stand in.
     const room = boxRoom({ xMin: -1, xMax: 1, zMin: 3, zMax: 4, ceiling: 2 });
     expect(roomTourViews(room, rig, movers, fromFixtures)).toEqual(fromFixtures);
+  });
+});
+
+describe('?tourView pin (screen check)', () => {
+  const views = tourViews(rigTourBounds([]).rig, rigTourBounds([]).movers);
+  it('names every view by a URL id', () => {
+    expect(views.map((v) => tourViewId(v.name))).toEqual(
+      ['front-of-house', 'movers-close', 'side', 'dj-booth', 'overhead'],
+    );
+  });
+  it('pins to the view named, and to none for a missing or unknown id', () => {
+    expect(pinnedTourIndex(views, '?tourView=dj-booth')).toBe(3);
+    expect(pinnedTourIndex(views, '?tourView=balcony')).toBe(-1);
+    expect(pinnedTourIndex(views, '')).toBe(-1);
   });
 });

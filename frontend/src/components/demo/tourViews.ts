@@ -101,6 +101,20 @@ export function tourViews(rig: Bounds, movers: Bounds = rig): TourView[] {
   ];
 }
 
+/** A view's name as a URL id: "Front of house" is "front-of-house". */
+export function tourViewId(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+/**
+ * The view a `?tourView=<id>` query pins the tour to (dev builds only, for a
+ * screen check), or -1 for none or an id no view has.
+ */
+export function pinnedTourIndex(views: TourView[], search: string): number {
+  const id = new URLSearchParams(search).get('tourView');
+  return id ? views.findIndex((v) => tourViewId(v.name) === id) : -1;
+}
+
 /** Smooth start and stop. */
 export function easeInOutCubic(t: number): number {
   const x = Math.min(Math.max(t, 0), 1);

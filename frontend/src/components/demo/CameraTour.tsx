@@ -9,7 +9,7 @@
 import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, tourPose } from './tourViews';
+import { RESUME_AFTER_MS, pinnedTourIndex, tourPose } from './tourViews';
 import type { TourPose } from './tourViews';
 import { SceneRoomContext, tourViewsFor } from './roomForTour';
 
@@ -33,6 +33,11 @@ export default function CameraTour({ rig }: { rig: Rig }) {
   const sceneRoom = useContext(SceneRoomContext);
 
   const views = useMemo(() => tourViewsFor(sceneRoom, rig.fixtures ?? []), [rig, sceneRoom]);
+  // Dev only: ?tourView=<id> holds the camera still on one view, for a screen check.
+  const pinned = useMemo(
+    () => ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV ? pinnedTourIndex(views, window.location.search) : -1),
+    [views],
+  );
 
   const state = useRef({
     dragging: false,
@@ -65,6 +70,14 @@ export default function CameraTour({ rig }: { rig: Rig }) {
     if (!controls || !controls.enabled) return;
     if (s.dragging || performance.now() - s.releasedAt < RESUME_AFTER_MS) {
       s.restart = true;
+      return;
+    }
+    if (pinned >= 0) {
+      const view = views[pinned];
+      if (canvas.dataset.tourView !== view.name) canvas.dataset.tourView = view.name;
+      camera.position.set(view.position[0], view.position[1], view.position[2]);
+      controls.target.set(view.target[0], view.target[1], view.target[2]);
+      controls.update();
       return;
     }
     if (s.restart) {
