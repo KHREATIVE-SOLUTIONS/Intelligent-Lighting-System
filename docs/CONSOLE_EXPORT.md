@@ -406,6 +406,125 @@ keywords were not checked against the grandMA2 help. In particular:
   default.
 - Whether the desk's Effects pool goes up to 999.
 
+## grandMA2 look library effects
+
+The pack also carries `<rig>_ma2_look_effects.txt`, with the app's own named
+looks from `services/effects/look_library.py` ("drop_fast_chase",
+"moonlight_drift", 67 in all) as grandMA2 effects. Each group the MA2 script
+stores gets one effect per look. A programmer moving the show to a desk then
+gets the looks the engine plays, by name, and not only the starter shapes. The
+file is on by default, and `?look_effects=false` leaves it out. It refers to no
+preset, so `?starter_presets=false` keeps it, and it does not need the starter
+effects file. Written by
+`backend/app/services/console_export/look_effects.py`. It reads the library
+and the live modules that perform it (`live_library.py`, `live_looks.py`,
+`live_dimmer.py`, `live_moves.py`) and changes none of them.
+
+**Paste order:** the MA2 script, the presets file, the cues file, the starter
+effects file, then this file. It needs only the script's groups and fixture
+ids.
+
+**What a look becomes.** An effect holds up to two parts of a look:
+
+| Part | From the library | As effect lines | For |
+|---|---|---|---|
+| Movement | `movement_pattern`, read through `live_library.MOVEMENT_TO_LOOK` into `live_looks.LOOKS` | tilt: sine on tilt. sweep: sine on pan. circle: sine on pan and cosine on tilt | Fixtures whose profile has pan **and** tilt |
+| Dimmer | `dimmer_effect`, `chase_direction`, `chase_beats`, `chase_width`, read through `live_dimmer.dimmer_of` | Sine on the dimmer, 0 to 100. chase and circular: phase 0 Thru 360 across the group. ramp and left_right_kick: 0 Thru 180. odd_even: 0 Thru 180·(n−1), so neighbours sit half a cycle apart; kick_clap is the same shifted by 180 | Fixtures with a dimmer channel, or no DMX mode (a dimmer is assumed) |
+
+- **Size** is the look's `amplitude_factor` times its section's size
+  (`live_looks.SECTION_MOTION` for the look's first section). A section the
+  renderer has no motion for, such as `predrop`, moves as a verse does, which
+  is what the renderer does. Tilt is ±18° × size, capped at 24° like the
+  renderer's. Sweep is ±28° × size.
+- **Speed** is cycles a minute (`EffectBPM`) at 128 BPM. For movement it is
+  128 × `speed_factor` / the section's cycle beats, with the renderer's
+  half-beat floor. For the dimmer it is how often the busiest fixture
+  cycles (`live_dimmer.cycles_per_beat`).
+- **Width** of a chase pulse follows the library's spot: the share of the
+  cycle the pulse is above half matches `chase_width`. A wide spot is a
+  full-width sine.
+
+**The limits.** The writer applies both before it writes a number:
+
+- **Head speed.** No pan faster than `live_moves.MAX_PAN_DEG_PER_S` (240°/s) and
+  no tilt faster than `MAX_TILT_DEG_PER_S` (180°/s), with the renderer's 5%
+  headroom. A movement that would go faster is slowed, never quickened, and its
+  notes say so. None of today's looks needs slowing at 128 BPM.
+- **Flashes.** No dimmer takes a fixture dark to bright and back more than
+  `live_dimmer.MAX_CYCLES_PER_S` (2.5) times a second, with 5% headroom. That is
+  under the 3 flashes a second that photosensitivity guidance draws its line at.
+  A chase that would pass more often is slowed by doubling its beats
+  (`live_dimmer.fit_to_tempo`), as on the live renderer, and then clamped where
+  the number is written. Today the fastest dimmer line is 128 cycles a minute
+  (2.1 a second). The header gives the speed-master tempo above which that would
+  pass 3 a second: 180 BPM.
+
+**Never in an effect, on any look:** brightness levels (`base_dimmer`,
+`chase_intensity`), beat bumps, strobe and blinder modes, colour, and
+fixture-group isolation (`active_groups`). Strobe and blinder are left out
+because the app strobes only at the front of a drop, under the venue's limit,
+and a desk effect would strobe for as long as it runs. Colour is left out
+because the library names how saturated and contrasting a look is and names no
+colours, so there are no colour steps to write. A look's notes say which of its
+own modes were left out.
+
+**Looks that cannot be an effect** get no number. The header lists them with
+the reason. Today there are three: `ethereal_flyout`, `impact_blackout_flash`
+and `predrop_freeze`. Their movement flies from one position to another,
+which an effect relative to the held position cannot do, and their dimmer is
+level. A look whose only movement holds a position (`snap_look`) or flies is
+still an effect when it has a dimmer chase. The movement is then named as left
+out.
+
+**Approximations**, listed in each effect's notes. An MA2 phase is one range
+across the selection in group order, so:
+
+- A ripple (the library's runs from the centre of each truss outward) becomes
+  0 Thru 180 across the group.
+- "rows" (alternate trusses half a cycle apart) becomes every head together.
+- The library mirrors the two halves of a truss on a sweep or circle. Here
+  every head swings the same way.
+- A chase that bounces runs one way, as often past each fixture as the bounce.
+  A chase from the centre out runs end to end. A circular chase goes round the
+  group rather than the rig. A left/right swap puts the two ends half a cycle
+  apart.
+
+To read as the library's, order the group left to right on the desk.
+
+**Groups.** An effect selects every fixture in the group that can take at
+least one of its parts, in group order. Each attribute line acts on the
+fixtures that have that attribute. A group of washes gets the dimmer part
+alone, and a group with no dimmer gets the movement alone. An effect with
+nothing for the group is not stored, and the header lists it. The
+**Position unconfirmed** group gets none.
+
+**Numbering.** The looks that can be effects are numbered in library order
+from 0 (their *slot*, listed in the header). The i-th group of the script,
+counted from 0, is stored at
+
+    Effect 501 + 64i + slot
+
+64 is the number of looks that can be effects. So Group 1 holds 501 to 564
+and Group 2 holds 565 to 628. Effects stop at 999 (`starter_effects.LAST_EFFECT`),
+so **seven groups** get look effects and later groups get none. The header says
+so. The starter effects take 101 upward, three a group, and reach 501 only on
+a rig with 134 groups or more. On such a rig, a look effect on a starter
+effect's number is not stored. A change to the library (a look added or
+removed) renumbers the slots. No effect goes on an executor.
+
+**Unverified on a real desk.** Everything under the starter effects applies
+here too: the keywords, the form names, degrees relative to the held position,
+`Store Effect`, and a pool up to 999. Also:
+
+- Whether one effect can hold lines at different speeds (`EffectBPM` per
+  line), as the movement and dimmer lines here do.
+- Whether a phase range wider than 360 (`0 Thru 540` for odd/even on four
+  fixtures) is taken modulo 360, as intended.
+- Whether an attribute line is passed over for a selected fixture that lacks
+  that attribute (a wash in a mixed group), rather than refused.
+- How `EffectWidth` shapes a `Sin`. The pulse width assumes it squeezes one
+  cycle of the wave into that share and holds the low value for the rest.
+
 ## MVR
 
 A ZIP holding `GeneralSceneDescription.xml` (MVR 1.6) and GDTF files.
