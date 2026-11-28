@@ -258,6 +258,75 @@ presets for a fixture without that channel or range.
 - Whether `Store Preset` makes a selective or universal preset follows the
   desk's store defaults.
 
+## grandMA2 starter cue lists
+
+On top of the starter presets the pack carries
+`<rig>_ma2_starter_cues.txt`: for every group the MA2 script stores, a
+**colour** cue list and a **dimmer** cue list, each on its own executor on
+page 1. It is on by default; `?starter_cues=false` leaves it out, and
+`?starter_presets=false` leaves it out too, because its cues point at those
+presets (README.txt says so under **LEFT OUT**). Written by
+`backend/app/services/console_export/starter_cues.py` from the same preset
+table as the presets file, so a preset that file does not store is never
+used here.
+
+**Paste order:** the MA2 script (patch and groups), then
+`<rig>_ma2_starter_presets.txt`, then this file. Each cue selects `Group N`
+from the script and calls `At Preset P.N` from the presets file.
+
+```
+ClearAll
+Group 1
+At Preset 4.3
+Store Sequence 101 Cue 1 /overwrite
+Label Sequence 101 Cue 1 "Red"
+...
+Label Sequence 101 "Dance Floor Spots Colour"
+Assign Sequence 101 At Executor 1.101
+```
+
+| | Cues | Sequence | Executor |
+|---|---|---|---|
+| Colour | Red 4.3, Amber 4.5, Green 4.7, Cyan 4.8, Blue 4.10, Magenta 4.12 | 101 + 2i | 1.(101 + 2i) |
+| Dimmer | Full 1.1, 50 1.3, Out 1.5 | 102 + 2i | 1.(102 + 2i) |
+
+`i` is the group's place in the script's group list, counted from 0: Group 1
+gets 101 and 102, Group 2 gets 103 and 104, and so on. A group that is
+skipped keeps its numbers, left empty. The MA2 script and the presets file
+store no sequences or executors, so these numbers clash with nothing they
+store; they will take over any sequence or executor of yours already there.
+Executors stop at 1.190: groups past the 45th get no cue lists, and the notes
+list them.
+
+Rules, each reported in the file's notes with the reason:
+
+- **Only stored presets, and only whole ones.** A preset goes in a group's
+  cue list only if it holds every fixture of the group that takes that kind
+  of preset at all. A wheel spot with no Amber slot keeps Amber out of its
+  group's colour cue list; otherwise it would sit on the previous colour
+  without anyone saying so. Fixtures that take no preset of that kind (no DMX
+  mode, no colour control, no dimmer channel) are named and left aside.
+- **At least two cues**, or the cue list is not stored.
+- The **Position unconfirmed** group gets no cue lists: it marks guessed
+  positions, it is not a group to busk.
+- Colour cues carry **no intensity**: raise the group's dimmer cue list or a
+  dimmer to see them. Cues refer to presets, so retouching Red changes every
+  Red cue.
+
+**Unverified on a real desk.** Not run on a grandMA2 or onPC, and the MA help
+pages could not be read when this was written. In particular:
+
+- The command forms `Store Sequence S Cue C /overwrite`,
+  `Label Sequence S Cue C "..."`, `Label Sequence S "..."` and
+  `Assign Sequence S At Executor 1.X` are written from the MA2 keyword pattern,
+  not checked against the manual. `/overwrite` replaces a cue already at that
+  number; other cues already in the sequence stay.
+- The executors play as **cue lists stepped with Go**. To run one as a
+  chase, set it to Chaser in its executor options on the desk: no command for
+  that is written, as none was checked.
+- Whether page 1 executors 101 to 190 exist as buttons depends on the desk and
+  wings.
+
 ## MVR
 
 A ZIP holding `GeneralSceneDescription.xml` (MVR 1.6) and GDTF files.
