@@ -1,18 +1,26 @@
 // Owner demo mode (/demo): the overlay over a full-window visualizer, F for
 // fullscreen through a mocked Fullscreen API, Exit back to the page before,
-// the camera tour switch and the demo track toggle. The 3D view, the socket
+// the camera tour switch, the demo track toggle, the look showcase, and the
+// overlay ticking without re-rendering the 3D view. The 3D view, the socket
 // and the API are stand-ins: nothing here reaches a backend or a device.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import OwnerDemoPage from '../components/demo/OwnerDemoPage';
-import { demoTrackApi } from '../services/api';
+import { demoTrackApi, dmxApi, effectsApi, lookLibraryApi, proLightingApi } from '../services/api';
 import { audioWebSocket } from '../services/websocket';
 import { useDMXStore } from '../stores/dmxStore';
 
 vi.mock('../services/api', () => ({
   demoTrackApi: { getStatus: vi.fn(), start: vi.fn(), stop: vi.fn() },
+  lookLibraryApi: { list: vi.fn(), hold: vi.fn(), release: vi.fn() },
+  // The switches that put light on a real network. The demo must never touch them.
+  dmxApi: { connect: vi.fn(), restore: vi.fn() },
+  proLightingApi: { enable: vi.fn() },
+  effectsApi: { start: vi.fn(), setAutoMode: vi.fn(), setLayerEnabled: vi.fn() },
 }));
+
+const visualizer = vi.hoisted(() => ({ renders: 0 }));
 
 vi.mock('../services/websocket', () => ({
   audioWebSocket: { on: vi.fn(), off: vi.fn() },
@@ -24,6 +32,7 @@ vi.mock('../components/rig/RigVisualizer', async () => {
     default: function MockRigVisualizer({ onRigLoaded, chromeless, sceneExtras }: {
       onRigLoaded?: (rig: unknown) => void; chromeless?: boolean; sceneExtras?: unknown;
     }) {
+      visualizer.renders += 1;
       React.useEffect(() => {
         onRigLoaded?.({ id: 3, name: 'Main Room', venue: 'The Cellar', fixtures: [] });
       }, []);
@@ -38,7 +47,19 @@ vi.mock('../components/rig/RigVisualizer', async () => {
 });
 
 const trackApi = vi.mocked(demoTrackApi);
+const looks = vi.mocked(lookLibraryApi);
 const socket = vi.mocked(audioWebSocket);
+
+const LOOK_STATE = { look: 'warm_wash', look_movement: 'sweep', look_held: null, look_hold_seconds_left: 0 };
+
+function expectNoOutputSwitched() {
+  expect(dmxApi.connect).not.toHaveBeenCalled();
+  expect(dmxApi.restore).not.toHaveBeenCalled();
+  expect(proLightingApi.enable).not.toHaveBeenCalled();
+  expect(effectsApi.start).not.toHaveBeenCalled();
+  expect(effectsApi.setAutoMode).not.toHaveBeenCalled();
+  expect(effectsApi.setLayerEnabled).not.toHaveBeenCalled();
+}
 
 const requestFullscreen = vi.fn();
 const exitFullscreen = vi.fn();
@@ -60,6 +81,17 @@ beforeEach(() => {
   trackApi.getStatus.mockResolvedValue({ playing: false, available: true, feeding: 'live' });
   trackApi.start.mockResolvedValue({ status: 'started', playing: true, section: 'intro', feeding: 'demo' });
   trackApi.stop.mockResolvedValue({ status: 'stopped', playing: false, feeding: 'live' });
+  looks.list.mockResolvedValue({
+    ...LOOK_STATE,
+    looks: [
+      { name: 'warm_wash', sections: ['verse'], movement: 'sweep' },
+      { name: 'fan_sweep', sections: ['chorus'], movement: 'fan' },
+      { name: 'strobe_hit', sections: ['drop'], movement: 'still' },
+    ],
+  });
+  looks.hold.mockImplementation(async (name: string) => ({ ...LOOK_STATE, status: 'held', look: name, look_held: name }));
+  looks.release.mockResolvedValue({ ...LOOK_STATE, status: 'released' });
+  visualizer.renders = 0;
   fullscreenElement = null;
   requestFullscreen.mockImplementation(async () => { fullscreenElement = document.documentElement; });
   exitFullscreen.mockImplementation(async () => { fullscreenElement = null; });
@@ -71,8 +103,18 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
+
+async function startTrack() {
+  const toggle = await screen.findByRole('checkbox', { name: 'Play demo track' }) as HTMLInputElement;
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+  return await screen.findByRole('checkbox', { name: 'Play demo track (Intro)' }) as HTMLInputElement;
+}
+
+const showcaseSwitch = () => screen.getByRole('checkbox', { name: 'Showcase looks' }) as HTMLInputElement;
 
 describe('Owner demo mode', () => {
   it('draws the visualizer chromeless with the overlay over it', async () => {
@@ -148,5 +190,102 @@ describe('Owner demo mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Exit' }));
     await screen.findByText('Rigs page');
     expect(trackApi.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Owner demo: the overlay does not re-render the 3D view', () => {
+  it('renders the visualizer no more across several overlay ticks', async () => {
+    vi.useFakeTimers();
+    renderAt(['/demo']);
+    // Settle: the rig loads (the tour then joins the scene) and the track status arrives.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const settled = visualizer.renders;
+    expect(settled).toBeLessThanOrEqual(2);
+
+    const handler = socket.on.mock.calls.find(([event]) => event === 'analysis')![1];
+    for (let i = 0; i < 6; i += 1) {
+      // A new reading each tick, so the overlay really does re-render.
+      act(() => handler({ beat: { bpm: 120 + i }, frequency: { normalized_energy: 0.1 * (i + 1) } }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(screen.getByTestId('demo-bpm').textContent).toBe(`${120 + i} BPM`);
+      expect(screen.getByLabelText('Input level').getAttribute('aria-valuenow')).toBe(String(10 * (i + 1)));
+    }
+    act(() => useDMXStore.getState().setSection('chorus', 0.8));
+    expect(screen.getByTestId('demo-section').textContent).toBe('Chorus');
+
+    expect(visualizer.renders).toBe(settled);
+  });
+});
+
+describe('Owner demo: look showcase', () => {
+  it('is off with no demo track, and can be switched on by hand', async () => {
+    renderAt(['/demo']);
+    await waitFor(() => expect(trackApi.getStatus).toHaveBeenCalled());
+    expect(showcaseSwitch().checked).toBe(false);
+    expect(looks.list).not.toHaveBeenCalled();
+
+    fireEvent.click(showcaseSwitch());
+    await waitFor(() => expect(looks.hold).toHaveBeenCalledWith('fan_sweep', 37));
+    expect((await screen.findByTestId('demo-look')).textContent).toBe('Look: Fan sweep');
+    expectNoOutputSwitched();
+  });
+
+  it('comes on with the demo track, and stopping the track puts the look back', async () => {
+    renderAt(['/demo']);
+    const playing = await startTrack();
+    await waitFor(() => expect(showcaseSwitch().checked).toBe(true));
+    await waitFor(() => expect(looks.hold).toHaveBeenCalledTimes(1));
+    expect(looks.release).not.toHaveBeenCalled();
+
+    fireEvent.click(playing);
+    await waitFor(() => expect(trackApi.stop).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(looks.release).toHaveBeenCalledTimes(1));
+    expect(showcaseSwitch().checked).toBe(false);
+    expect(screen.queryByTestId('demo-look')).toBeNull();
+    expectNoOutputSwitched();
+  });
+
+  it('switching it off while the track plays puts the look back, and the track plays on', async () => {
+    renderAt(['/demo']);
+    await startTrack();
+    await waitFor(() => expect(looks.hold).toHaveBeenCalledTimes(1));
+    fireEvent.click(showcaseSwitch());
+    await waitFor(() => expect(looks.release).toHaveBeenCalledTimes(1));
+    expect(trackApi.stop).not.toHaveBeenCalled();
+    expectNoOutputSwitched();
+  });
+
+  it('leaving demo mode puts the look back', async () => {
+    renderAt(['/rigs', '/demo']);
+    await startTrack();
+    await waitFor(() => expect(looks.hold).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Exit' }));
+    await screen.findByText('Rigs page');
+    await waitFor(() => expect(looks.release).toHaveBeenCalledTimes(1));
+    expectNoOutputSwitched();
+  });
+
+  it('steps to the next look after 8 bars at the detected BPM', async () => {
+    vi.useFakeTimers();
+    renderAt(['/demo']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const handler = socket.on.mock.calls.find(([event]) => event === 'analysis')![1];
+    act(() => handler({ beat: { bpm: 128 } }));
+
+    fireEvent.click(showcaseSwitch());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(looks.hold).toHaveBeenLastCalledWith('fan_sweep', 35);
+    await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+    expect(looks.hold).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(looks.hold).toHaveBeenLastCalledWith('strobe_hit', 35);
+    expect(screen.getByTestId('demo-look').textContent).toBe('Look: Strobe hit');
+
+    fireEvent.click(showcaseSwitch());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(looks.release).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(looks.hold).toHaveBeenCalledTimes(2);
+    expectNoOutputSwitched();
   });
 });

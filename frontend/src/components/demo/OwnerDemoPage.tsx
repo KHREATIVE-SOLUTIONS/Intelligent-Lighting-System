@@ -6,48 +6,44 @@
  * the show is doing. F toggles fullscreen, Esc (or Exit) goes back.
  *
  * The page opens no socket of its own: the visualizer connects the shared
- * audio socket, and the overlay adds one listener to it whose readings land in
- * a ref, copied to the screen four times a second. See docs/OWNER_DEMO_MODE.md.
+ * audio socket, and the page adds one listener to it whose readings land in a
+ * ref. OverlayReadings copies them to the screen four times a second; only it
+ * re-renders on a reading, and the visualizer is memoized, so the 3D view is
+ * not re-rendered by the overlay. See docs/OWNER_DEMO_MODE.md.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Box, Button, FormControlLabel, LinearProgress, Switch, Typography } from '@mui/material';
+import { Box, Button, FormControlLabel, Switch, Typography } from '@mui/material';
 import RigVisualizer from '../rig/RigVisualizer';
 import CameraTour from './CameraTour';
+import OverlayReadings from './OverlayReadings';
+import { useLookShowcase } from './useLookShowcase';
 import { demoTrackApi } from '../../services/api';
 import type { DemoTrackStatus } from '../../services/api';
 import { audioWebSocket } from '../../services/websocket';
-import { useDMXStore } from '../../stores/dmxStore';
 import type { Rig } from '../../types';
 import { emptyReadout, ingestReadout, sectionLabel, toggleFullscreen } from './demoOverlay';
 import type { FullscreenDoc, LiveReadout } from './demoOverlay';
 
-const READOUT_EVERY_MS = 250;
+// Re-rendered only when its own props change (the rig loading, the tour switch).
+const DemoVisualizer = memo(RigVisualizer);
 
 export default function OwnerDemoPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [rig, setRig] = useState<Rig | null>(null);
-  const section = useDMXStore((state) => state.proLighting.section);
 
-  // Live readings: written per message into a ref, shown at 4 Hz.
+  // Live readings: written per message into a ref (no state, no re-render here).
   const live = useRef<LiveReadout>(emptyReadout());
-  const [readout, setReadout] = useState<LiveReadout>(emptyReadout());
   useEffect(() => {
     const onAnalysis = (msg: unknown) => ingestReadout(live.current, msg);
     audioWebSocket.on('analysis', onAnalysis);
-    const timer = window.setInterval(() => {
-      const next = live.current;
-      setReadout((prev) => (prev.bpm === next.bpm && prev.level === next.level ? prev : { ...next }));
-    }, READOUT_EVERY_MS);
-    return () => {
-      audioWebSocket.off('analysis', onAnalysis);
-      window.clearInterval(timer);
-    };
+    return () => audioWebSocket.off('analysis', onAnalysis);
   }, []);
 
   // Camera tour: on by default.
   const [tourOn, setTourOn] = useState(true);
+  const sceneExtras = useMemo(() => (tourOn && rig ? <CameraTour rig={rig} /> : null), [tourOn, rig]);
 
   // Built-in demo track, for a venue with no DJ feed plugged in yet.
   const [track, setTrack] = useState<DemoTrackStatus | null>(null);
@@ -83,6 +79,19 @@ export default function OwnerDemoPage() {
       setTrackBusy(false);
     }
   }, [track]);
+
+  // Look showcase: follows the demo track (on when it starts, off when it
+  // stops), and the switch overrides it either way in between. Leaving the
+  // page unmounts the hook, which stops it and puts back the look from before.
+  const playing = Boolean(track?.playing);
+  const [showcaseFollows, setShowcaseFollows] = useState(playing);
+  const [showcaseOn, setShowcaseOn] = useState(playing);
+  if (showcaseFollows !== playing) {
+    setShowcaseFollows(playing);
+    setShowcaseOn(playing);
+  }
+  const getBpm = useCallback(() => live.current.bpm, []);
+  const showcaseLook = useLookShowcase(showcaseOn, getBpm);
 
   // Fullscreen and leaving.
   const doc = document as unknown as FullscreenDoc;
@@ -123,16 +132,11 @@ export default function OwnerDemoPage() {
   }, [flipFullscreen, leave]);
 
   const venue = rig?.venue && rig.venue !== rig.name ? rig.venue : null;
-  const sectionText = sectionLabel(section);
   const trackSection = track?.playing ? sectionLabel(track.section) : '';
 
   return (
     <Box sx={{ position: 'fixed', inset: 0, bgcolor: '#000', zIndex: 1300 }} data-testid="owner-demo">
-      <RigVisualizer
-        chromeless
-        onRigLoaded={setRig}
-        sceneExtras={tourOn && rig ? <CameraTour rig={rig} /> : null}
-      />
+      <DemoVisualizer chromeless onRigLoaded={setRig} sceneExtras={sceneExtras} />
 
       <Box
         role="region"
@@ -145,18 +149,12 @@ export default function OwnerDemoPage() {
       >
         <Typography variant="h6" sx={{ lineHeight: 1.2 }}>{rig?.name ?? 'Loading rig…'}</Typography>
         {venue && <Typography variant="body2" sx={{ opacity: 0.8 }}>{venue}</Typography>}
-        <Box sx={{ display: 'flex', gap: 2, mt: 1, alignItems: 'baseline' }}>
-          <Typography variant="body1" data-testid="demo-section">{sectionText || '—'}</Typography>
-          <Typography variant="body1" data-testid="demo-bpm">
-            {readout.bpm != null ? `${Math.round(readout.bpm)} BPM` : '— BPM'}
+        <OverlayReadings live={live} />
+        {showcaseLook && (
+          <Typography variant="body2" sx={{ mt: 0.75 }} data-testid="demo-look">
+            Look: {sectionLabel(showcaseLook)}
           </Typography>
-        </Box>
-        <LinearProgress
-          variant="determinate"
-          value={Math.round(readout.level * 100)}
-          aria-label="Input level"
-          sx={{ mt: 0.75, height: 6, borderRadius: 3, bgcolor: 'rgba(255,255,255,0.15)' }}
-        />
+        )}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', mt: 1, columnGap: 1 }}>
           <FormControlLabel
             control={<Switch size="small" checked={tourOn} onChange={(e) => setTourOn(e.target.checked)} />}
@@ -172,6 +170,10 @@ export default function OwnerDemoPage() {
               />
             )}
             label={trackSection ? `Play demo track (${trackSection})` : 'Play demo track'}
+          />
+          <FormControlLabel
+            control={<Switch size="small" checked={showcaseOn} onChange={(e) => setShowcaseOn(e.target.checked)} />}
+            label="Showcase looks"
           />
         </Box>
         {trackError && <Typography variant="caption" color="error.light">{trackError}</Typography>}
