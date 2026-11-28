@@ -126,6 +126,25 @@ async def rig_state(db, rig_id: int):
     }
 
 
+async def stored_rig(db, rig_id: int):
+    """Every stored column of a rig, its fixtures and its stage plot, keyed by row id.
+
+    Ids, timestamps and `is_active` included: a load that touched an existing
+    rig in any way, even only its updated_at, shows here.
+    """
+    def row(obj):
+        return {c.key: getattr(obj, c.key) for c in obj.__table__.columns}
+    rig = (await db.execute(select(Rig).where(Rig.id == rig_id))).scalar_one()
+    fixtures = (await db.execute(select(RigFixture).where(RigFixture.rig_id == rig_id))).scalars().all()
+    # One plot per rig: its table is keyed by rig_id.
+    plot = (await db.execute(select(RigStagePlot).where(RigStagePlot.rig_id == rig_id))).scalar_one_or_none()
+    return {
+        "rig": row(rig),
+        "fixtures": {rf.id: row(rf) for rf in fixtures},
+        "plot": None if plot is None else row(plot),
+    }
+
+
 def rezip(content: bytes, edit=None, extra=None) -> bytes:
     """The file with venue.json changed by `edit`, and extra members added."""
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
@@ -252,25 +271,27 @@ class TestVenueFileImportIsSafe:
 
     @pytest.mark.asyncio
     async def test_loading_never_touches_existing_rigs(self, client: AsyncClient, db_session):
+        # Other tests leave rigs in the shared database (fixtures with no name,
+        # any data at all), so the snapshot holds only what is stored, keyed by
+        # row id, and never sorts or reads those rigs any other way.
         rig = await full_rig(db_session)
         other = await full_rig(db_session)
         content = await export(client, rig.id)
-        rig_ids = (await db_session.execute(select(Rig.id))).scalars().all()
-        before = {rid: await rig_state(db_session, rid) for rid in rig_ids}
-        updated = {r.id: r.updated_at for r in (await db_session.execute(select(Rig))).scalars().all()}
-        active = {r.id: r.is_active for r in (await db_session.execute(select(Rig))).scalars().all()}
+        rig_ids = set((await db_session.execute(select(Rig.id))).scalars().all())
+        before = {rid: await stored_rig(db_session, rid) for rid in rig_ids}
 
         response = await load(client, content)
 
         assert response.status_code == 200, response.text
         db_session.expire_all()
-        assert await rig_count(db_session) == len(rig_ids) + 1
+        after_ids = set((await db_session.execute(select(Rig.id))).scalars().all())
+        assert after_ids - rig_ids == {response.json()["rig_id"]}
+        assert rig_ids <= after_ids
         for rid in rig_ids:
-            assert await rig_state(db_session, rid) == before[rid], rid
-        rigs = {r.id: r for r in (await db_session.execute(select(Rig))).scalars().all()}
-        assert {rid: rigs[rid].updated_at for rid in rig_ids} == updated
-        assert {rid: rigs[rid].is_active for rid in rig_ids} == active
-        assert other.id in rig_ids
+            assert await stored_rig(db_session, rid) == before[rid], rid
+        # The rigs this test made, in the operator's terms too.
+        assert {rig.id, other.id} <= rig_ids
+        assert before[rig.id]["rig"]["is_active"] is False and before[other.id]["rig"]["is_active"] is False
 
     @pytest.mark.asyncio
     async def test_a_name_clash_appends_imported_then_a_number(self, client: AsyncClient, db_session):
