@@ -622,6 +622,8 @@ class TestVenueFileCarriesProfiles:
         ("too_many_modes", "more than 64 modes"),
         ("huge_ranges", "value_ranges is too large"),
         ("shared_key", "two fixture profiles under one key"),
+        ("huge_number", "popularity_score is too large a number"),
+        ("lone_surrogate", "model holds text that cannot be stored"),
     ])
     async def test_a_bad_profile_in_the_file_leaves_only_its_fixtures_out(
         self, client: AsyncClient, db_session, case, expected
@@ -663,6 +665,10 @@ class TestVenueFileCarriesProfiles:
                 extended["channels"][3]["value_ranges"] = [{"name": "x" * 100}] * 1000
             elif case == "shared_key":
                 document["profiles"].append(dict(doc))
+            elif case == "huge_number":
+                doc["popularity_score"] = 2 ** 70
+            elif case == "lone_surrogate":
+                doc["model"] = "Spot \ud800"
 
         response = await load(client, rezip(content, edit=corrupt))
 
@@ -674,6 +680,41 @@ class TestVenueFileCarriesProfiles:
         assert summary["profiles_added_names"] == [f"{wash.manufacturer} Wash 19"]
         # Nothing of the bad profile reached the library, not even part of it.
         assert await profiles_named(db_session, spot.manufacturer) == []
+
+    @pytest.mark.asyncio
+    async def test_a_profile_the_database_refuses_is_undone_and_the_rest_loads(
+        self, client: AsyncClient, db_session, monkeypatch
+    ):
+        # The checks normally stop this first; without them the database
+        # refuses the number, and the savepoint must undo that profile only.
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        await forget(db_session, rig, spot, wash)
+        monkeypatch.setattr(venue_file, "_storable", lambda *a, **k: None)
+
+        response = await load(client, rezip(content, edit=lambda d: spot_profile_doc(d).update(popularity_score=2 ** 70)))
+
+        assert response.status_code == 200, response.text
+        summary = response.json()
+        assert summary["fixtures_imported"] == 1
+        assert {s["name"] for s in summary["skipped"]} == {"Spot 1", "Spot 2"}
+        assert all("could not be added" in s["reason"] for s in summary["skipped"])
+        assert summary["profiles_added_names"] == [f"{wash.manufacturer} Wash 19"]
+        assert await profiles_named(db_session, spot.manufacturer) == []
+
+    @pytest.mark.asyncio
+    async def test_a_reexported_added_profile_keeps_where_it_first_came_from(self, client: AsyncClient, db_session):
+        rig, spot, wash = await venue_rig(db_session)
+        content = await export(client, rig.id)
+        await forget(db_session, rig, spot, wash)
+        first = (await load(client, content)).json()
+
+        again = await export(client, first["rig_id"])
+        with zipfile.ZipFile(io.BytesIO(again)) as zf:
+            definition = spot_profile_doc(json.loads(zf.read("venue.json")))
+        assert definition["source"] == "venue_file"
+        assert definition["source_id"] == f"gdtf:acme-{spot.manufacturer.split()[1]}"
+        assert venue_file._provenance(definition) == definition["source_id"]
 
     @pytest.mark.asyncio
     async def test_a_file_from_before_profiles_were_carried_loads_as_it_did(self, client: AsyncClient, db_session):

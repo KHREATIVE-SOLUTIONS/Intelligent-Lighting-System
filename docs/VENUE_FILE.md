@@ -101,7 +101,9 @@ except three, so it is clear where it came from:
 
 - `source` is `venue_file`;
 - `source_id` is the original `source:source_id` as text (for example
-  `gdtf:acme-spot`), or empty when the original had neither;
+  `gdtf:acme-spot`), or empty when the original had neither. A profile that
+  was itself added from a venue file keeps its `source_id` as it is when saved
+  and loaded again;
 - `is_bundled` is false. The bundled set is seeded and backfilled by source
   id, so the added profile is not part of it.
 
@@ -123,7 +125,17 @@ is written, so a bad profile never leaves part of itself in the library:
   channel's coarse channel in that range;
 - default, min and max values from 0 to 255, min not above max;
 - each JSON value (value ranges, categories, colour temperature range) at most
-  64 KB.
+  64 KB;
+- whole numbers that fit in 32 bits, and text the database can store.
+
+Should the database still refuse a profile, that profile alone is undone and
+its fixtures are left out ("could not be added to this fixture library").
+
+One limit to know: profiles are told apart by GDTF id, then manufacturer and
+model. Two profiles with the same manufacturer and model and no GDTF id (two
+hand-made copies with different modes, say) become one on a PC that has
+neither: the second matches the first. Give them different model names
+before saving.
 
 A mode may list fewer channels than its channel count (some profiles do).
 When two entries in `profiles` share a key, neither is used and their fixtures

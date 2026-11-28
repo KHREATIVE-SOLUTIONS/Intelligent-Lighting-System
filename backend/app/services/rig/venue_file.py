@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import math
 import re
 import zipfile
@@ -35,7 +36,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import Boolean, Enum, Float, Integer, JSON, String, Text, func, select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -44,6 +44,8 @@ from app.models.rig import Rig, RigFixture
 from app.models.stage_plot import RigStagePlot
 from app.services import stage_plot as plot
 from app.services.rig.live_rig import new_rig_is_active
+
+logger = logging.getLogger(__name__)
 
 FORMAT_NAME = "ils-venue"
 FORMAT_VERSION = 1
@@ -583,11 +585,30 @@ class EmbeddedProfile:
     modes: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]
 
 
-def _small_json(model, values: Dict[str, Any], where: str = "") -> None:
+_INT_LIMIT = 2 ** 31
+
+
+def _storable(model, values: Dict[str, Any], where: str = "") -> None:
+    """Values the database can hold: small JSON, whole numbers that fit, text
+    that encodes (JSON can spell a lone surrogate, which no database stores)."""
     for name, value in values.items():
-        if value is not None and isinstance(model.__table__.columns[name].type, JSON):
-            if len(json.dumps(value, default=str)) > MAX_PROFILE_JSON_CHARS:
+        if value is None:
+            continue
+        kind = model.__table__.columns[name].type
+        if isinstance(kind, JSON):
+            try:
+                size = len(json.dumps(value, default=str).encode("utf-8"))
+            except UnicodeEncodeError:
+                raise _BadValue(f"{where}{name} holds text that cannot be stored")
+            if size > MAX_PROFILE_JSON_CHARS:
                 raise _BadValue(f"{where}{name} is too large")
+        elif isinstance(value, int) and not isinstance(value, bool) and not -_INT_LIMIT <= value < _INT_LIMIT:
+            raise _BadValue(f"{where}{name} is too large a number")
+        elif isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise _BadValue(f"{where}{name} holds text that cannot be stored")
 
 
 def _in_range(values: Dict[str, Any], name: str, low: int, high: int, where: str) -> None:
@@ -608,7 +629,7 @@ def embedded_profile(doc: Any) -> EmbeddedProfile:
     for name in ("manufacturer", "model"):
         if not (values.get(name) or "").strip():
             raise _BadValue(f"it has no {name}")
-    _small_json(Fixture, values)
+    _storable(Fixture, values)
 
     modes_doc = doc.get("modes", [])
     if not isinstance(modes_doc, list):
@@ -627,6 +648,7 @@ def embedded_profile(doc: Any) -> EmbeddedProfile:
             raise _BadValue(f"{where}{e}")
         if not (mode_values.get("name") or "").strip():
             raise _BadValue(f"mode {m} has no name")
+        _storable(FixtureMode, mode_values, f"mode {m}: ")
         where = f"mode {mode_values['name']!r}: "
         count = mode_values["channel_count"]
         if not 1 <= count <= MAX_DMX_CHANNELS:
@@ -659,7 +681,7 @@ def embedded_profile(doc: Any) -> EmbeddedProfile:
             if low is not None and high is not None and low > high:
                 raise _BadValue(f"{at}min_value is above max_value")
             _in_range(channel_values, "coarse_channel", 1, count, at)
-            _small_json(FixtureChannel, channel_values, at)
+            _storable(FixtureChannel, channel_values, at)
             channels.append(channel_values)
         modes.append((mode_values, channels))
     return EmbeddedProfile(values=values, modes=modes)
@@ -685,6 +707,8 @@ def _provenance(values: Dict[str, Any]) -> Optional[str]:
     them.
     """
     source, source_id = values.get("source"), values.get("source_id")
+    if source == VENUE_FILE_SOURCE:
+        return source_id  # already where it first came from; do not chain on re-export
     if not source and not source_id:
         return None
     limit = Fixture.__table__.columns["source_id"].type.length or 255
@@ -727,7 +751,10 @@ async def profile_from_file(db: AsyncSession, doc: Any) -> Tuple[Optional[Fixtur
         return found, how, False
     try:
         profile = await add_embedded_profile(db, embedded)
-    except SQLAlchemyError:
+    except Exception:
+        # A backstop: everything is checked first. The savepoint has undone
+        # this profile's rows; the rest of the load goes on.
+        logger.exception("venue file: a checked fixture profile could not be written")
         return None, "its fixture profile in the file could not be added to this fixture library", False
     return profile, "added", True
 
