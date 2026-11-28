@@ -9,9 +9,9 @@
 import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, rigTourBounds, roomTourViews, tourPose, tourViews } from './tourViews';
+import { RESUME_AFTER_MS, tourPose } from './tourViews';
 import type { TourPose } from './tourViews';
-import { SceneRoomContext, tourRoomFromScene } from './roomForTour';
+import { SceneRoomContext, tourViewsFor } from './roomForTour';
 
 /** The part of drei's OrbitControls the tour uses. */
 type TourControls = {
@@ -32,13 +32,7 @@ export default function CameraTour({ rig }: { rig: Rig }) {
   // The room as the scene draws it; null for a rig with no room shell, or the venue hidden.
   const sceneRoom = useContext(SceneRoomContext);
 
-  const views = useMemo(() => {
-    const fixtures = rig.fixtures ?? [];
-    const { rig: all, movers } = rigTourBounds(fixtures);
-    const fromFixtures = tourViews(all, movers);
-    if (!sceneRoom) return fromFixtures;
-    return roomTourViews(tourRoomFromScene(sceneRoom, fixtures), all, movers, fromFixtures);
-  }, [rig, sceneRoom]);
+  const views = useMemo(() => tourViewsFor(sceneRoom, rig.fixtures ?? []), [rig, sceneRoom]);
 
   const state = useRef({
     dragging: false,
