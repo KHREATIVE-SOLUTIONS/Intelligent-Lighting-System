@@ -32,6 +32,7 @@ import {
   Dashboard as ScratchIcon,
   ContentCopy as TemplateIcon,
   FileUpload as ImportIcon,
+  FileDownload as ExportIcon,
 } from '@mui/icons-material';
 import { rigsApi } from '../../services/api';
 import ActivateRigButton from './ActivateRigButton';
@@ -49,6 +50,8 @@ export default function RigList() {
   const [newRigMenuOpen, setNewRigMenuOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  // The rig whose Export tab is open (Save venue file and the other exports), or null.
+  const [exportRigId, setExportRigId] = useState<number | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [newRig, setNewRig] = useState<RigCreate>({
     name: '',
@@ -103,6 +106,11 @@ export default function RigList() {
   };
 
   const handleImported = (outcome: ImportOutcome) => {
+    // A venue file's summary lists what was left out: keep it on screen, show the new rig behind it.
+    if (outcome.kind === 'venue') {
+      fetchRigs();
+      return;
+    }
     if (outcome.kind === 'rig') {
       setImportDialogOpen(false);
       navigate(`/rigs/${outcome.rigId}`);
@@ -176,6 +184,14 @@ export default function RigList() {
                   title="3D View"
                 >
                   <ViewIcon />
+                </IconButton>
+                <IconButton
+                  size="small"
+                  onClick={() => setExportRigId(rig.id)}
+                  title="Export / Save venue file"
+                  aria-label={`Export ${rig.name}`}
+                >
+                  <ExportIcon />
                 </IconButton>
                 <IconButton
                   size="small"
@@ -267,7 +283,7 @@ export default function RigList() {
                 <ListItemIcon><ImportIcon /></ListItemIcon>
                 <ListItemText
                   primary="Import File"
-                  secondary="Import from MVR, a console patch export, or GDTF"
+                  secondary="Load a venue file, or import from MVR, a console patch export, or GDTF"
                 />
               </ListItemButton>
             </ListItem>
@@ -376,6 +392,18 @@ export default function RigList() {
         onClose={() => setImportDialogOpen(false)}
         onImported={handleImported}
       />
+
+      {/* One rig's exports. Mounted only while open, so nothing carries over from another rig. */}
+      {exportRigId !== null && (
+        <ImportExportDialog
+          key={exportRigId}
+          open
+          rigId={exportRigId}
+          initialTab="export"
+          onClose={() => setExportRigId(null)}
+          onImported={handleImported}
+        />
+      )}
     </Box>
   );
 }

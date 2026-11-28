@@ -33,23 +33,31 @@ import {
   InsertDriveFile as JsonIcon,
   TableChart as CsvIcon,
   Close as CloseIcon,
+  Inventory2 as VenueFileIcon,
+  OpenInNew as OpenIcon,
 } from '@mui/icons-material';
 import { importExportApi, fixturesApi } from '../../services/api';
+import { saveBlob } from '../../utils/download';
+import { venueFileSummary } from '../../utils/venueFile';
 import { ConsoleExportSection } from './ConsoleExportSection';
 import axios from 'axios';
 
 export type ImportOutcome =
   | { kind: 'fixture'; fixtureId: number }
-  | { kind: 'rig'; rigId: number };
+  | { kind: 'rig'; rigId: number }
+  /** A venue file made a new rig. The dialog stays on its summary; "Open rig" then sends `rig`. */
+  | { kind: 'venue'; rigId: number };
 
 interface ImportExportDialogProps {
   open: boolean;
   onClose: () => void;
   rigId?: number;
   onImported?: (outcome: ImportOutcome) => void;
+  /** Open on the Export tab. Needs a rigId; read when the dialog mounts. */
+  initialTab?: 'import' | 'export';
 }
 
-type ImportFormat = 'gdtf' | 'mvr' | 'console';
+type ImportFormat = 'venue' | 'gdtf' | 'mvr' | 'console';
 
 interface ParsedFixture {
   title: string;
@@ -63,6 +71,10 @@ interface ImportSummary {
   fixture?: ParsedFixture;
   /** Set when the server matched an existing profile instead of writing one. */
   notice?: string;
+  /** Fixtures a venue file left out or loaded with a warning, one line each. */
+  problems?: string[];
+  /** The rig a venue file made, for the "Open rig" button. */
+  openRigId?: number;
 }
 
 export default function ImportExportDialog({
@@ -70,8 +82,9 @@ export default function ImportExportDialog({
   onClose,
   rigId,
   onImported,
+  initialTab = 'import',
 }: ImportExportDialogProps) {
-  const [tab, setTab] = useState(0);
+  const [tab, setTab] = useState(initialTab === 'export' && rigId !== undefined ? 1 : 0);
   const [importFormat, setImportFormat] = useState<ImportFormat>('mvr');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
@@ -88,6 +101,13 @@ export default function ImportExportDialog({
     extension: string;
     description: string;
   }> = [
+    {
+      value: 'venue',
+      label: 'Venue file',
+      extension: '.ilsvenue',
+      description:
+        'Loads a venue saved with Save venue file: rig, fixtures, groups, room, focus points and stage plot. It always becomes a new rig; no existing rig is changed.',
+    },
     {
       value: 'gdtf',
       label: 'GDTF',
@@ -219,6 +239,14 @@ export default function ImportExportDialog({
       let imported: { summary: ImportSummary; outcome: ImportOutcome };
 
       switch (importFormat) {
+        case 'venue': {
+          const result = await importExportApi.importVenueFile(selectedFile);
+          imported = {
+            summary: { ...venueFileSummary(result), openRigId: result.rig_id },
+            outcome: { kind: 'venue', rigId: result.rig_id },
+          };
+          break;
+        }
         case 'gdtf':
           imported = await importGdtf(selectedFile);
           break;
@@ -280,6 +308,26 @@ export default function ImportExportDialog({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleSaveVenueFile = async () => {
+    if (!rigId) return;
+    setExporting('venue');
+    setError(null);
+    setSuccess(null);
+    try {
+      const { blob, filename } = await importExportApi.exportVenueFile(rigId);
+      saveBlob(blob, filename);
+      setSuccess(`${filename} saved.`);
+    } catch (err) {
+      if (axios.isAxiosError(err)) {
+        setError(err.response?.data?.detail || 'The venue file did not save.');
+      } else {
+        setError('The venue file did not save.');
+      }
+    } finally {
+      setExporting(null);
+    }
   };
 
   const handleExportJSON = async () => {
@@ -472,6 +520,32 @@ export default function ImportExportDialog({
                   ))}
                 </List>
 
+                {summary.problems && summary.problems.length > 0 && (
+                  <Alert severity="warning" sx={{ mt: 1 }} data-testid="venue-file-problems">
+                    <Typography variant="body2" fontWeight="bold">
+                      {summary.problems.length} fixture{summary.problems.length === 1 ? '' : 's'} to check
+                    </Typography>
+                    <List dense disablePadding>
+                      {summary.problems.map((line, i) => (
+                        <ListItem key={i} disableGutters sx={{ py: 0 }}>
+                          <ListItemText primaryTypographyProps={{ variant: 'body2' }} primary={line} />
+                        </ListItem>
+                      ))}
+                    </List>
+                  </Alert>
+                )}
+
+                {summary.openRigId !== undefined && (
+                  <Button
+                    sx={{ mt: 1 }}
+                    variant="outlined"
+                    startIcon={<OpenIcon />}
+                    onClick={() => onImported?.({ kind: 'rig', rigId: summary.openRigId as number })}
+                  >
+                    Open rig
+                  </Button>
+                )}
+
                 {summary.fixture && summary.fixture.modes.length > 0 && (
                   <List dense>
                     {summary.fixture.modes.map((mode) => (
@@ -509,6 +583,25 @@ export default function ImportExportDialog({
             </Typography>
 
             <Stack spacing={2}>
+              <Button
+                variant="outlined"
+                size="large"
+                fullWidth
+                startIcon={<VenueFileIcon />}
+                onClick={handleSaveVenueFile}
+                disabled={exporting !== null}
+                sx={{ justifyContent: 'flex-start', py: 2 }}
+              >
+                <Box sx={{ textAlign: 'left' }}>
+                  <Typography variant="body1" fontWeight="bold">
+                    Save venue file
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    The whole venue as one .ilsvenue file, to load on another PC or after a reinstall
+                  </Typography>
+                </Box>
+              </Button>
+
               <Button
                 variant="outlined"
                 size="large"
@@ -567,7 +660,7 @@ export default function ImportExportDialog({
             disabled={!selectedFile || importing}
             startIcon={<UploadIcon />}
           >
-            {importing ? 'Importing...' : 'Import'}
+            {importing ? 'Importing...' : importFormat === 'venue' ? 'Load venue file' : 'Import'}
           </Button>
         )}
       </DialogActions>
