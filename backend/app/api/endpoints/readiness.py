@@ -62,6 +62,11 @@ async def download_handoff_pack(
                           "fixtures with pan and tilt, Effect 101 up) as their own file. They use no preset, so "
                           "they do not depend on starter_presets",
     ),
+    look_effects: bool = Query(
+        True, description="Add the app's own look library looks as grandMA2 effects (one per look per group, "
+                          "Effect 501 up) as their own file. They use no preset, so they do not depend on "
+                          "starter_presets",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Everything needed to program this rig, as one zip: patch.csv, groups.csv,
@@ -72,7 +77,7 @@ async def download_handoff_pack(
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
     content, filename = build_handoff_pack(
         rig, rows, starter_presets=starter_presets, starter_cues=starter_cues,
-        starter_effects=starter_effects,
+        starter_effects=starter_effects, look_effects=look_effects,
     )
     return Response(
         content=content,

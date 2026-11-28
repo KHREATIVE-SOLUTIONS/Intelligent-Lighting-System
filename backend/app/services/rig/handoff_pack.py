@@ -25,6 +25,9 @@ memory (nothing is written to disk, nothing is sent anywhere):
   tilt wave for the fixtures with pan and tilt, in the Effects pool from 101
   (console_export/starter_effects.py); left out when the caller turns
   `starter_effects` off. It uses no preset, so it does not need the presets
+- <rig>_ma2_look_effects.txt   the app's own look library looks as effects, one
+  per look per group, in the Effects pool from 501 (console_export/look_effects.py);
+  left out when the caller turns `look_effects` off. Uses no preset either
 - README.txt      what each file is, which positions are guessed, any Fail check,
   and any file that is missing because its writer failed
 
@@ -43,6 +46,7 @@ import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from app.services.console_export.look_effects import build_look_effects, look_effects_script
 from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
@@ -207,16 +211,21 @@ def starter_effects_name(export: ExportRig) -> str:
     return f"{export.file_stem()}_ma2_starter_effects.txt"
 
 
+def look_effects_name(export: ExportRig) -> str:
+    return f"{export.file_stem()}_ma2_look_effects.txt"
+
+
 def build_handoff_pack(
     rig: Any, rows: Sequence[Any], now: Optional[datetime] = None, starter_presets: bool = True,
-    starter_cues: bool = True, starter_effects: bool = True,
+    starter_cues: bool = True, starter_effects: bool = True, look_effects: bool = True,
 ) -> Tuple[bytes, str]:
     """The zip's bytes and its file name. `rows` need `fixture` and `mode` (with channels) loaded.
 
     `starter_presets` adds the grandMA2 dimmer, colour and beam starter presets as their own file.
     `starter_cues` adds the starter cue lists built on them; with the presets off it is left out
     too, and README.txt says so. `starter_effects` adds the starter effects; they use no preset,
-    so they come with or without the presets.
+    so they come with or without the presets. `look_effects` adds the look library effects; they
+    use no preset either.
     """
     read_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
     report = readiness(rig, rows)
@@ -293,6 +302,16 @@ def build_handoff_pack(
                            "Uses no preset. Paste after the MA2 script (and after the cues file if you use "
                            "it). See docs/CONSOLE_EXPORT.md.")
         except Exception as e:  # noqa: BLE001 - the effects are left out, the pack still builds
+            missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
+    if look_effects:
+        name = look_effects_name(export)
+        try:
+            built[name] = look_effects_script(export, build_look_effects(rows, export)).encode("utf-8")
+            files[name] = ("grandMA2 look library effects: the app's own named looks (movement and dimmer "
+                           "chase) as one effect per look per group, in the Effects pool from 501, speeds "
+                           "capped by the library's head-speed and flash limits. No executors. Uses no preset. "
+                           "Paste after the starter effects file. See docs/CONSOLE_EXPORT.md.")
+        except Exception as e:  # noqa: BLE001 - the look effects are left out, the pack still builds
             missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
 
     buffer = io.BytesIO()
