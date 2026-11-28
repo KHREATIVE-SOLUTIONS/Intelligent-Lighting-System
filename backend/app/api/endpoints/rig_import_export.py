@@ -13,7 +13,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -28,6 +28,7 @@ from app.services.fixture_library.gdtf_parser import parse_gdtf
 from app.services.fixture_library.mvr_parser import parse_mvr
 from app.services.fixture_library.console_parsers import detect_and_parse
 from app.services.rig.live_rig import new_rig_is_active
+from app.services.rig import venue_file
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -280,6 +281,40 @@ async def export_rig_json(rig_id: int, db: AsyncSession = Depends(get_db)):
     }
 
     return export_data
+
+
+# ---------------------------------------------------------------------------
+# Venue file: one rig and everything stored with it. See docs/VENUE_FILE.md.
+# ---------------------------------------------------------------------------
+
+@router.get("/rigs/{rig_id}/export/venue-file")
+async def export_rig_venue_file(rig_id: int, db: AsyncSession = Depends(get_db)):
+    """Save the rig, its fixtures, room, focus points and stage plot as one .ilsvenue file."""
+    exported = await venue_file.export_venue_file(db, rig_id)
+    if exported is None:
+        raise HTTPException(status_code=404, detail="Rig not found")
+    content, filename = exported
+    return Response(
+        content=content,
+        media_type=venue_file.MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/rigs/import/venue-file")
+async def import_rig_venue_file(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Load a .ilsvenue file as a new rig. Never writes to an existing rig or to the fixture library."""
+    # One byte over the cap is enough to know the file is too large.
+    content = await file.read(venue_file.MAX_VENUE_FILE_BYTES + 1)
+    try:
+        parsed = venue_file.read_venue_file(content)
+        summary = await venue_file.import_venue_file(db, parsed)
+    except venue_file.VenueFileError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return summary.as_dict()
 
 
 @router.get("/rigs/{rig_id}/export/csv")
