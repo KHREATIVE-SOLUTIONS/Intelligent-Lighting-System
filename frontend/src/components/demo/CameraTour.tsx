@@ -1,6 +1,6 @@
 /**
  * Owner demo camera tour: drives the scene's own camera and orbit controls
- * through the views in cameraTour.ts. Drawn inside the visualizer's Canvas.
+ * through the views in tourViews.ts. Drawn inside the visualizer's Canvas.
  *
  * Everything per frame lives in refs, so the tour costs no React render. A
  * drag (or wheel zoom) on the controls pauses it; ten seconds after the user
@@ -9,8 +9,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, rigTourBounds, tourPose, tourViews } from './cameraTour';
-import type { TourPose } from './cameraTour';
+import { RESUME_AFTER_MS, rigTourBounds, tourPose, tourViews } from './tourViews';
+import type { TourPose } from './tourViews';
 
 /** The part of drei's OrbitControls the tour uses. */
 type TourControls = {

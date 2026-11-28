@@ -3,8 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   EASE_MS, HOLD_MS, boundsOf, easeInOutCubic, orbit, rigTourBounds, tourPose, tourViews,
-} from '../components/demo/cameraTour';
-import type { TourFixture, Vec3 } from '../components/demo/cameraTour';
+} from '../components/demo/tourViews';
+import type { TourFixture, Vec3 } from '../components/demo/tourViews';
 
 const fixtures: TourFixture[] = [
   { position_x: -3, position_y: 4, position_z: -2, fixture: { fixture_type: 'par' } },
