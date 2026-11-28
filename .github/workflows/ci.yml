@@ -105,12 +105,12 @@ jobs:
           cd frontend
           npm run lint
 
-      # Non-blocking: the existing sources do not type-check clean yet. The
-      # errors are annotated so the debt stays visible instead of gating docker-build.
+      # Non-blocking for now: one program-wide TS2590 (MUI Box union too complex,
+      # reported at the first Box tsc reaches) remains. Make blocking once clean.
       - name: Type check
         run: |
           cd frontend
-          npx tsc --noEmit || echo "::warning file=frontend/tsconfig.json::tsc --noEmit reported errors (see log)"
+          npm run typecheck || echo "::warning file=frontend/tsconfig.json::npm run typecheck reported errors (see log)"
 
       - name: Run tests
         run: |
