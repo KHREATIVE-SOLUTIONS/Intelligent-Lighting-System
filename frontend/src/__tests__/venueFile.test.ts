@@ -36,6 +36,8 @@ const CLEAN: VenueFileImportResult = {
   fixtures_imported: 3,
   fixtures_skipped: 0,
   profiles_matched: 2,
+  profiles_added: 0,
+  profiles_added_names: [],
   groups: 2,
   focus_targets: 1,
   room_shell: true,
@@ -146,6 +148,26 @@ describe('venueFileSummary', () => {
       'Not loaded: Spot 1: no fixture profile Acme Spot in this fixture library',
       "Wash 1: mode 'Ext' (16 ch) is not on Acme Wash in this library",
     ]);
+  });
+
+  it('names the fixture profiles added to this library, after the fixture count', () => {
+    const text = venueFileSummary({
+      ...CLEAN,
+      profiles_matched: 0,
+      profiles_added: 2,
+      profiles_added_names: ['Acme Spot', 'Foo Wash'],
+    });
+    expect(text.lines.slice(0, 2)).toEqual([
+      '3 of 3 fixtures loaded',
+      '2 fixture profiles added to this library: Acme Spot, Foo Wash',
+    ]);
+    expect(venueFileSummary({ ...CLEAN, profiles_added: 1, profiles_added_names: ['Acme Spot'] }).lines[1]).toBe(
+      '1 fixture profile added to this library: Acme Spot',
+    );
+  });
+
+  it('says nothing about profiles when none were added', () => {
+    expect(venueFileSummary(CLEAN).lines.some((line) => line.includes('fixture profile'))).toBe(false);
   });
 
   it('says a stage plot without calibration is not calibrated', () => {

@@ -40,7 +40,9 @@ const LOADED: VenueFileImportResult = {
   fixtures_in_file: 3,
   fixtures_imported: 2,
   fixtures_skipped: 1,
-  profiles_matched: 2,
+  profiles_matched: 1,
+  profiles_added: 2,
+  profiles_added_names: ['Acme Spot', 'Foo Wash'],
   groups: 1,
   focus_targets: 2,
   room_shell: true,
@@ -128,6 +130,7 @@ describe('Load venue file', () => {
     expect(screen.getByText('Club Nine (imported)')).toBeTruthy();
     expect(screen.getByText('Saved as "Club Nine (imported)": a rig named "Club Nine" already exists')).toBeTruthy();
     expect(screen.getByText('2 of 3 fixtures loaded')).toBeTruthy();
+    expect(screen.getByText('2 fixture profiles added to this library: Acme Spot, Foo Wash')).toBeTruthy();
     expect(screen.getByText('Stage plot loaded, not calibrated')).toBeTruthy();
 
     const problems = within(screen.getByTestId('venue-file-problems'));
@@ -142,6 +145,7 @@ describe('Load venue file', () => {
   it('shows no problem list for a clean file', async () => {
     api.importVenueFile.mockResolvedValueOnce({
       ...LOADED, rig_name: 'Club Nine', renamed: false, fixtures_imported: 3, fixtures_skipped: 0, skipped: [], warnings: [],
+      profiles_added: 0, profiles_added_names: [],
     });
     render(<ImportExportDialog open onClose={() => {}} />);
 
@@ -152,6 +156,7 @@ describe('Load venue file', () => {
     expect(screen.getByText('3 of 3 fixtures loaded')).toBeTruthy();
     expect(screen.queryByTestId('venue-file-problems')).toBeNull();
     expect(screen.queryByText(/already exists/)).toBeNull();
+    expect(screen.queryByText(/added to this library/)).toBeNull();
   });
 
   it('shows why the server refused the file', async () => {

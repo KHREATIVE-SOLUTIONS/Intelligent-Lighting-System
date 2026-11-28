@@ -1514,6 +1514,9 @@ export interface VenueFileImportResult {
   fixtures_imported: number;
   fixtures_skipped: number;
   profiles_matched: number;
+  /** Fixture profiles this library lacked, added from the file (source venue_file). */
+  profiles_added: number;
+  profiles_added_names: string[];
   groups: number;
   focus_targets: number;
   room_shell: boolean;

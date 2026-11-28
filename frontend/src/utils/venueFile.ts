@@ -20,6 +20,15 @@ export function venueFileSummary(result: VenueFileImportResult): VenueFileSummar
       ? `Stage plot loaded${result.stage_plot_calibrated ? ', calibrated' : ', not calibrated'}`
       : 'No stage plot in the file',
   ];
+  // Older servers do not send it; say nothing then.
+  if (result.profiles_added > 0) {
+    const names = result.profiles_added_names ?? [];
+    lines.splice(
+      1,
+      0,
+      `${plural(result.profiles_added, 'fixture profile')} added to this library${names.length ? `: ${names.join(', ')}` : ''}`,
+    );
+  }
   if (result.renamed) {
     lines.unshift(`Saved as "${result.rig_name}": a rig named "${result.name_in_file}" already exists`);
   }
