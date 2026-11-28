@@ -38,6 +38,7 @@ interface BarcodeDetector {
   detect(image: ImageBitmapSource): Promise<DetectedBarcode[]>;
 }
 
+// eslint-disable-next-line no-var -- a global constructor declaration must be var in a .d.ts
 declare var BarcodeDetector: {
   prototype: BarcodeDetector;
   new (options?: BarcodeDetectorOptions): BarcodeDetector;
