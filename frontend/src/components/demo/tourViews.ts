@@ -21,6 +21,8 @@ export interface TourPose {
 
 export interface TourView extends TourPose {
   name: string;
+  /** Half the orbit swept during the hold, in radians; ORBIT_HALF_ANGLE when absent. */
+  orbit?: number;
 }
 
 export interface Bounds {
@@ -121,8 +123,9 @@ export function orbit(view: TourPose, angle: number): TourPose {
   };
 }
 
-function orbitAngle(holdElapsed: number): number {
-  return -ORBIT_HALF_ANGLE + (2 * ORBIT_HALF_ANGLE * holdElapsed) / HOLD_MS;
+function orbitAngle(view: TourView, holdElapsed: number): number {
+  const half = view.orbit ?? ORBIT_HALF_ANGLE;
+  return -half + (2 * half * holdElapsed) / HOLD_MS;
 }
 
 /**
@@ -142,8 +145,9 @@ export function tourPose(
   const segment = Math.floor(t / HOLD_MS);
   const index = (((startIndex + segment) % n) + n) % n;
   const inHold = t - segment * HOLD_MS;
-  const here = orbit(views[index], orbitAngle(inHold));
-  const before = segment === 0 ? from : orbit(views[(index - 1 + n) % n], orbitAngle(HOLD_MS));
+  const here = orbit(views[index], orbitAngle(views[index], inHold));
+  const previous = views[(index - 1 + n) % n];
+  const before = segment === 0 ? from : orbit(previous, orbitAngle(previous, HOLD_MS));
   if (!before || inHold >= EASE_MS) return { ...here, index };
   const k = easeInOutCubic(inHold / EASE_MS);
   return {
@@ -151,4 +155,283 @@ export function tourPose(
     target: lerp3(before.target, here.target, k),
     index,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Views from the room. A rig with a room shell is drawn inside walls, a lid
+// (a flat ceiling or a dome) and solid things (the booth, risers, a balcony,
+// LED walls). roomForTour.ts reads those from what the scene draws; here they
+// are plain numbers and two functions of the plan, so the maths is tested
+// without three.js.
+// ---------------------------------------------------------------------------
+
+/** A solid box. `blocksSight: false` for things a view may see past (truss, fixtures). */
+export interface TourSolid {
+  min: Vec3;
+  max: Vec3;
+  blocksSight?: boolean;
+}
+
+/** Part of a flat ring between two heights: a balcony. Degrees clockwise from upstage (-Z). */
+export interface TourRing {
+  centerX: number;
+  centerZ: number;
+  inner: number;
+  outer: number;
+  yMin: number;
+  yMax: number;
+  startDeg: number;
+  endDeg: number;
+}
+
+/** The DJ booth: `x, z` is the middle of its front face, and it faces `faceX, faceZ` (a unit vector). */
+export interface TourBooth {
+  x: number;
+  z: number;
+  faceX: number;
+  faceZ: number;
+  width: number;
+  /** What the decks sit on. */
+  deskTopY: number;
+  /** What the DJ stands on. */
+  baseY: number;
+}
+
+export interface TourRoom {
+  /** How far (x, z) is inside the walls; negative outside. */
+  clearance: (x: number, z: number) => number;
+  /** Height of the lid over (x, z). */
+  ceilingAt: (x: number, z: number) => number;
+  solids: TourSolid[];
+  rings: TourRing[];
+  booth: TourBooth | null;
+}
+
+/** Shapes of a dome, as the room shell stores it. */
+export interface TourDome {
+  center_x: number;
+  center_z: number;
+  radius: number;
+  rim_height: number;
+  apex_height: number;
+}
+
+/** How far a camera keeps from every wall, the lid and anything solid. */
+export const CAMERA_MARGIN = 0.35;
+/** No camera goes lower than this off the floor: it would stand in the crowd. */
+export const ABOVE_CROWD = 2.3;
+
+/**
+ * Height of a dome's surface `distance` out from its centre line: the same
+ * spherical cap as roomShell.ts domeHeightAt (that file imports three.js).
+ */
+export function domeLidAt(dome: TourDome, distance: number): number {
+  const rise = Math.max(1e-3, dome.apex_height - dome.rim_height);
+  const sphere = (dome.radius * dome.radius + rise * rise) / (2 * rise);
+  const reach = Math.min(Math.abs(distance), dome.radius);
+  return dome.apex_height - (sphere - Math.sqrt(sphere * sphere - reach * reach));
+}
+
+/**
+ * A box room: walls at xMin..xMax and zMin..zMax, a flat ceiling, or a dome
+ * with a flat soffit at its rim height round it.
+ */
+export function boxRoom(
+  walls: { xMin: number; xMax: number; zMin: number; zMax: number; ceiling: number },
+  dome: TourDome | null = null,
+  extras: Partial<Pick<TourRoom, 'solids' | 'rings' | 'booth'>> = {},
+): TourRoom {
+  return {
+    clearance: (x, z) => Math.min(x - walls.xMin, walls.xMax - x, z - walls.zMin, walls.zMax - z),
+    ceilingAt: (x, z) => {
+      if (!dome) return walls.ceiling;
+      const distance = Math.hypot(x - dome.center_x, z - dome.center_z);
+      return distance <= dome.radius ? domeLidAt(dome, distance) : dome.rim_height;
+    },
+    solids: extras.solids ?? [],
+    rings: extras.rings ?? [],
+    booth: extras.booth ?? null,
+  };
+}
+
+function inBox(solid: TourSolid, p: Vec3, margin: number): boolean {
+  for (let i = 0; i < 3; i += 1) {
+    if (p[i] < solid.min[i] - margin || p[i] > solid.max[i] + margin) return false;
+  }
+  return true;
+}
+
+function inRing(ring: TourRing, p: Vec3, margin: number): boolean {
+  if (p[1] < ring.yMin - margin || p[1] > ring.yMax + margin) return false;
+  const dx = p[0] - ring.centerX;
+  const dz = p[2] - ring.centerZ;
+  const r = Math.hypot(dx, dz);
+  if (r < ring.inner - margin || r > ring.outer + margin) return false;
+  const deg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+  const sweep = (((ring.endDeg - ring.startDeg) % 360) + 360) % 360 || 360;
+  return (((deg - ring.startDeg) % 360) + 360) % 360 <= sweep;
+}
+
+/** Whether a camera at `p` is in the room: clear of the walls, the floor, the lid and every solid. */
+export function insideRoom(room: TourRoom, p: Vec3, margin = CAMERA_MARGIN): boolean {
+  if (!p.every(Number.isFinite)) return false;
+  if (!(room.clearance(p[0], p[2]) >= margin)) return false;
+  if (p[1] < margin || p[1] > room.ceilingAt(p[0], p[2]) - margin) return false;
+  if (room.solids.some((solid) => inBox(solid, p, margin))) return false;
+  return !room.rings.some((ring) => inRing(ring, p, margin));
+}
+
+/** Whether nothing solid stands between a camera and what it looks at (truss and fixtures aside). */
+export function clearSight(room: TourRoom, from: Vec3, to: Vec3): boolean {
+  const steps = 60;
+  // Stops a little short: what it looks at may stand on something solid.
+  for (let i = 1; i <= steps; i += 1) {
+    const t = (i / steps) * 0.92;
+    const p = lerp3(from, to, t);
+    if (room.clearance(p[0], p[2]) < 0 || p[1] < 0 || p[1] > room.ceilingAt(p[0], p[2])) return false;
+    if (room.solids.some((solid) => solid.blocksSight !== false && inBox(solid, p, 0))) return false;
+    if (room.rings.some((ring) => inRing(ring, p, 0))) return false;
+  }
+  return true;
+}
+
+/** How far it is from (x, z) to the walls in a direction on the plan, to a tenth of a metre. */
+export function reachToWall(room: TourRoom, x: number, z: number, dx: number, dz: number, limit = 80): number {
+  let d = 0;
+  while (d < limit && room.clearance(x + dx * (d + 0.1), z + dz * (d + 0.1)) >= 0) d += 0.1;
+  return d;
+}
+
+/**
+ * Whether a view can be held in the room: the camera inside at every point of
+ * its orbit, looking at a point in the room, with nothing solid in the way at
+ * either end of the orbit or in the middle. And never below what it looks at,
+ * which the orbit controls would not allow.
+ */
+export function viewFits(room: TourRoom, view: TourView, minY = ABOVE_CROWD): boolean {
+  const [tx, ty, tz] = view.target;
+  if (!(room.clearance(tx, tz) >= 0) || ty < 0 || ty > room.ceilingAt(tx, tz)) return false;
+  if (view.position[1] < ty || view.position[1] < minY) return false;
+  const half = view.orbit ?? ORBIT_HALF_ANGLE;
+  for (const share of [-1, -0.5, 0, 0.5, 1]) {
+    const pose = orbit(view, half * share);
+    if (!insideRoom(room, pose.position)) return false;
+    if (share !== -0.5 && share !== 0.5 && !clearSight(room, pose.position, view.target)) return false;
+  }
+  return true;
+}
+
+const HEIGHT_STEPS = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, 2.5, 3, 3.5];
+
+/**
+ * The nearest view to `wanted` that fits the room: the camera moved up or
+ * down a little, then brought in towards what it looks at a step at a time.
+ * Null when nothing within three quarters of the way there fits.
+ */
+export function fitView(room: TourRoom, wanted: TourView, minY = ABOVE_CROWD): TourView | null {
+  const [px, py, pz] = wanted.position;
+  const [tx, , tz] = wanted.target;
+  for (let pull = 0; pull <= 0.75 + 1e-9; pull += 0.05) {
+    for (const dy of HEIGHT_STEPS) {
+      const view: TourView = {
+        ...wanted,
+        position: [px + (tx - px) * pull, py + dy, pz + (tz - pz) * pull],
+        target: [...wanted.target],
+      };
+      if (viewFits(room, view, minY)) return view;
+    }
+  }
+  return null;
+}
+
+/**
+ * The tour's five views of a room, in the order tourViews gives them, each
+ * fitted inside the room. `fallback` is tourViews for the rig: where a room
+ * view will not fit, that view is fitted instead, and kept as it is only when
+ * neither fits.
+ *
+ * - Front of house: by the wall the booth faces, looking back at the booth.
+ * - Movers close: just downstage of the moving heads, at their height.
+ * - Side: in from the wall to the booth's right, looking across the floor.
+ * - DJ booth: behind the DJ and to one side, looking out over the room.
+ * - Overhead: under the lid, looking down on the floor under the rig.
+ */
+export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallback: TourView[]): TourView[] {
+  const c = centre(rig);
+  const top = Math.max(rig.max[1], 2);
+  // A room with no booth is taken to have one upstage of the rig, facing downstage.
+  const booth: TourBooth = room.booth ?? {
+    x: c[0], z: rig.min[2], faceX: 0, faceZ: 1, width: 4, deskTopY: 1, baseY: 0,
+  };
+  const fx = booth.faceX;
+  const fz = booth.faceZ;
+  // To the booth's right as it faces: +X for one facing downstage.
+  const rx = fz;
+  const rz = -fx;
+  const ahead = reachToWall(room, booth.x, booth.z, fx, fz);
+  const behind = reachToWall(room, booth.x, booth.z, -fx, -fz);
+  const ceilingOver = (x: number, z: number) => room.ceilingAt(x, z);
+
+  // Front of house: a metre in from the wall facing the booth, looking at the
+  // booth front, the decks and whatever is lit over them.
+  const fohOut = Math.max(2, ahead - 1);
+  const fohX = booth.x + fx * fohOut;
+  const fohZ = booth.z + fz * fohOut;
+  const foh: TourView = {
+    name: 'Front of house',
+    position: [fohX, Math.min(Math.max(ABOVE_CROWD, booth.deskTopY + 3), ceilingOver(fohX, fohZ) - 1), fohZ],
+    target: [booth.x + fx * 0.5, booth.deskTopY + 1.2, booth.z + fz * 0.5],
+  };
+
+  // Movers: downstage of them and a little to the left, at the height they hang.
+  const m = centre(movers);
+  const moverWidth = Math.max(movers.max[0] - movers.min[0], 2);
+  const moverDepth = Math.max(movers.max[2] - movers.min[2], 1);
+  const moverOut = moverDepth / 2 + 2.5;
+  const moverAt: Vec3 = [
+    m[0] + fx * moverOut - rx * moverWidth * 0.3,
+    movers.max[1] + 0.3,
+    m[2] + fz * moverOut - rz * moverWidth * 0.3,
+  ];
+  const moversView: TourView = { name: 'Movers close', position: moverAt, target: [m[0], movers.min[1] - 0.8, m[2]] };
+
+  // Side: a metre in from the wall to the booth's right, across the middle of the floor.
+  const floorMid: Vec3 = [c[0], 1, c[2]];
+  const sideOut = Math.max(2, reachToWall(room, c[0], c[2], rx, rz) - 1);
+  const side: TourView = {
+    name: 'Side',
+    position: [c[0] + rx * sideOut + fx * 1.5, Math.max(ABOVE_CROWD, top * 0.6), c[2] + rz * sideOut + fz * 1.5],
+    target: floorMid,
+  };
+
+  // DJ booth: as far behind the front face as the wall behind allows, a
+  // metre to the DJ's right and over head height, looking out over the floor.
+  const back = Math.max(0.3, Math.min(behind - 0.3, 1.5));
+  const out = 0.375 + 0.35 * ahead;
+  const dj: TourView = {
+    name: 'DJ booth',
+    position: [booth.x - fx * back + rx * 1.1, booth.baseY + 2.2, booth.z - fz * back + rz * 1.1],
+    target: [booth.x + fx * out, 1.2, booth.z + fz * out],
+    // Near the DJ and the walls: a smaller sway.
+    orbit: ORBIT_HALF_ANGLE / 2,
+  };
+
+  // Overhead: under the lid, to the booth's left of the middle of the floor,
+  // looking down at it (off the pole, so the controls never flip).
+  const overX = c[0] - rx * 2.5;
+  const overZ = c[2] - rz * 2.5;
+  const overhead: TourView = {
+    name: 'Overhead',
+    position: [overX, ceilingOver(overX, overZ) - 0.8, overZ],
+    target: [c[0], 0, c[2]],
+  };
+
+  const byName = new Map(fallback.map((view) => [view.name, view]));
+  return [foh, moversView, side, dj, overhead].map((wanted) => {
+    const minY = wanted.name === 'DJ booth' ? booth.baseY + 1.9 : ABOVE_CROWD;
+    const fitted = fitView(room, wanted, minY);
+    if (fitted) return fitted;
+    const instead = byName.get(wanted.name);
+    return (instead && fitView(room, instead, minY)) ?? instead ?? wanted;
+  });
 }
