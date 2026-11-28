@@ -51,6 +51,8 @@ import { boothCameraPreset, boothFloorStand } from './previs/boothCamera';
 import { isDjBooth } from './previs/boothPick';
 import type { FloorCamera } from './previs/scanFloor';
 import { RoomShellView } from './previs/RoomShellView';
+import { SceneRoomContext } from '../demo/roomForTour';
+import type { SceneRoom } from '../demo/roomForTour';
 import { beamRoom, buildVenue, cameraPreset, roomSpan } from './previs/layout';
 import {
   POOL_LIGHT_DECAY,
@@ -895,8 +897,11 @@ function Scene({
   move,
   stagePlot = null,
   focusTargets = NO_FOCUS_TARGETS,
+  extras = null,
 }: {
   rig: Rig;
+  /** Drawn in the scene with the room it draws (SceneRoomContext): the owner demo's camera tour. */
+  extras?: ReactNode;
   /** The calibrated stage plot to lay on the floor, or null. */
   stagePlot?: StagePlotFloorProps | null;
   /** The focus presets' target points to mark (docs/FOCUS_PRESETS.md); empty with the toggle off. */
@@ -1070,6 +1075,13 @@ function Scene({
       ? boothCameraPreset(cameraMode, preset, scanFloor.booth, scanFloor.outline, scanFloor.risers)
       : preset;
   }, [cameraMode, venue, scanFloor]);
+  // The room as drawn, for the extras: only a room shell drawn with the venue on.
+  const sceneRoom = useMemo<SceneRoom | null>(
+    () => (showVenue && shell
+      ? { layout: venue.layout, outline: venue.outline, shell, scanned, scanBooth, trussRows: venue.trussRows }
+      : null),
+    [showVenue, shell, venue, scanned, scanBooth],
+  );
   const longestThrow = useMemo(() => roomSpan(venue.layout), [venue.layout]);
   // With the venue hidden no walls are drawn, so none stops a beam. In a room
   // that is not a box a beam ends on the outline's walls, not on the box.
@@ -1193,6 +1205,8 @@ function Scene({
 
       {/* Exponential fog for haze effect */}
       <fogExp2 attach="fog" args={['#05070a', 0.006]} />
+
+      {extras && <SceneRoomContext.Provider value={sceneRoom}>{extras}</SceneRoomContext.Provider>}
     </>
   );
 }
@@ -1747,8 +1761,8 @@ export default function RigVisualizer({ chromeless = false, sceneExtras, onRigLo
         move={sceneMove}
         stagePlot={stagePlot.floor}
         focusTargets={focusTargets.markers}
+        extras={sceneExtras}
       />
-      {sceneExtras}
     </Canvas>
   );
 
