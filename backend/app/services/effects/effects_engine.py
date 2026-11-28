@@ -623,6 +623,18 @@ class EffectsEngine:
         self._rebuild_active_pattern: str = live_looks.DEFAULT_LOOK
         self._rebuild_look_movement: str = live_looks.DEFAULT_LOOK
         self._look_library = live_library.LibraryChooser(seed=getattr(self.config, "look_seed", None))
+        # An operator's hold on one library look (the owner demo's showcase
+        # steps through them). While held the library is not asked; the hold
+        # lapses by itself at `_look_hold_until` so a closed tab cannot pin
+        # the room on one look. When `_look_take_pending`, `_look_take` is
+        # taken on the next frame through the same path as the library's own
+        # choice (None there is the renderer's default look). `_look_restore`
+        # is what was running when the first hold began. See `hold_look`.
+        self._look_hold: Optional[str] = None
+        self._look_hold_until: float = 0.0
+        self._look_take_pending: bool = False
+        self._look_take: Optional[live_library.LookPreset] = None
+        self._look_restore: Optional[live_library.LookPreset] = None
         # The running look's dimmer effect and chase style, the one before it,
         # and the beat the change was made on, so the two can be crossed.
         self._rebuild_dimmer: Optional[live_dimmer.DimmerLook] = None
@@ -1062,6 +1074,56 @@ class EffectsEngine:
         self._operator_section_until = self.time + max(0.0, float(seconds))
         self._operator_then = then
 
+    # Longest an operator may hold one look before the library takes over again.
+    LOOK_HOLD_MAX_S = 600.0
+
+    def hold_look(self, name: str, seconds: float) -> bool:
+        """Run the library look `name` now and keep it for `seconds`.
+
+        The look is taken on the next frame by the live renderer, exactly as
+        if the library had chosen it (movement, speed fitted to the tempo,
+        dimmer shape, drop strobe rate). Holding again, with this look or
+        another, renews the hold. The look that was running when the first
+        hold began comes back when the hold is released or lapses. Touches
+        nothing else: not the auto mode, not the output. False if no library
+        look has that name.
+        """
+        look = live_library.look_named(str(name))
+        if look is None:
+            return False
+        if self._look_hold is None:
+            if self._look_take_pending:
+                # Released and held again before a frame ran: the look still
+                # to be put back is the one from before.
+                self._look_restore = self._look_take
+            else:
+                # A look the renderer fell back to is a movement name, not a
+                # library look; restoring that is restoring the default look.
+                self._look_restore = live_library.look_named(self._rebuild_active_pattern)
+        self._look_hold = look.name
+        self._look_hold_until = self.time + min(self.LOOK_HOLD_MAX_S, max(0.0, float(seconds)))
+        self._look_take = look
+        self._look_take_pending = True
+        return True
+
+    def release_look(self) -> bool:
+        """End the hold and put back the look from before it. False if nothing was held."""
+        if self._look_hold is None:
+            return False
+        self._look_hold = None
+        self._look_hold_until = 0.0
+        self._look_take = self._look_restore
+        self._look_take_pending = True
+        self._look_restore = None
+        return True
+
+    def look_hold_status(self) -> Dict:
+        held = self._look_hold is not None
+        return {
+            "look_held": self._look_hold,
+            "look_hold_seconds_left": round(max(0.0, self._look_hold_until - self.time), 2) if held else 0.0,
+        }
+
     def _operator_section_for(self, detected: str) -> str:
         if self._operator_section is None:
             return detected
@@ -1321,19 +1383,36 @@ class EffectsEngine:
         elif (section, phrase) != self._rebuild_pattern_key:
             self._rebuild_pattern_key = (section, phrase)
             new_look = True
+        # An operator's hold: the library is not asked while it lasts (the
+        # phrase bookkeeping above still runs, so a release does not set the
+        # library off a frame later). A look taken by hand, or the look put
+        # back when the hold ends, goes through the same steps below as one
+        # the library chose.
+        if self._look_hold is not None and self.time >= self._look_hold_until:
+            self.release_look()
+        taking = self._look_take_pending
+        if taking:
+            self._look_take_pending = False
+            new_look = True
+        elif self._look_hold is not None:
+            new_look = False
         if new_look:
-            programme = self._programme_level
-            look = self._look_library.choose(
-                section=section,
-                energy=live_library.look_energy(section, programme),
-                mood=live_library.mood_of(self._smoothed_valence, self._smoothed_arousal),
-                characters=live_library.audio_characters(
-                    energy=energy, bass=bass, flux=flux, section=section,
-                    programme_level=programme, impact=self.time < self._drop_hit_until,
-                ),
-                bar=bar_clock,
-                style_movements=style_look["patterns"] if style_look else None,
-            )
+            if taking:
+                look = self._look_take
+                self._look_library.take(look)
+            else:
+                programme = self._programme_level
+                look = self._look_library.choose(
+                    section=section,
+                    energy=live_library.look_energy(section, programme),
+                    mood=live_library.mood_of(self._smoothed_valence, self._smoothed_arousal),
+                    characters=live_library.audio_characters(
+                        energy=energy, bass=bass, flux=flux, section=section,
+                        programme_level=programme, impact=self.time < self._drop_hit_until,
+                    ),
+                    bar=bar_clock,
+                    style_movements=style_look["patterns"] if style_look else None,
+                )
             movement, look_speed, look_amp = live_library.movement_of(look)
             self._rebuild_active_pattern = look.name if look is not None else movement
             self._rebuild_look_movement = movement
@@ -4278,6 +4357,7 @@ class EffectsEngine:
                 "look": self._rebuild_active_pattern,
                 "look_movement": self._rebuild_look_movement,
                 "look_speed_fit": round(self._rebuild_speed_fit, 3),
+                **self.look_hold_status(),
             }
         timing_debug = self.decision.get_transition_debug()
         state = {
@@ -4300,6 +4380,7 @@ class EffectsEngine:
             "look_movement": self._rebuild_look_movement,
             # Below 1 when the look was slowed to what a head can do at this tempo.
             "look_speed_fit": round(self._rebuild_speed_fit, 3),
+            **self.look_hold_status(),
             "pro_strobe_active": self.pro_effects.strobe.is_active(),
             "pro_build_active": self.pro_effects.build.is_active,
             "key_lighting_zones": [z.value for z in self.key_lighting.get_active_zones()],

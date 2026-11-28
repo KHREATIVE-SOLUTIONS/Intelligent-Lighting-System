@@ -222,6 +222,56 @@ async def get_look_spec(request: Request):
     return build_lighting_look_spec(engine)
 
 
+# === Look library ===
+# The autopilot's looks come from the look library (effects/look_library.py,
+# chosen through effects/live_library.py). These let an operator, or the owner
+# demo's showcase, run one of them by name. Choosing a look changes which look
+# the live renderer performs and nothing else: not the auto mode, not the
+# output. See docs/OWNER_DEMO_MODE.md.
+
+class LookHoldRequest(BaseModel):
+    # None releases the hold and puts back the look from before it.
+    name: Optional[str] = None
+    seconds: float = Field(60.0, ge=1.0, le=EffectsEngine.LOOK_HOLD_MAX_S,
+                           description="How long the look is held before the library takes over again")
+
+
+def _look_state(engine) -> Dict[str, Any]:
+    return {
+        "look": engine._rebuild_active_pattern,
+        "look_movement": engine._rebuild_look_movement,
+        **engine.look_hold_status(),
+    }
+
+
+@router.get("/looks")
+async def get_looks(request: Request):
+    """The look library, in its own order, and the look running now."""
+    from ...services.effects.look_library import LOOK_LIBRARY
+    from ...services.effects.live_library import movement_of
+
+    engine = getattr(request.app.state, "effects_engine", None) or get_effects_engine()
+    return {
+        "looks": [
+            {"name": look.name, "sections": list(look.sections), "movement": movement_of(look)[0]}
+            for look in LOOK_LIBRARY
+        ],
+        **_look_state(engine),
+    }
+
+
+@router.post("/look")
+async def hold_look(request: Request, body: LookHoldRequest):
+    """Run a library look now and hold it, or (no name) release the hold."""
+    engine = getattr(request.app.state, "effects_engine", None) or get_effects_engine()
+    if body.name is None:
+        released = engine.release_look()
+        return {"status": "released" if released else "not_held", **_look_state(engine)}
+    if not engine.hold_look(body.name, body.seconds):
+        raise HTTPException(404, f"No look named {body.name!r} in the look library")
+    return {"status": "held", **_look_state(engine)}
+
+
 @router.post("/start")
 async def start_effects():
     """Start the effects engine."""

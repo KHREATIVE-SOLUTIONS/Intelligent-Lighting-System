@@ -203,6 +203,10 @@ class LibraryChooser:
             self._current = pick
         return pick
 
+    def take(self, look: Optional[LookPreset]) -> None:
+        """An operator's choice is the running look: the next `choose` will not hand it back."""
+        self._current = look
+
 
 def look_named(name: str) -> Optional[LookPreset]:
     return _BY_NAME.get(name)
