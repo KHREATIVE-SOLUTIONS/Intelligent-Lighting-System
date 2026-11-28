@@ -42,6 +42,36 @@ Drag or zoom the view yourself and the tour pauses. Leave it alone for
 10 seconds and it picks up again from where you left the camera. Switch
 **Camera tour** off to keep the camera where you put it.
 
+### The views in a room
+
+A rig with a room shell (the LIV Miami demo rig has one: dome, balcony,
+DJ booth, rear stage, LED walls), shown with the venue on, gets views
+placed in that room. The camera stays at least 35 cm clear of every wall,
+the floor, the ceiling or dome, the booth, the risers and the balcony, and
+nothing solid stands between it and what it looks at.
+
+| View | Where the camera is | What it looks at |
+| --- | --- | --- |
+| Front of house | A metre in from the wall the booth faces, above the crowd | The booth front, the decks and the light over them |
+| Movers close | Just downstage of the moving heads, a little to one side, at their height | The middle of the moving heads, just below them |
+| Side | A metre in from the wall to the booth's right | The middle of the dance floor |
+| DJ booth | Behind the DJ and to their right, above head height (smaller sway) | Out over the room |
+| Overhead | Just under the ceiling or dome, to one side of the middle | The floor under the rig |
+
+Where a room view can't fit, the camera moves up or down a little, then
+closer to its target, until it does. Failing that, the tour uses the
+fixture-based view for that slot. A rig with no room shell, or one shown
+with the venue hidden, keeps the fixture-based views: those are worked out
+from where the fixtures hang, so they can sit outside walls the view
+doesn't draw. The view currently on screen is written on the 3D canvas as
+`data-tour-view`.
+
+The maths is in `frontend/src/components/demo/tourViews.ts` and
+`roomForTour.ts`, tested in `src/__tests__/roomTourViews.test.ts` with a
+LIV-shaped room.
+
+**Screen check: not done yet.** Nobody has looked at these views on screen.
+
 ## Showcase looks
 
 **Showcase looks** steps through the looks in the look library (the same
