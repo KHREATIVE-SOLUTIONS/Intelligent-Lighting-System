@@ -48,6 +48,8 @@ async def test_the_pack_holds_the_starter_cues_for_the_liv_rig(client: AsyncClie
             "No fixture in the group is in any colour preset.") in text
     assert "#   fixture 130 + 131 left out: no DMX mode is set" in text
     assert "Store Sequence 109 " not in text
+    header = text.split("\nClearAll\n", 1)[0]
+    assert "#   Sequence 109 Booth Wash Colour: not stored. No fixture in the group is in any colour preset." in header
     assert "Assign Sequence 110 At Executor 1.110" in text
     # Every preset a cue uses is one the presets file stores.
     presets = zf.read(PRESETS).decode("utf-8")

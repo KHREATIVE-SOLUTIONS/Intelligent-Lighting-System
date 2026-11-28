@@ -214,6 +214,14 @@ def starter_cues_script(rig: ExportRig, cues: StarterCues, notes: bool = True) -
     note("its executor options on the desk: this file does not, as that command was not checked.")
     for item in cues.skipped_groups:
         note(f"Group {item['group']} {item['name']}: no cue lists. {_sentence(item['reason'])}")
+    not_stored = [cl for cl in cues.cue_lists if not cl.stored]
+    short = [cl for cl in cues.cue_lists if cl.stored and cl.unused]
+    if not_stored or short:
+        note("Left out (details under each cue list below):")
+    for cl in not_stored:
+        note(f"  Sequence {cl.sequence} {cl.label}: not stored. {_sentence(cl.reason)}")
+    for cl in short:
+        note(f"  Sequence {cl.sequence} {cl.label}: without " + ", ".join(name for _, name, _ in cl.unused) + ".")
 
     stored = False
     for cl in cues.cue_lists:

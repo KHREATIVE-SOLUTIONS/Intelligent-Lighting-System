@@ -128,6 +128,12 @@ def test_cue_lists_with_nothing_to_use_are_not_stored_and_say_why():
     assert "Store Sequence 105 " not in text and "Store Sequence 108 " not in text
     assert "Assign Sequence 105" not in text and "Assign Sequence 108" not in text
     assert "Assign Sequence 106 At Executor 1.106" in text
+    # The header lists every cue list left out, before the first command.
+    header = text.split("\nClearAll\n", 1)[0]
+    assert ("#   Sequence 105 Booth Colour: not stored. "
+            "No fixture in the group is in any colour preset.") in header
+    assert "#   Sequence 108 Pixels Dimmer: not stored. No fixture in the group is in any dimmer preset." in header
+    assert "#   Sequence 103 Spots Colour: without Amber, Cyan, Magenta." in header
 
 
 def test_a_cue_list_of_one_cue_is_not_stored():
