@@ -13,6 +13,8 @@ import type {
   RigFixture,
   RigFixtureCreate,
   Fixture,
+  FixtureCreate,
+  FixtureUpdate,
   AudioAnalysis,
   PaginatedResponse,
   PatchConflict,
@@ -910,12 +912,12 @@ export const fixturesApi = {
     return response.data;
   },
 
-  create: async (data: Partial<Fixture>): Promise<Fixture> => {
+  create: async (data: FixtureCreate): Promise<Fixture> => {
     const response = await api.post('/fixtures/', data);
     return response.data;
   },
 
-  update: async (id: number, data: Partial<Fixture>): Promise<Fixture> => {
+  update: async (id: number, data: FixtureUpdate): Promise<Fixture> => {
     const response = await api.put(`/fixtures/${id}`, data);
     return response.data;
   },

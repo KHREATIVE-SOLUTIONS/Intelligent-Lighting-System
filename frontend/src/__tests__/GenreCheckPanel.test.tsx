@@ -37,7 +37,9 @@ const running: GenreCheckStatus = {
 };
 
 describe('GenreCheckPanel', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
   afterEach(cleanup);
 
   it('starts a check that only listens', async () => {

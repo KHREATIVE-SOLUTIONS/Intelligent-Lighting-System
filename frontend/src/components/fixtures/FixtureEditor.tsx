@@ -25,7 +25,7 @@ import {
 } from '@mui/material';
 import { Add as AddIcon, Delete as DeleteIcon, ArrowBack } from '@mui/icons-material';
 import { fixturesApi } from '../../services/api';
-import type { Fixture, FixtureMode, FixtureChannel, FixtureType, ChannelType } from '../../types';
+import type { FixtureCreate, FixtureType, ChannelType } from '../../types';
 
 const FIXTURE_TYPES: FixtureType[] = [
   'moving_head', 'led_par', 'led_bar', 'wash', 'spot',
@@ -206,7 +206,7 @@ export default function FixtureEditor() {
     setSaving(true);
     setError('');
 
-    const fixtureData = {
+    const fixtureData: FixtureCreate = {
       manufacturer,
       model,
       fixture_type: fixtureType,

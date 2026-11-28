@@ -190,10 +190,10 @@ export default function QRScanner({ rigId, onScan, open, onClose }: QRScannerPro
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let barcodeDetector: InstanceType<typeof BarcodeDetector> | null = null;
+    let barcodeDetector: BarcodeDetector | null = null;
     if (hasBarcodeDetector) {
       try {
-        // @ts-expect-error BarcodeDetector is not yet in all TS lib definitions
+        // Typed by src/types/barcode-detector.d.ts; hasBarcodeDetector guards runtime support.
         barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
       } catch {
         // BarcodeDetector not supported with qr_code format

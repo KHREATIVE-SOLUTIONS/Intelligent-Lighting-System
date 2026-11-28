@@ -374,6 +374,54 @@ export type FixtureType =
   | 'dimmer'
   | 'other';
 
+/** Channel payload for creating a fixture (backend FixtureChannelCreate). */
+export interface FixtureChannelCreate {
+  channel_number: number;
+  channel_type?: ChannelType;
+  name: string;
+  default_value?: number;
+  min_value?: number;
+  max_value?: number;
+  is_fine?: boolean;
+  coarse_channel?: number | null;
+  value_ranges?: Array<{ name?: string | null; min_value: number; max_value: number }> | null;
+}
+
+/** Mode payload for creating a fixture (backend FixtureModeCreate). */
+export interface FixtureModeCreate {
+  name: string;
+  channel_count: number;
+  description?: string | null;
+  channels?: FixtureChannelCreate[];
+}
+
+/** Payload for POST /fixtures/ (backend FixtureCreate). Optional numbers accept null. */
+export interface FixtureCreate {
+  manufacturer: string;
+  model: string;
+  fixture_type?: FixtureType;
+  gdtf_id?: string | null;
+  weight?: number | null;
+  power?: number | null;
+  beam_angle?: number | null;
+  pan_range?: number;
+  tilt_range?: number;
+  has_rgb?: boolean;
+  has_cmy?: boolean;
+  has_color_wheel?: boolean;
+  color_temp_range?: number[] | null;
+  thumbnail_url?: string | null;
+  model_3d_url?: string | null;
+  modes?: FixtureModeCreate[];
+}
+
+/**
+ * Payload for PUT /fixtures/{id} (backend FixtureUpdate). The backend schema has
+ * no `modes` field, so pydantic drops any modes sent here; the field stays
+ * optional so the editor can send the same object to create and update.
+ */
+export type FixtureUpdate = Partial<FixtureCreate>;
+
 export interface FixtureMode {
   id: number;
   fixture_id: number;

@@ -13,7 +13,7 @@ import {
   Add as AddIcon,
   Check as CheckIcon,
 } from '@mui/icons-material';
-import type { Fixture, FixtureType } from '../../types';
+import type { Fixture } from '../../types';
 
 const FIXTURE_TYPE_COLORS: Record<string, string> = {
   moving_head: '#e91e63',

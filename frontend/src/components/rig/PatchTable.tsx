@@ -8,7 +8,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Chip,
   Tabs,
   Tab,
   IconButton,
