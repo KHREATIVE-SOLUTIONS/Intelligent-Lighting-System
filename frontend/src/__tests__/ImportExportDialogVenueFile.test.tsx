@@ -13,7 +13,7 @@ import { saveBlob } from '../utils/download';
 
 vi.mock('../services/api', () => ({
   importExportApi: {
-    importVenueFile: vi.fn(), exportVenueFile: vi.fn(),
+    importVenueFile: vi.fn(), exportVenueFile: vi.fn(), applyVenueFileSettings: vi.fn(),
     importMVR: vi.fn(), importConsolePatch: vi.fn(), exportJSON: vi.fn(), exportCSV: vi.fn(),
   },
   fixturesApi: { importGDTF: vi.fn(), get: vi.fn() },
@@ -173,6 +173,116 @@ describe('Load venue file', () => {
     expect(screen.getByText(/written by a newer version of the app/)).toBeTruthy();
     expect(onImported).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /Open rig/ })).toBeNull();
+  });
+});
+
+const HERE_TARGET = { protocol: 'artnet', ip_address: '2.0.0.10', port: 6454, broadcast: false, net: 0, subnet: 0, universes: [0] };
+const VENUE_TARGET = { protocol: 'artnet', ip_address: '10.0.0.50', port: 6454, broadcast: false, net: 0, subnet: 1, universes: [0, 1] };
+const WITH_SETTINGS: VenueFileImportResult = {
+  ...LOADED,
+  suggested_settings: {
+    output_target: { ...VENUE_TARGET, current: HERE_TARGET, same_as_current: false, output_is_on: false },
+    audio_input: {
+      device_name: 'Line In (Scarlett 2i2)', hostapi: 'Windows WASAPI',
+      current: { device_name: 'Speakers (Realtek)', hostapi: 'Windows WASAPI' },
+      same_as_current: false, found_on_this_pc: true,
+    },
+  },
+  settings_ignored: [],
+};
+const APPLY = 'Apply output target and audio input from this file';
+
+async function loadVenueFile() {
+  render(<ImportExportDialog open onClose={() => {}} />);
+  chooseVenueFile();
+  fireEvent.click(screen.getByRole('button', { name: 'Load venue file' }));
+  await flush();
+}
+
+describe('Venue file settings', () => {
+  it('offers the output target and audio input, off by default, and applies them only when asked', async () => {
+    api.importVenueFile.mockResolvedValueOnce(WITH_SETTINGS);
+    api.applyVenueFileSettings.mockResolvedValueOnce({
+      ignored: [],
+      output_target: { applied: true, ip_address: '10.0.0.50' },
+      audio_input: { applied: true, device_name: 'Line In (Scarlett 2i2)', capture_running: false },
+    });
+    await loadVenueFile();
+
+    const offer = within(screen.getByTestId('venue-file-settings'));
+    expect(offer.getByText(
+      'Output target in the file: Art-Net to 10.0.0.50, universes 0, 1 (this PC: Art-Net to 2.0.0.10, universe 0)',
+    )).toBeTruthy();
+    expect(offer.getByText(
+      'Audio input in the file: Line In (Scarlett 2i2) (Windows WASAPI) (this PC: Speakers (Realtek) (Windows WASAPI))',
+    )).toBeTruthy();
+    const box = offer.getByRole('checkbox', { name: APPLY }) as HTMLInputElement;
+    const button = offer.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
+    expect(box.checked).toBe(false);
+    expect(button.disabled).toBe(true);
+    // Loading alone applied nothing.
+    expect(api.applyVenueFileSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(box);
+    fireEvent.click(button);
+    await flush();
+
+    expect(api.applyVenueFileSettings).toHaveBeenCalledTimes(1);
+    expect(api.applyVenueFileSettings).toHaveBeenCalledWith({
+      output_target: VENUE_TARGET,
+      audio_input: { device_name: 'Line In (Scarlett 2i2)', hostapi: 'Windows WASAPI' },
+    });
+    const done = within(screen.getByTestId('venue-file-settings-applied'));
+    expect(done.getByText('Output target applied (output stays off)')).toBeTruthy();
+    expect(done.getByText('Audio input set to Line In (Scarlett 2i2)')).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: APPLY })).toBeNull();
+  });
+
+  it('says plainly when the audio device is not on this PC, and never sends it', async () => {
+    api.importVenueFile.mockResolvedValueOnce({
+      ...WITH_SETTINGS,
+      suggested_settings: {
+        ...WITH_SETTINGS.suggested_settings,
+        audio_input: {
+          device_name: 'Venue Desk USB', hostapi: null, current: null, same_as_current: false,
+          found_on_this_pc: false, note: 'device not found on this PC, kept the current one',
+        },
+      },
+    });
+    api.applyVenueFileSettings.mockResolvedValueOnce({ ignored: [], output_target: { applied: true } });
+    await loadVenueFile();
+
+    const offer = within(screen.getByTestId('venue-file-settings'));
+    expect(offer.getByText('Audio input Venue Desk USB: device not found on this PC, kept the current one')).toBeTruthy();
+
+    fireEvent.click(offer.getByRole('checkbox', { name: APPLY }));
+    fireEvent.click(offer.getByRole('button', { name: 'Apply' }));
+    await flush();
+
+    expect(api.applyVenueFileSettings).toHaveBeenCalledWith({ output_target: VENUE_TARGET });
+  });
+
+  it('shows ignored settings with their reason and offers nothing to apply when nothing differs', async () => {
+    api.importVenueFile.mockResolvedValueOnce({
+      ...LOADED,
+      suggested_settings: {
+        output_target: { ...HERE_TARGET, current: HERE_TARGET, same_as_current: true, output_is_on: true },
+      },
+      settings_ignored: [{ setting: 'audio_input', reason: 'device_name is longer than 255 characters' }],
+    });
+    await loadVenueFile();
+
+    const offer = within(screen.getByTestId('venue-file-settings'));
+    expect(offer.getByText('Output target: Art-Net to 2.0.0.10, universe 0, same as this PC')).toBeTruthy();
+    expect(offer.getByText('Audio input in the file not used: device_name is longer than 255 characters')).toBeTruthy();
+    expect(offer.queryByRole('checkbox')).toBeNull();
+    expect(offer.queryByRole('button', { name: 'Apply' })).toBeNull();
+  });
+
+  it('shows nothing for a file without settings (or an older server)', async () => {
+    await loadVenueFile();
+    expect(screen.getByText('2 of 3 fixtures loaded')).toBeTruthy();
+    expect(screen.queryByTestId('venue-file-settings')).toBeNull();
   });
 });
 

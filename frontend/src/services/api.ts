@@ -1503,7 +1503,60 @@ export const importExportApi = {
     });
     return response.data;
   },
+
+  /**
+   * Applies the output target and audio input a loaded venue file suggested, on the operator's
+   * request only. The server sends nothing to any device: the target changes only while output is
+   * off, and the audio device is only remembered (never started), and only if this PC has it.
+   */
+  applyVenueFileSettings: async (settings: VenueSettingsToApply): Promise<VenueSettingsApplyResult> => {
+    const response = await api.post('/rigs/import/venue-file/apply-settings', settings);
+    return response.data;
+  },
 };
+
+/** Where the show's output goes, as a venue file carries it. */
+export interface VenueOutputTarget {
+  protocol: string;
+  ip_address: string;
+  port: number;
+  broadcast: boolean;
+  net: number;
+  subnet: number;
+  universes: number[];
+}
+
+export interface VenueAudioInput {
+  device_name: string;
+  hostapi: string | null;
+}
+
+/** A venue file's settings next to this PC's own; loading never applies them. */
+export interface VenueSuggestedSettings {
+  output_target?: VenueOutputTarget & {
+    current: VenueOutputTarget | null;
+    same_as_current: boolean;
+    output_is_on: boolean;
+  };
+  audio_input?: VenueAudioInput & {
+    current: VenueAudioInput | null;
+    same_as_current: boolean;
+    found_on_this_pc: boolean;
+    /** Set when the device is not on this PC. */
+    note?: string;
+  };
+}
+
+export interface VenueSettingsToApply {
+  output_target?: VenueOutputTarget;
+  audio_input?: VenueAudioInput;
+}
+
+export interface VenueSettingsApplyResult {
+  ignored: Array<{ setting: string; reason: string }>;
+  output_target?: { applied: boolean; reason?: string; ip_address?: string };
+  audio_input?: { applied: boolean; reason?: string; device_name?: string; capture_running?: boolean };
+}
 
 export interface VenueFileImportResult {
   rig_id: number;
@@ -1527,6 +1580,10 @@ export interface VenueFileImportResult {
   format_version: number;
   app_version: string | null;
   exported_at: string | null;
+  /** The file's output target and audio input, offered, not applied. Older servers send neither. */
+  suggested_settings?: VenueSuggestedSettings;
+  /** Settings in the file that cannot be used, and why. */
+  settings_ignored?: Array<{ setting: string; reason: string }>;
 }
 
 // Back to the console: grandMA2 and MVR, for a database rig or a demo preset.

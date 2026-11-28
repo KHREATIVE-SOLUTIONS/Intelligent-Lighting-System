@@ -37,8 +37,10 @@ import {
   OpenInNew as OpenIcon,
 } from '@mui/icons-material';
 import { importExportApi, fixturesApi } from '../../services/api';
+import type { VenueFileImportResult } from '../../services/api';
 import { saveBlob } from '../../utils/download';
 import { venueFileSummary } from '../../utils/venueFile';
+import VenueFileSettingsOffer from './VenueFileSettingsOffer';
 import { ConsoleExportSection } from './ConsoleExportSection';
 import axios from 'axios';
 
@@ -75,6 +77,8 @@ interface ImportSummary {
   problems?: string[];
   /** The rig a venue file made, for the "Open rig" button. */
   openRigId?: number;
+  /** The venue file's answer, for its output target and audio input offer. */
+  venueResult?: VenueFileImportResult;
 }
 
 export default function ImportExportDialog({
@@ -242,7 +246,7 @@ export default function ImportExportDialog({
         case 'venue': {
           const result = await importExportApi.importVenueFile(selectedFile);
           imported = {
-            summary: { ...venueFileSummary(result), openRigId: result.rig_id },
+            summary: { ...venueFileSummary(result), openRigId: result.rig_id, venueResult: result },
             outcome: { kind: 'venue', rigId: result.rig_id },
           };
           break;
@@ -534,6 +538,8 @@ export default function ImportExportDialog({
                     </List>
                   </Alert>
                 )}
+
+                {summary.venueResult && <VenueFileSettingsOffer result={summary.venueResult} />}
 
                 {summary.openRigId !== undefined && (
                   <Button
