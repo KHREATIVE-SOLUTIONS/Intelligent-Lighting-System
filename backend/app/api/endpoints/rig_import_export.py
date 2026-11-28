@@ -306,7 +306,8 @@ async def import_rig_venue_file(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
-    """Load a .ilsvenue file as a new rig. Never writes to an existing rig or to the fixture library."""
+    """Load a .ilsvenue file as a new rig. Never writes to an existing rig or changes a library
+    profile; adds the file's own profiles only where the library has no match."""
     # One byte over the cap is enough to know the file is too large.
     content = await file.read(venue_file.MAX_VENUE_FILE_BYTES + 1)
     try:

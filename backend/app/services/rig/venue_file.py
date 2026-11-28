@@ -14,9 +14,13 @@ Which columns travel is worked out from the tables themselves, minus a short
 list of exclusions below, so a column added to `rigs` or `rig_fixtures` later
 goes into the file without anyone remembering to add it here.
 
-Loading a file only ever creates a new rig: it never writes to an existing rig
-and never writes to the fixture library. A fixture whose profile is not in the
-library is left out and listed, with the reason. Nothing reaches a device.
+The file also carries every fixture profile the rig uses (`profiles`, with
+their modes and channels), so a venue loads fully on a PC whose library lacks
+them. Loading a file only ever creates a new rig: it never writes to an
+existing rig and never changes a profile already in the fixture library. A
+profile the library lacks is added from the file, marked `source` venue_file;
+a fixture whose profile is neither in the library nor usable from the file is
+left out and listed, with the reason. Nothing reaches a device.
 """
 
 from __future__ import annotations
@@ -30,11 +34,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import Boolean, Float, Integer, JSON, String, Text, func, select
+from sqlalchemy import Boolean, Enum, Float, Integer, JSON, String, Text, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.fixture import Fixture, FixtureMode
+from app.models.fixture import Fixture, FixtureChannel, FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.models.stage_plot import RigStagePlot
 from app.services import stage_plot as plot
@@ -52,6 +57,16 @@ MAX_VENUE_FILE_BYTES = 50 * 1024 * 1024
 MAX_VENUE_JSON_BYTES = 20 * 1024 * 1024
 MAX_ZIP_ENTRIES = 64
 MAX_FIXTURES = 10000
+
+# Caps on the fixture profiles a file carries. A DMX universe is 512 channels,
+# so no mode is longer; real profiles have a handful of modes.
+MAX_PROFILES = 1000
+MAX_MODES_PER_PROFILE = 64
+MAX_DMX_CHANNELS = 512
+# Each JSON value in a profile (value ranges, categories, colour temperature).
+MAX_PROFILE_JSON_CHARS = 64 * 1024
+# What a profile added from a venue file says it is.
+VENUE_FILE_SOURCE = "venue_file"
 
 # The one image member a file may hold, by type. Fixed names: a file cannot
 # point the reader at any other member.
@@ -72,6 +87,11 @@ FIXTURE_EXCLUDED = frozenset({"id", "rig_id", "fixture_id", "mode_id"})
 # The image itself goes in the zip; its type, size and pixel size are read
 # from the image again on load, never trusted from the file.
 PLOT_INCLUDED = ("filename", "calibration")
+# Profile tables: ids, links between them and timestamps stay behind; the
+# nesting in the file (profile > modes > channels) says what belongs to what.
+PROFILE_EXCLUDED = frozenset({"id", "created_at", "updated_at"})
+MODE_EXCLUDED = frozenset({"id", "fixture_id"})
+CHANNEL_EXCLUDED = frozenset({"id", "mode_id"})
 
 
 class VenueFileError(ValueError):
@@ -84,6 +104,18 @@ def rig_columns() -> List[str]:
 
 def fixture_columns() -> List[str]:
     return [c.name for c in RigFixture.__table__.columns if c.name not in FIXTURE_EXCLUDED]
+
+
+def profile_columns() -> List[str]:
+    return [c.name for c in Fixture.__table__.columns if c.name not in PROFILE_EXCLUDED]
+
+
+def mode_columns() -> List[str]:
+    return [c.name for c in FixtureMode.__table__.columns if c.name not in MODE_EXCLUDED]
+
+
+def channel_columns() -> List[str]:
+    return [c.name for c in FixtureChannel.__table__.columns if c.name not in CHANNEL_EXCLUDED]
 
 
 def app_version() -> Optional[str]:
@@ -109,10 +141,12 @@ def _json_value(value: Any) -> Any:
     return getattr(value, "value", value)
 
 
-def profile_ref(fixture: Optional[Fixture]) -> Optional[Dict[str, Any]]:
+def profile_ref(fixture: Optional[Fixture], key: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """How a fixture names its profile. `key` points at the profile's full
+    definition in the file's `profiles` list."""
     if fixture is None:
         return None
-    return {
+    ref = {
         "manufacturer": fixture.manufacturer,
         "model": fixture.model,
         "fixture_type": _json_value(fixture.fixture_type),
@@ -120,6 +154,29 @@ def profile_ref(fixture: Optional[Fixture]) -> Optional[Dict[str, Any]]:
         "source": fixture.source,
         "source_id": fixture.source_id,
     }
+    if key is not None:
+        ref["key"] = key
+    return ref
+
+
+def _columns_of(row: Any, names: List[str]) -> Dict[str, Any]:
+    return {name: _json_value(getattr(row, name)) for name in names}
+
+
+def profile_definition(fixture: Fixture, key: str) -> Dict[str, Any]:
+    """A library profile in full: its columns, its modes, each mode's channels."""
+    entry = {"key": key, **_columns_of(fixture, profile_columns())}
+    entry["modes"] = [
+        {
+            **_columns_of(mode, mode_columns()),
+            "channels": [
+                _columns_of(channel, channel_columns())
+                for channel in sorted(mode.channels, key=lambda c: (c.channel_number, c.id))
+            ],
+        }
+        for mode in sorted(fixture.modes, key=lambda m: m.id)
+    ]
+    return entry
 
 
 def mode_ref(mode: Optional[FixtureMode]) -> Optional[Dict[str, Any]]:
@@ -135,7 +192,10 @@ async def load_rig(db: AsyncSession, rig_id: int) -> Tuple[Optional[Rig], List[R
     rows = (await db.execute(
         select(RigFixture)
         .where(RigFixture.rig_id == rig_id)
-        .options(selectinload(RigFixture.fixture), selectinload(RigFixture.mode))
+        .options(
+            selectinload(RigFixture.fixture).selectinload(Fixture.modes).selectinload(FixtureMode.channels),
+            selectinload(RigFixture.mode),
+        )
         .order_by(RigFixture.id)
     )).scalars().all()
     stage = (await db.execute(select(RigStagePlot).where(RigStagePlot.rig_id == rig_id))).scalar_one_or_none()
@@ -144,10 +204,20 @@ async def load_rig(db: AsyncSession, rig_id: int) -> Tuple[Optional[Rig], List[R
 
 def venue_document(rig: Rig, rows: List[RigFixture], stage: Optional[RigStagePlot]) -> Dict[str, Any]:
     """What goes in venue.json."""
+    # Each distinct profile once, keyed in order of first use. The key is
+    # only a reference inside this file.
+    keys: Dict[int, str] = {}
+    profiles: List[Dict[str, Any]] = []
     fixtures = []
     for rf in rows:
-        entry = {name: _json_value(getattr(rf, name)) for name in fixture_columns()}
-        entry["profile"] = profile_ref(rf.fixture)
+        key = None
+        if rf.fixture is not None:
+            if rf.fixture.id not in keys:
+                keys[rf.fixture.id] = f"profile-{len(keys) + 1}"
+                profiles.append(profile_definition(rf.fixture, keys[rf.fixture.id]))
+            key = keys[rf.fixture.id]
+        entry = _columns_of(rf, fixture_columns())
+        entry["profile"] = profile_ref(rf.fixture, key)
         entry["mode"] = mode_ref(rf.mode)
         fixtures.append(entry)
 
@@ -172,6 +242,9 @@ def venue_document(rig: Rig, rows: List[RigFixture], stage: Optional[RigStagePlo
         # loading reads. This list is a summary only.
         "groups": [{"name": name, "fixture_count": count} for name, count in sorted(groups.items())],
         "stage_plot": stage_entry,
+        # Optional, so a file stays format version 1: a reader that does not
+        # know it reads the rest exactly as before.
+        "profiles": profiles,
     }
 
 
@@ -297,6 +370,13 @@ def check_header(document: Any) -> None:
         raise VenueFileError("This venue file is damaged: fixtures is not a list.")
     if len(document.get("fixtures", [])) > MAX_FIXTURES:
         raise VenueFileError(f"This venue file holds more than {MAX_FIXTURES} fixtures, the most that can be loaded.")
+    profiles = document.get("profiles", [])
+    if profiles is not None and not isinstance(profiles, list):
+        raise VenueFileError("This venue file is damaged: profiles is not a list.")
+    if len(profiles or []) > MAX_PROFILES:
+        raise VenueFileError(
+            f"This venue file holds more than {MAX_PROFILES} fixture profiles, the most that can be loaded."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +406,13 @@ def column_value(column, value: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise _BadValue(f"{column.name} is not a number")
         return float(value)
+    # Before String: an Enum column is a String column too. The file holds
+    # the enum's value (export writes .value); the column takes the member.
+    if isinstance(kind, Enum) and kind.enum_class is not None:
+        try:
+            return kind.enum_class(value)
+        except (ValueError, TypeError):
+            raise _BadValue(f"{column.name} {value!r} is not a value this app knows")
     if isinstance(kind, (String, Text)):
         if not isinstance(value, str):
             raise _BadValue(f"{column.name} is not text")
@@ -366,7 +453,10 @@ class ImportSummary:
     fixtures_imported: int = 0
     skipped: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[Dict[str, Any]] = field(default_factory=list)
+    # Library profiles fixtures were patched to; profiles added from the file
+    # are not counted here but in profiles_added.
     profiles_matched: int = 0
+    profiles_added_names: List[str] = field(default_factory=list)
     groups: int = 0
     focus_targets: int = 0
     room_shell: bool = False
@@ -386,6 +476,8 @@ class ImportSummary:
             "fixtures_imported": self.fixtures_imported,
             "fixtures_skipped": len(self.skipped),
             "profiles_matched": self.profiles_matched,
+            "profiles_added": len(self.profiles_added_names),
+            "profiles_added_names": self.profiles_added_names,
             "groups": self.groups,
             "focus_targets": self.focus_targets,
             "room_shell": self.room_shell,
@@ -480,6 +572,166 @@ async def match_mode(db: AsyncSession, profile: Fixture, ref: Any) -> Tuple[Opti
     )
 
 
+# ---------------------------------------------------------------------------
+# Fixture profiles the file carries
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EmbeddedProfile:
+    """A profile from the file, every value checked, nothing written yet."""
+    values: Dict[str, Any]
+    modes: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]
+
+
+def _small_json(model, values: Dict[str, Any], where: str = "") -> None:
+    for name, value in values.items():
+        if value is not None and isinstance(model.__table__.columns[name].type, JSON):
+            if len(json.dumps(value, default=str)) > MAX_PROFILE_JSON_CHARS:
+                raise _BadValue(f"{where}{name} is too large")
+
+
+def _in_range(values: Dict[str, Any], name: str, low: int, high: int, where: str) -> None:
+    value = values.get(name)
+    if value is not None and not low <= value <= high:
+        raise _BadValue(f"{where}{name} {value} is outside {low} to {high}")
+
+
+def embedded_profile(doc: Any) -> EmbeddedProfile:
+    """The profile, its modes and their channels as the tables take them.
+
+    _BadValue says what is wrong. Everything is checked here, before anything
+    is written, so a bad profile cannot leave half a profile in the library.
+    """
+    if not isinstance(doc, dict):
+        raise _BadValue("it is not an object")
+    values = _row_values(Fixture, doc, profile_columns())
+    for name in ("manufacturer", "model"):
+        if not (values.get(name) or "").strip():
+            raise _BadValue(f"it has no {name}")
+    _small_json(Fixture, values)
+
+    modes_doc = doc.get("modes", [])
+    if not isinstance(modes_doc, list):
+        raise _BadValue("modes is not a list")
+    if len(modes_doc) > MAX_MODES_PER_PROFILE:
+        raise _BadValue(f"it has more than {MAX_MODES_PER_PROFILE} modes")
+
+    modes = []
+    for m, mode_doc in enumerate(modes_doc, start=1):
+        where = f"mode {m}: "
+        if not isinstance(mode_doc, dict):
+            raise _BadValue(f"mode {m} is not an object")
+        try:
+            mode_values = _row_values(FixtureMode, mode_doc, mode_columns())
+        except _BadValue as e:
+            raise _BadValue(f"{where}{e}")
+        if not (mode_values.get("name") or "").strip():
+            raise _BadValue(f"mode {m} has no name")
+        where = f"mode {mode_values['name']!r}: "
+        count = mode_values["channel_count"]
+        if not 1 <= count <= MAX_DMX_CHANNELS:
+            raise _BadValue(f"{where}channel_count {count} is outside 1 to {MAX_DMX_CHANNELS}")
+
+        channels_doc = mode_doc.get("channels", [])
+        if not isinstance(channels_doc, list):
+            raise _BadValue(f"{where}channels is not a list")
+        if len(channels_doc) > count:
+            raise _BadValue(f"{where}it lists {len(channels_doc)} channels for a {count} channel mode")
+        channels = []
+        numbers = set()
+        for c, channel_doc in enumerate(channels_doc, start=1):
+            if not isinstance(channel_doc, dict):
+                raise _BadValue(f"{where}channel {c} is not an object")
+            try:
+                channel_values = _row_values(FixtureChannel, channel_doc, channel_columns())
+            except _BadValue as e:
+                raise _BadValue(f"{where}channel {c}: {e}")
+            number = channel_values["channel_number"]
+            if not 1 <= number <= count:
+                raise _BadValue(f"{where}channel_number {number} is outside 1 to {count}")
+            if number in numbers:
+                raise _BadValue(f"{where}channel {number} is listed twice")
+            numbers.add(number)
+            at = f"{where}channel {number}: "
+            for name in ("default_value", "min_value", "max_value"):
+                _in_range(channel_values, name, 0, 255, at)
+            low, high = channel_values.get("min_value"), channel_values.get("max_value")
+            if low is not None and high is not None and low > high:
+                raise _BadValue(f"{at}min_value is above max_value")
+            _in_range(channel_values, "coarse_channel", 1, count, at)
+            _small_json(FixtureChannel, channel_values, at)
+            channels.append(channel_values)
+        modes.append((mode_values, channels))
+    return EmbeddedProfile(values=values, modes=modes)
+
+
+def embedded_profiles_by_key(profiles: Any) -> Dict[str, Any]:
+    """The file's profiles by their in-file key. A key used twice names no
+    single profile, so it maps to None and its fixtures are left out."""
+    out: Dict[str, Any] = {}
+    for doc in profiles or []:
+        key = doc.get("key") if isinstance(doc, dict) else None
+        if not isinstance(key, str) or not key:
+            continue
+        out[key] = None if key in out else doc
+    return out
+
+
+def _provenance(values: Dict[str, Any]) -> Optional[str]:
+    """Where the profile came from on the PC that saved the file, kept as text.
+
+    Not the original source and source id: those name a library (OFL, the
+    bundled set) this row did not come from, and other code looks rows up by
+    them.
+    """
+    source, source_id = values.get("source"), values.get("source_id")
+    if not source and not source_id:
+        return None
+    limit = Fixture.__table__.columns["source_id"].type.length or 255
+    return f"{source or ''}:{source_id or ''}"[:limit]
+
+
+async def add_embedded_profile(db: AsyncSession, embedded: EmbeddedProfile) -> Fixture:
+    """Write the profile, its modes and channels as a new library row."""
+    values = dict(embedded.values)
+    values.update(
+        source=VENUE_FILE_SOURCE,
+        source_id=_provenance(embedded.values),
+        # The bundled set is seeded and backfilled by source id; this row is not part of it.
+        is_bundled=False,
+    )
+    async with db.begin_nested():
+        profile = Fixture(**values)
+        db.add(profile)
+        await db.flush()
+        for mode_values, channels in embedded.modes:
+            mode = FixtureMode(fixture_id=profile.id, **mode_values)
+            db.add(mode)
+            await db.flush()
+            for channel_values in channels:
+                db.add(FixtureChannel(mode_id=mode.id, **channel_values))
+        await db.flush()
+    return profile
+
+
+async def profile_from_file(db: AsyncSession, doc: Any) -> Tuple[Optional[Fixture], str, bool]:
+    """(profile, reason, added) for a profile the library did not match by the
+    fixture's reference: the library's profile if the file's own definition
+    names one exactly, else a new one from the file, else None and why."""
+    try:
+        embedded = embedded_profile(doc)
+    except _BadValue as e:
+        return None, f"its fixture profile in the file cannot be used: {e}", False
+    found, how = await match_profile(db, embedded.values)
+    if found is not None:
+        return found, how, False
+    try:
+        profile = await add_embedded_profile(db, embedded)
+    except SQLAlchemyError:
+        return None, "its fixture profile in the file could not be added to this fixture library", False
+    return profile, "added", True
+
+
 def _fixture_label(entry: Any, index: int) -> str:
     if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
         return entry["name"]
@@ -534,6 +786,10 @@ async def import_venue_file(db: AsyncSession, parsed: ParsedVenue) -> ImportSumm
     )
 
     profiles: Dict[str, Tuple[Optional[Fixture], str]] = {}
+    embedded = embedded_profiles_by_key(document.get("profiles"))
+    # Per in-file key, so every fixture of one profile shares one new row.
+    from_file: Dict[str, Tuple[Optional[Fixture], str, bool]] = {}
+    added_profiles: List[Fixture] = []
     matched_profiles = set()
     groups = set()
     names = fixture_columns()
@@ -551,14 +807,29 @@ async def import_venue_file(db: AsyncSession, parsed: ParsedVenue) -> ImportSumm
             summary.skipped.append({"index": index, "name": label, "reason": "its DMX universe or address is out of range"})
             continue
 
-        key =json.dumps(entry.get("profile"), sort_keys=True, default=str)
+        ref = entry.get("profile")
+        key = json.dumps(ref, sort_keys=True, default=str)
         if key not in profiles:
-            profiles[key] = await match_profile(db, entry.get("profile"))
+            profiles[key] = await match_profile(db, ref)
         profile, how = profiles[key]
+        # Only when the library has no such profile: the one the file carries.
+        embedded_key = ref.get("key") if isinstance(ref, dict) else None
+        if profile is None and isinstance(embedded_key, str) and embedded_key in embedded:
+            if embedded_key not in from_file:
+                doc = embedded[embedded_key]
+                if doc is None:
+                    from_file[embedded_key] = (None, "the file holds two fixture profiles under one key", False)
+                else:
+                    from_file[embedded_key] = await profile_from_file(db, doc)
+                    added_profile, _, added = from_file[embedded_key]
+                    if added:
+                        added_profiles.append(added_profile)
+            profile, how, _ = from_file[embedded_key]
         if profile is None:
             summary.skipped.append({"index": index, "name": label, "reason": how})
             continue
-        matched_profiles.add(profile.id)
+        if profile.id not in {p.id for p in added_profiles}:
+            matched_profiles.add(profile.id)
 
         mode, mode_problem = await match_mode(db, profile, entry.get("mode"))
         if mode_problem:
@@ -585,6 +856,7 @@ async def import_venue_file(db: AsyncSession, parsed: ParsedVenue) -> ImportSumm
 
     await db.flush()
     summary.profiles_matched = len(matched_profiles)
+    summary.profiles_added_names = [f"{p.manufacturer} {p.model}" for p in added_profiles]
     summary.groups = len(groups)
     summary.focus_targets = len(rig.focus_targets) if isinstance(rig.focus_targets, list) else 0
     summary.room_shell = bool(rig.room_shell)
