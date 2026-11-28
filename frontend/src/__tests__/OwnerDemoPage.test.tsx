@@ -20,7 +20,7 @@ vi.mock('../services/api', () => ({
   effectsApi: { start: vi.fn(), setAutoMode: vi.fn(), setLayerEnabled: vi.fn() },
 }));
 
-const visualizer = vi.hoisted(() => ({ renders: 0 }));
+const visualizer = vi.hoisted(() => ({ renders: 0, loadRig: true }));
 
 vi.mock('../services/websocket', () => ({
   audioWebSocket: { on: vi.fn(), off: vi.fn() },
@@ -34,7 +34,7 @@ vi.mock('../components/rig/RigVisualizer', async () => {
     }) {
       visualizer.renders += 1;
       React.useEffect(() => {
-        onRigLoaded?.({ id: 3, name: 'Main Room', venue: 'The Cellar', fixtures: [] });
+        if (visualizer.loadRig) onRigLoaded?.({ id: 3, name: 'Main Room', venue: 'The Cellar', fixtures: [] });
       }, []);
       // The tour is a scene extra; it is not rendered here (no Canvas in jsdom).
       return React.createElement('div', {
@@ -78,6 +78,10 @@ function renderAt(entries: string[]) {
 }
 
 beforeEach(() => {
+  // A test that ends with the showcase running releases its hold on unmount,
+  // a microtask after the last afterEach clear: clear again here.
+  vi.clearAllMocks();
+  visualizer.loadRig = true;
   trackApi.getStatus.mockResolvedValue({ playing: false, available: true, feeding: 'live' });
   trackApi.start.mockResolvedValue({ status: 'started', playing: true, section: 'intro', feeding: 'demo' });
   trackApi.stop.mockResolvedValue({ status: 'stopped', playing: false, feeding: 'live' });
@@ -196,11 +200,12 @@ describe('Owner demo mode', () => {
 describe('Owner demo: the overlay does not re-render the 3D view', () => {
   it('renders the visualizer no more across several overlay ticks', async () => {
     vi.useFakeTimers();
+    // No rig reported, so the tour never joins the scene: the one legitimate
+    // prop change is ruled out and the count should stay at exactly 1.
+    visualizer.loadRig = false;
     renderAt(['/demo']);
-    // Settle: the rig loads (the tour then joins the scene) and the track status arrives.
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    const settled = visualizer.renders;
-    expect(settled).toBeLessThanOrEqual(2);
+    expect(visualizer.renders).toBe(1);
 
     const handler = socket.on.mock.calls.find(([event]) => event === 'analysis')![1];
     for (let i = 0; i < 6; i += 1) {
@@ -213,7 +218,7 @@ describe('Owner demo: the overlay does not re-render the 3D view', () => {
     act(() => useDMXStore.getState().setSection('chorus', 0.8));
     expect(screen.getByTestId('demo-section').textContent).toBe('Chorus');
 
-    expect(visualizer.renders).toBe(settled);
+    expect(visualizer.renders).toBe(1);
   });
 });
 
