@@ -385,6 +385,16 @@ class TestApplying:
         untouched(pc, config, audio)
 
 
+@pytest.mark.asyncio
+async def test_applying_needs_the_operator(unauthenticated_client: AsyncClient, pc):
+    config, audio = pc.controller.config.model_dump(), pc.audio_file.read_bytes()
+
+    response = await unauthenticated_client.post(APPLY, json=from_the_venue())
+
+    assert response.status_code == 401
+    untouched(pc, config, audio)
+
+
 def test_the_check_reads_what_the_controller_writes():
     # A saved target always reads back: export and check agree on every field.
     config = ArtNetConfig(ip_address="192.168.1.20", port=6455, broadcast=True, net=3, subnet=4, universes=[5, 300])
