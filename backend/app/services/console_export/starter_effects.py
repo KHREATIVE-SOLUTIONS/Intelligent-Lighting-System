@@ -159,7 +159,7 @@ def _why_not(shape: EffectShape, channels: Optional[Dict[str, Any]]) -> Tuple[st
     if channels is None:
         if shape.needs == ("dimmer",):
             return "", NO_MODE + "; a dimmer is assumed"
-        return NO_MODE + ", so it is not taken for a moving head", ""
+        return NO_MODE + "; it is not taken for a moving head", ""
     missing = [t for t in shape.needs if t not in channels]
     if not missing:
         return "", ""
@@ -201,7 +201,7 @@ def build_starter_effects(rows: Sequence[Any], export: ExportRig, first_group: i
                     effect.assumed[number] = assumed
             if not effect.fixtures:
                 effect.reason = ("no fixture in the group has a dimmer channel" if shape is DIMMER_WAVE
-                                 else "no fixture in the group has pan and tilt channels")
+                                 else "no fixture in the group is known to have pan and tilt channels")
             out.effects.append(effect)
     return out
 
@@ -282,9 +282,10 @@ def starter_effects_script(rig: ExportRig, effects: StarterEffects, notes: bool 
          f"{_number(REFERENCE_BPM)} BPM. Pan and tilt sizes are degrees either side")
     note("  of the position the fixtures hold, so set a position first. Circle and Tilt Wave are for")
     note("  fixtures with pan and tilt channels only.")
-    note("Effect keywords and forms used: " + ", ".join(MA2_EFFECT_KEYWORDS.values()) + "; forms "
-         + ", ".join(f'"{v}"' for v in MA2_FORMS.values()) + ". Not checked against the grandMA2 help:")
-    note("  check them on your desk's software before you paste.")
+    note("Effect keywords used: " + ", ".join(MA2_EFFECT_KEYWORDS.values()) + ".")
+    note("  Forms by name: " + ", ".join(f'"{v}"' for v in MA2_FORMS.values())
+         + ". Not checked against the grandMA2 help or a desk:")
+    note("  try one effect on your desk's software before you paste the rest.")
     note("Each effect is stored with /overwrite and replaces an effect already at that number.")
     for item in effects.skipped_groups:
         note(f"Group {item['group']} {item['name']}: no effects. {_sentence(item['reason'])}")

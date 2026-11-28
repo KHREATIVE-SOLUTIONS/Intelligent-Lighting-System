@@ -21,6 +21,10 @@ memory (nothing is written to disk, nothing is sent anywhere):
   executors 1.101 upward, built on those presets (console_export/starter_cues.py);
   left out when the caller turns `starter_cues` off, and with the presets
   (README.txt then says why under LEFT OUT)
+- <rig>_ma2_starter_effects.txt   a dimmer wave per group, and a circle and a
+  tilt wave for the fixtures with pan and tilt, in the Effects pool from 101
+  (console_export/starter_effects.py); left out when the caller turns
+  `starter_effects` off. It uses no preset, so it does not need the presets
 - README.txt      what each file is, which positions are guessed, any Fail check,
   and any file that is missing because its writer failed
 
@@ -43,6 +47,7 @@ from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
 from app.services.console_export.starter_cues import build_starter_cues, starter_cues_script
+from app.services.console_export.starter_effects import build_starter_effects, starter_effects_script
 from app.services.console_export.starter_presets import build_starter_presets, starter_presets_script
 from app.services.focus_presets.table import build_table as build_focus_table, focus_csv
 from app.services.rig.patch_sheet import (  # noqa: F401 - POSITION_* and worst_first are re-exported
@@ -198,15 +203,20 @@ def starter_cues_name(export: ExportRig) -> str:
     return f"{export.file_stem()}_ma2_starter_cues.txt"
 
 
+def starter_effects_name(export: ExportRig) -> str:
+    return f"{export.file_stem()}_ma2_starter_effects.txt"
+
+
 def build_handoff_pack(
     rig: Any, rows: Sequence[Any], now: Optional[datetime] = None, starter_presets: bool = True,
-    starter_cues: bool = True,
+    starter_cues: bool = True, starter_effects: bool = True,
 ) -> Tuple[bytes, str]:
     """The zip's bytes and its file name. `rows` need `fixture` and `mode` (with channels) loaded.
 
     `starter_presets` adds the grandMA2 dimmer, colour and beam starter presets as their own file.
     `starter_cues` adds the starter cue lists built on them; with the presets off it is left out
-    too, and README.txt says so.
+    too, and README.txt says so. `starter_effects` adds the starter effects; they use no preset,
+    so they come with or without the presets.
     """
     read_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
     report = readiness(rig, rows)
@@ -274,6 +284,16 @@ def build_handoff_pack(
                                "starter presets. See docs/CONSOLE_EXPORT.md.")
             except Exception as e:  # noqa: BLE001 - the cues are left out, the pack still builds
                 missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
+    if starter_effects:
+        name = starter_effects_name(export)
+        try:
+            built[name] = starter_effects_script(export, build_starter_effects(rows, export)).encode("utf-8")
+            files[name] = ("grandMA2 starter effects: a dimmer wave per group, and a circle and a tilt wave "
+                           "for fixtures with pan and tilt, in the Effects pool from 101. No executors. "
+                           "Uses no preset. Paste after the MA2 script (and after the cues file if you use "
+                           "it). See docs/CONSOLE_EXPORT.md.")
+        except Exception as e:  # noqa: BLE001 - the effects are left out, the pack still builds
+            missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as pack:

@@ -87,14 +87,14 @@ def test_movement_effects_only_for_fixtures_with_pan_and_tilt():
         assert effects.effect("Heads", kind).stored and effects.effect("Heads", kind).fixtures == [1, 2]
         washes = effects.effect("Washes", kind)
         assert not washes.stored and washes.fixtures == []
-        assert washes.reason == "no fixture in the group has pan and tilt channels"
+        assert washes.reason == "no fixture in the group is known to have pan and tilt channels"
         assert washes.left_out == {3: "it has no pan and no tilt channel", 4: "it has no pan and no tilt channel"}
         mixed = effects.effect("Mixed", kind)
         assert mixed.stored and mixed.fixtures == [5] and mixed.left_out == {6: "it has no pan and no tilt channel"}
         assert effects.effect("PanOnly", kind).left_out == {9: "it has no tilt channel"}
         # No mode: channels unknown, so not taken for a moving head.
         booth = effects.effect("Booth", kind)
-        assert not booth.stored and booth.left_out == {7: NO_MODE + ", so it is not taken for a moving head"}
+        assert not booth.stored and booth.left_out == {7: NO_MODE + "; it is not taken for a moving head"}
 
 
 def test_dimmer_wave_for_every_fixture_with_a_dimmer():
@@ -147,7 +147,8 @@ def test_effects_left_out_are_listed_before_the_first_command():
     export, effects = build(MIXED)
     text = starter_effects_script(export, effects)
     header = text.split("\nClearAll\n", 1)[0]
-    assert "#   Effect 105 Washes Circle: not stored. No fixture in the group has pan and tilt channels." in header
+    assert ("#   Effect 105 Washes Circle: not stored. "
+            "No fixture in the group is known to have pan and tilt channels.") in header
     assert "#   Effect 113 Pixels Dimmer Wave: not stored. No fixture in the group has a dimmer channel." in header
     assert "#   Effect 114 Pixels Circle: not stored." in header
     assert "#   Effect 116 PanOnly Dimmer Wave" not in header
