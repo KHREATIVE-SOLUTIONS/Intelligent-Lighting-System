@@ -226,14 +226,15 @@ def _phase(phase: Tuple[float, float]) -> str:
     return _number(start) if start == end else f"{_number(start)} Thru {_number(end)}"
 
 
-def _line_commands(line: EffectLine) -> List[str]:
+def _line_commands(line: EffectLine, bpm: float = EFFECT_BPM) -> List[str]:
+    """One effect line's commands. `bpm` is cycles a minute; the starter effects all run at EFFECT_BPM."""
     k = MA2_EFFECT_KEYWORDS
     return [
         f'Attribute "{line.attribute}"',
         f'{k["form"]} "{MA2_FORMS[line.form]}"',
         f"{k['low']} {_number(line.low)}",
         f"{k['high']} {_number(line.high)}",
-        f"{k['bpm']} {_number(EFFECT_BPM)}",
+        f"{k['bpm']} {_number(bpm)}",
         f"{k['phase']} {_phase(line.phase)}",
         f"{k['width']} {_number(line.width)}",
     ]
