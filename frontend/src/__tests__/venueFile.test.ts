@@ -1,14 +1,27 @@
-// Venue file (docs/VENUE_FILE.md): the two calls in services/api.ts, tested against a stubbed
-// fetch, and the import summary in words (utils/venueFile.ts).
+// Venue file (docs/VENUE_FILE.md): the two calls in services/api.ts, tested against a stub
+// axios adapter, and the import summary in words (utils/venueFile.ts).
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { VenueFileImportResult } from '../services/api';
 import { venueFileSummary } from '../utils/venueFile';
 
-// api.ts builds its client with axios.create. Make that client go through fetch, so a stubbed
-// global fetch sees exactly the request the app would send.
+// api.ts builds its client with axios.create. Give that client a stub adapter, so each test
+// sees exactly the request the app would send and chooses the reply.
+const seen: AxiosRequestConfig[] = [];
+let reply: (config: AxiosRequestConfig) => Partial<AxiosResponse> = () => ({ status: 200, data: {} });
 vi.mock('axios', async (importOriginal) => {
   const real = await importOriginal<typeof import('axios')>();
-  const create: typeof real.default.create = (config) => real.default.create({ ...config, adapter: 'fetch' });
+  const realCreate = real.default.create.bind(real.default);
+  const adapter = async (config: AxiosRequestConfig) => {
+    seen.push(config);
+    const r = reply(config);
+    const response = { data: r.data, status: r.status ?? 200, statusText: '', headers: r.headers ?? {}, config, request: {} } as AxiosResponse;
+    if (response.status >= 400) {
+      throw new real.AxiosError('Request failed with status code ' + response.status, 'ERR_BAD_REQUEST', config as never, {}, response);
+    }
+    return response;
+  };
+  const create: typeof real.default.create = (config) => realCreate({ ...config, adapter: adapter as never });
   return { ...real, default: Object.assign(real.default, { create }) };
 });
 
@@ -36,68 +49,50 @@ const CLEAN: VenueFileImportResult = {
 };
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  seen.length = 0;
+  reply = () => ({ status: 200, data: {} });
 });
 
-function stubFetch(response: Response) {
-  const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response);
-  vi.stubGlobal('fetch', fetchMock);
-  return fetchMock;
-}
-
-function requestOf(fetchMock: ReturnType<typeof stubFetch>) {
-  const [input, init] = fetchMock.mock.calls[0];
-  const request = input instanceof Request ? input : new Request(String(input), init);
-  return { request, init };
-}
-
 describe('importExportApi.exportVenueFile', () => {
-  it('GETs the rig venue file and takes the name from Content-Disposition', async () => {
-    const fetchMock = stubFetch(new Response(new Blob(['PK']), {
-      status: 200,
-      headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="Club_Nine.ilsvenue"' },
-    }));
+  it('GETs the rig venue file as a blob and takes the name from Content-Disposition', async () => {
+    reply = () => ({ status: 200, data: new Blob(['PK']), headers: { 'content-disposition': 'attachment; filename="Club_Nine.ilsvenue"' } });
 
     const { blob, filename } = await importExportApi.exportVenueFile(12);
 
-    const { request } = requestOf(fetchMock);
-    expect(request.method).toBe('GET');
-    expect(new URL(request.url, 'http://x').pathname).toBe('/api/rigs/12/export/venue-file');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].method).toBe('get');
+    expect(seen[0].url).toBe('/rigs/12/export/venue-file');
+    expect(seen[0].responseType).toBe('blob');
     expect(filename).toBe('Club_Nine.ilsvenue');
-    expect(await blob.text()).toBe('PK');
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.size).toBe(2);
   });
 
   it('falls back to rig_<id>.ilsvenue with no Content-Disposition', async () => {
-    stubFetch(new Response(new Blob(['PK']), { status: 200, headers: { 'Content-Type': 'application/zip' } }));
+    reply = () => ({ status: 200, data: new Blob(['PK']), headers: {} });
     const { filename } = await importExportApi.exportVenueFile(4);
     expect(filename).toBe('rig_4.ilsvenue');
   });
 });
 
 describe('importExportApi.importVenueFile', () => {
-  it('POSTs the file as multipart field "file" and returns the summary', async () => {
-    const fetchMock = stubFetch(new Response(JSON.stringify(CLEAN), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    }));
+  it('POSTs the file as multipart field file and returns the summary', async () => {
+    reply = () => ({ status: 200, data: CLEAN });
     const file = new File(['PK'], 'Club_Nine.ilsvenue', { type: 'application/zip' });
 
     const result = await importExportApi.importVenueFile(file);
 
-    const { request, init } = requestOf(fetchMock);
-    expect(request.method).toBe('POST');
-    expect(new URL(request.url, 'http://x').pathname).toBe('/api/rigs/import/venue-file');
-    const body = (init?.body ?? (await request.formData())) as FormData;
+    expect(seen).toHaveLength(1);
+    expect(seen[0].method).toBe('post');
+    expect(seen[0].url).toBe('/rigs/import/venue-file');
+    const body = seen[0].data as FormData;
     expect(body).toBeInstanceOf(FormData);
     expect((body.get('file') as File).name).toBe('Club_Nine.ilsvenue');
     expect(result).toEqual(CLEAN);
   });
 
   it('rejects with the server detail on a 400', async () => {
-    stubFetch(new Response(JSON.stringify({ detail: 'This is not a venue file: it is not a readable zip.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    }));
+    reply = () => ({ status: 400, data: { detail: 'This is not a venue file: it is not a readable zip.' } });
     const file = new File(['nope'], 'x.ilsvenue');
 
     await expect(importExportApi.importVenueFile(file)).rejects.toMatchObject({
@@ -159,3 +154,4 @@ describe('venueFileSummary', () => {
     );
   });
 });
+
