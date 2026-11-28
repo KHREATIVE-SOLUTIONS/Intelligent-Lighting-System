@@ -136,7 +136,7 @@ since loads with that column's default.
 
 Tests: `backend/tests/integration/test_venue_file.py` (round trip, existing
 rigs untouched, name clash, profile matching, refused files),
-`frontend/src/__tests__/venueFile.test.ts` (the two API calls against a
-stubbed `fetch`, the summary text) and
+`frontend/src/__tests__/venueFile.test.ts` (the two API calls through a
+stubbed axios adapter, the summary text) and
 `frontend/src/__tests__/ImportExportDialogVenueFile.test.tsx` (the dialog and
 the rig list).
