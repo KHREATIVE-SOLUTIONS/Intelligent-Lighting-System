@@ -327,6 +327,85 @@ pages could not be read when this was written. In particular:
 - Whether page 1 executors 101 to 190 exist as buttons depends on the desk and
   wings.
 
+## grandMA2 starter effects
+
+The pack also carries `<rig>_ma2_starter_effects.txt`: up to three effects per
+group the MA2 script stores, kept in the Effects pool, so a programmer has a
+dimmer wave and movement on day one. It is on by default;
+`?starter_effects=false` leaves it out. The effects select fixtures by group or
+fixture number and refer to no preset, so `?starter_presets=false` keeps them.
+Written by `backend/app/services/console_export/starter_effects.py`. The shapes
+and sizes are copied from the look library (`services/effects/live_looks.py`,
+`live_dimmer.py`), and a unit test holds them to the library's values.
+
+**Paste order:** the MA2 script (patch and groups), then the presets file, then
+the cues file, then this file. It needs only the script's groups and fixture
+ids. Putting it last is just the habit for the whole pack.
+
+| Effect | Number | What it does | For |
+|---|---|---|---|
+| Dimmer Wave | 101 + 3i | Sine on the dimmer, 0 to 100, phase 0 Thru 360 across the group, so the group chases | Every fixture with a dimmer channel. A fixture with no DMX mode gets one on an assumption, as in the starter presets |
+| Circle | 102 + 3i | Sine on pan ±28°, cosine on tilt ±18°, every head together | Fixtures whose profile has pan **and** tilt |
+| Tilt Wave | 103 + 3i | Sine on tilt ±18°, phase 0 Thru 180 across the group (a ballyhoo-style ripple) | Fixtures whose profile has pan **and** tilt |
+
+`i` is the group's place in the script's group list, counted from 0: Group 1
+gets Effects 101 to 103, Group 2 gets 104 to 106, and so on. The numbers stay
+the same when the script stores its groups higher up (`first_group`). An effect
+or group that is skipped leaves its numbers empty. Effects stop at 999, so
+groups past the 299th get none. The script, presets and cues files store no
+effects, so nothing here overwrites what they store. Each effect is stored
+with `/overwrite`, so it replaces an effect of yours already at that number.
+
+Every effect runs at **EffectBPM 32**: one cycle every 4 beats at 128 BPM (the
+library's chorus cycle). Pan and tilt sizes are degrees either side of the
+position the fixtures already hold, so set a position first.
+
+```
+ClearAll
+Group 1
+Attribute "Dim"
+EffectForm "Sin"
+EffectLow 0
+EffectHigh 100
+EffectBPM 32
+EffectPhase 0 Thru 360
+EffectWidth 100
+Store Effect 101 /overwrite
+Label Effect 101 "Dance Floor Spots Dimmer Wave"
+```
+
+Rules. The file's notes give the reason for each one:
+
+- **No executors.** No effect is assigned to an executor or a sequence. The
+  starter cue lists use Executor 1.101 to 1.190, and the ten left on the page
+  are too few for one per effect. Assign the effects on the desk.
+- **Movement only for known moving heads.** A fixture with no DMX mode is not
+  taken for a moving head, because its channels are not known. A fixture with
+  pan but no tilt (or tilt but no pan) gets neither movement effect.
+- **Part of a group.** When some of a group can't take an effect, it selects the
+  rest by number (`Fixture 5 + 7`) instead of `Group N`, and lists the ones
+  left out and why.
+- **Not stored at all** when no fixture in the group can take it, for example
+  Circle on a group of static washes. The header lists these before the first
+  command.
+- The **Position unconfirmed** group gets no effects.
+
+**Unverified on a real desk.** Not run on a grandMA2 or onPC, and the effect
+keywords were not checked against the grandMA2 help. In particular:
+
+- The keywords `EffectForm`, `EffectLow`, `EffectHigh`, `EffectBPM`,
+  `EffectPhase` and `EffectWidth`, the form names `"Sin"` and `"Cos"`, and
+  `Attribute "Pan"` / `"Tilt"` / `"Dim"` as the way to choose what an effect
+  line drives. They all come from one table (`MA2_EFFECT_KEYWORDS`, `MA2_FORMS`)
+  in `starter_effects.py`, so a desk that reads them differently needs one
+  edit. Try one effect on your desk's software before you paste the rest.
+- Whether `EffectLow` / `EffectHigh` on pan and tilt are read as degrees
+  relative to the held position, as intended, or in the fixture's own units.
+- Whether `Store Effect N` stores the programmer's effect values as a
+  selective effect for the selected fixtures, and how the desk sets that by
+  default.
+- Whether the desk's Effects pool goes up to 999.
+
 ## MVR
 
 A ZIP holding `GeneralSceneDescription.xml` (MVR 1.6) and GDTF files.

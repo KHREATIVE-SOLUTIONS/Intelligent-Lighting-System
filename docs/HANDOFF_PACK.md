@@ -30,13 +30,22 @@ alone: `GET /api/rigs/{rig_id}/patch-sheet` (see below). Code:
 | `<rig>.mvr` | MVR for MA3D, Capture or another visualiser, the same bytes as `.../export/mvr`. |
 | `<rig>_ma2_starter_presets.txt` | grandMA2 dimmer, colour and beam starter presets ([CONSOLE_EXPORT.md](CONSOLE_EXPORT.md#grandma2-starter-presets)). On by default; `?starter_presets=false` leaves it out. |
 | `<rig>_ma2_starter_cues.txt` | grandMA2 starter cue lists: a colour and a dimmer cue list per group, on Sequence and Executor 1.101 upward ([CONSOLE_EXPORT.md](CONSOLE_EXPORT.md#grandma2-starter-cue-lists)). On by default; `?starter_cues=false` leaves it out. It uses the starter presets, so `?starter_presets=false` leaves it out too, and README.txt says so under **LEFT OUT**. |
+| `<rig>_ma2_starter_effects.txt` | grandMA2 starter effects per group: Dimmer Wave at Effect 101 + 3i, Circle at 102 + 3i, Tilt Wave at 103 + 3i (`i` = the group's place, from 0). Circle and Tilt Wave go only to fixtures with pan and tilt. No executor is used ([CONSOLE_EXPORT.md](CONSOLE_EXPORT.md#grandma2-starter-effects)). On by default; `?starter_effects=false` leaves it out. It uses no preset, so `?starter_presets=false` keeps it. |
 
 Paste the grandMA2 files in this order: `<rig>_ma2_script.txt` (patch and
 groups), then `<rig>_ma2_starter_presets.txt`, then
-`<rig>_ma2_starter_cues.txt`. Each one selects what the one before stores.
-The **Starter presets** and **Starter cue lists** checkboxes next to the
-button send the two flags; the cue lists box is greyed out while the presets
-box is unticked.
+`<rig>_ma2_starter_cues.txt`, then `<rig>_ma2_starter_effects.txt`. Each one
+selects what the ones before store. The effects file needs only the script's
+groups and fixture ids.
+The **Starter presets**, **Starter cue lists** and **Starter effects**
+checkboxes next to the button send the three flags. The cue lists box is
+greyed out while the presets box is unticked. The effects box stays live.
+
+None of the starter files has been pasted into a real grandMA2 or onPC. The
+effect keywords (`EffectForm`, `EffectLow`, `EffectHigh`, `EffectBPM`,
+`EffectPhase`, `EffectWidth`) were not checked against the MA help. Try one
+effect on the desk before pasting the rest. CONSOLE_EXPORT.md lists what is
+unverified.
 
 The console files come from the same writers as the export routes, with their
 defaults (no "(position unconfirmed)" in names, groups from 1, notes on). See
