@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import type { MutableRefObject } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Alert, Box, IconButton, Typography, Card, CardContent, ButtonGroup, Button, MenuItem, TextField, Tooltip,
@@ -1363,7 +1363,16 @@ const engineRigApis: EngineRigApis<Rig> = {
   getDemoRig: demoApi.getRig,
 };
 
-export default function RigVisualizer() {
+export type RigVisualizerProps = {
+  /** Draw only the 3D view, full size: no header, chooser or info panel (Owner demo mode). */
+  chromeless?: boolean;
+  /** Extra things drawn inside the Canvas, such as the demo camera tour. */
+  sceneExtras?: ReactNode;
+  /** Told the rig once it is loaded, so a page around the view can name it. */
+  onRigLoaded?: (rig: Rig) => void;
+};
+
+export default function RigVisualizer({ chromeless = false, sceneExtras, onRigLoaded }: RigVisualizerProps = {}) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [rig, setRig] = useState<Rig | null>(null);
@@ -1452,6 +1461,13 @@ export default function RigVisualizer() {
       fetchDemoRig();
     }
   }, [id]);
+
+  // Tell a page around the view (Owner demo mode) which rig is drawn.
+  const onRigLoadedRef = useRef(onRigLoaded);
+  onRigLoadedRef.current = onRigLoaded;
+  useEffect(() => {
+    if (rig) onRigLoadedRef.current?.(rig);
+  }, [rig]);
 
   const fetchRig = async (rigId: number) => {
     setLoading(true);
@@ -1708,6 +1724,38 @@ export default function RigVisualizer() {
     );
   }
 
+  const canvas = (
+    <Canvas
+      shadows
+      gl={{
+        antialias: true,
+        toneMapping: THREE.ACESFilmicToneMapping,
+        toneMappingExposure: qualityMode === 'ultra' ? 1.32 : 1.2,
+      }}
+      dpr={qualityMode === 'ultra' ? [1.2, 2] : qualityMode === 'performance' ? [1, 1.2] : [1, 1.5]}
+    >
+      <Scene
+        rig={rig}
+        debugBuffer={beamDebugBuffer}
+        cameraMode={cameraMode}
+        qualityMode={qualityMode}
+        showVenue={showVenue}
+        showLabels={showLabels}
+        beatClock={beatClock}
+        feed={outputFeed}
+        debug={showDebug}
+        move={sceneMove}
+        stagePlot={stagePlot.floor}
+        focusTargets={focusTargets.markers}
+      />
+      {sceneExtras}
+    </Canvas>
+  );
+
+  if (chromeless) {
+    return <Box sx={{ position: 'absolute', inset: 0, bgcolor: '#000' }}>{canvas}</Box>;
+  }
+
   return (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* Header */}
@@ -1849,30 +1897,7 @@ export default function RigVisualizer() {
 
       {/* 3D Canvas */}
       <Box sx={{ flexGrow: 1, bgcolor: '#000', borderRadius: 2, overflow: 'hidden' }}>
-        <Canvas
-          shadows
-          gl={{
-            antialias: true,
-            toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: qualityMode === 'ultra' ? 1.32 : 1.2,
-          }}
-          dpr={qualityMode === 'ultra' ? [1.2, 2] : qualityMode === 'performance' ? [1, 1.2] : [1, 1.5]}
-        >
-          <Scene
-            rig={rig}
-            debugBuffer={beamDebugBuffer}
-            cameraMode={cameraMode}
-            qualityMode={qualityMode}
-            showVenue={showVenue}
-            showLabels={showLabels}
-            beatClock={beatClock}
-            feed={outputFeed}
-            debug={showDebug}
-            move={sceneMove}
-            stagePlot={stagePlot.floor}
-            focusTargets={focusTargets.markers}
-          />
-        </Canvas>
+        {canvas}
       </Box>
 
       {/* Beam debug overlay to separate control jitter from render jitter */}

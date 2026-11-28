@@ -1001,6 +1001,33 @@ export const audioApi = {
   },
 };
 
+/** The built-in demo track: plays into the live analysis when no DJ feed is plugged in. */
+export type DemoTrackStatus = {
+  status?: string;
+  playing: boolean;
+  available?: boolean;
+  bpm?: number;
+  section?: string | null;
+  live_running?: boolean;
+  live_device?: string | null;
+  feeding?: 'demo' | 'live' | null;
+};
+
+export const demoTrackApi = {
+  getStatus: async (): Promise<DemoTrackStatus> => {
+    const response = await api.get('/audio/demo/status');
+    return response.data;
+  },
+  start: async (): Promise<DemoTrackStatus> => {
+    const response = await api.post('/audio/demo/start');
+    return response.data;
+  },
+  stop: async (): Promise<DemoTrackStatus> => {
+    const response = await api.post('/audio/demo/stop');
+    return response.data;
+  },
+};
+
 // Box health: the same report as /health, under /api so the browser can reach
 // it. A degraded box answers 503 with the report in the body, which is exactly
 // when the operator needs it, so 503 is not treated as a failure here.

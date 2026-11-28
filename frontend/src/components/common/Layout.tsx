@@ -27,6 +27,7 @@ import {
   Settings as RigsIcon,
   Lightbulb as LightbulbIcon,
   Visibility as VisualizerIcon,
+  Slideshow as DemoModeIcon,
   Logout as LogoutIcon,
   UnfoldLess as FoldIcon,
   UnfoldMore as UnfoldIcon,
@@ -49,6 +50,8 @@ export const foldKindFor = (pathname: string): FoldKind =>
 const menuItems = [
   { text: 'Dashboard', icon: <DashboardIcon />, path: '/' },
   { text: 'Visualizer', icon: <VisualizerIcon />, path: '/visualizer' },
+  // Full-window view for showing a venue owner: no editing chrome (docs/OWNER_DEMO_MODE.md).
+  { text: 'Demo mode', icon: <DemoModeIcon />, path: '/demo' },
   { text: 'Shows', icon: <ShowsIcon />, path: '/shows' },
   { text: 'Rigs', icon: <RigsIcon />, path: '/rigs' },
   { text: 'Fixtures', icon: <LightbulbIcon />, path: '/fixtures' },

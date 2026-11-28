@@ -19,6 +19,7 @@ const FixtureDetail = lazy(() => import('./components/fixtures/FixtureDetail'));
 const FixtureEditor = lazy(() => import('./components/fixtures/FixtureEditor'));
 const RigBuilder = lazy(() => import('./components/rig/RigBuilder'));
 const RigWizard = lazy(() => import('./components/rig/RigWizard'));
+const OwnerDemoPage = lazy(() => import('./components/demo/OwnerDemoPage'));
 
 const Loading = () => (
   <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}>
@@ -77,6 +78,8 @@ function App() {
   return (
     <Box sx={{ display: 'flex', height: '100vh' }}>
       <Routes>
+        {/* Owner demo mode: outside the Layout, so no drawer or editing chrome. */}
+        <Route path="demo" element={<Suspense fallback={<Loading />}><OwnerDemoPage /></Suspense>} />
         <Route path="/" element={<Layout />}>
           <Route index element={<Dashboard />} />
           <Route path="shows" element={<ShowList />} />
