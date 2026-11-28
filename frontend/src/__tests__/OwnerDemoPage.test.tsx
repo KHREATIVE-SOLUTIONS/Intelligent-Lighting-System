@@ -21,9 +21,9 @@ vi.mock('../services/websocket', () => ({
 vi.mock('../components/rig/RigVisualizer', async () => {
   const React = await import('react');
   return {
-    default: ({ onRigLoaded, chromeless, sceneExtras }: {
+    default: function MockRigVisualizer({ onRigLoaded, chromeless, sceneExtras }: {
       onRigLoaded?: (rig: unknown) => void; chromeless?: boolean; sceneExtras?: unknown;
-    }) => {
+    }) {
       React.useEffect(() => {
         onRigLoaded?.({ id: 3, name: 'Main Room', venue: 'The Cellar', fixtures: [] });
       }, []);
