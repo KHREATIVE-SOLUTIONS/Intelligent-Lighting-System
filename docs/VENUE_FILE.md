@@ -23,9 +23,10 @@ API: `GET /api/rigs/{rig_id}/export/venue-file` answers `application/zip`,
 named `<rig name>.ilsvenue` (letters, digits, `-` and `_`; `rig_<id>` when the
 name has none); 404 for an unknown rig. `POST /api/rigs/import/venue-file`
 takes the file as multipart field `file` and answers the summary below, or
-400 with the reason in `detail`. Code: `backend/app/services/rig/venue_file.py`;
-frontend in `frontend/src/components/rig/ImportExportDialog.tsx` and
-`frontend/src/utils/venueFile.ts`.
+400 with the reason in `detail`. Code: `backend/app/services/rig/venue_file.py`
+and `venue_settings.py`; frontend in
+`frontend/src/components/rig/ImportExportDialog.tsx`,
+`VenueFileSettingsOffer.tsx` and `frontend/src/utils/venueFile.ts`.
 
 ## What is in it
 
@@ -48,6 +49,7 @@ The file is a zip:
 | `groups` | Each group name with its fixture count. A summary for a reader only: loading reads each fixture's `group_name`. |
 | `stage_plot` | `filename`, `calibration` and `file` (the image member), or `null`. |
 | `profiles` | Each fixture profile the rig's fixtures use, once, in full (below). Optional: files written before it existed have none. |
+| `settings` | This PC's output target and audio input when the file was saved ([Settings](#settings-output-target-and-audio-input)). Optional: offered on load, never applied by it. |
 
 The column lists are read from the database tables, so a column added later
 travels without anyone updating the venue file. What does **not** travel, on
@@ -151,6 +153,72 @@ A mode is matched by name (exactly, then ignoring case) and channel count. When
 the profile is found but the mode is not, the fixture **loads with no mode**
 and the summary warns you to check the patch.
 
+### Settings: output target and audio input
+
+Saving also writes where the show's output goes and what it listens to, so a
+venue's file reminds the next PC of both:
+
+```json
+"settings": {
+  "output_target": {"protocol": "artnet", "ip_address": "10.0.0.50", "port": 6454,
+                    "broadcast": false, "net": 0, "subnet": 1, "universes": [0, 1]},
+  "audio_input": {"device_name": "Line In (Scarlett 2i2)", "hostapi": "Windows WASAPI"}
+}
+```
+
+- `output_target` is the Art-Net target the app is using at the moment of
+  saving (the DMX controller's: address, port, broadcast, Net, Sub-Net and
+  universes). The app sends Art-Net only, so `protocol` is always `artnet`.
+  This target is held in memory; after a restart it comes from the server's
+  configuration again.
+- `audio_input` is the remembered capture device (`audio_capture.json` next to
+  the database: the line-in or loopback the operator picked), by name and the
+  host API it was picked under. Left out when no device was picked.
+
+Neither is stored with a rig: this PC has one output target and one audio
+input, whichever rig is live. So **loading never changes them**. The load
+answer offers them as `suggested_settings`, each next to this PC's current
+value, and the dialog shows them under the summary with an **Apply output
+target and audio input from this file** box, unticked. Ticking it enables
+**Apply**; only that press changes anything, and only the settings that differ
+from this PC's and can be used here. Applying sends **nothing to any device**:
+
+- the output target is changed **only while output is off**. When output is
+  on, it is not changed and the answer says why ("output is on, so the target
+  was not changed ..."). The DMX controller reconnects when its target
+  changes, so a change while it is on would send the live show to the new
+  address straight away. Output is normally on from boot: turn it off first
+  (`POST /api/dmx/disconnect`), apply, then check the target before turning it
+  on again;
+- the audio device is only **remembered**, as picking it does, without
+  starting, stopping or moving capture. A capture already running stays on its
+  device until it is started again; after a restart the remembered device is
+  used. A device this PC does not list, or one it cannot capture from, is
+  **never** remembered: the summary says "device not found on this PC, kept
+  the current one". The device is found as at boot: the same name, under the
+  file's host API when this PC has it, else the first entry that can be
+  captured from.
+
+This is why Apply does not reuse `PUT /api/dmx/config` or
+`POST /api/audio/capture/start`: the first reconnects and keeps sending to
+the new target, the second opens the device and arms the show. Apply is
+`POST /api/rigs/import/venue-file/apply-settings`, with a body shaped like the
+`settings` section (either key may be left out). Its answer has
+`output_target` and `audio_input`, each `{applied, reason?}`, and `ignored`
+like `settings_ignored`.
+
+Each setting is checked on its own, on load and again on Apply. One that fails
+is **ignored with its reason** (`settings_ignored`: `{setting, reason}`), and
+the other setting and the rest of the load go on:
+
+- the section and each setting must be objects;
+- `ip_address` an IPv4 address (Art-Net is IPv4);
+- `port` 1 to 65535, `net` 0 to 127, `subnet` 0 to 15, `broadcast` true or
+  false (whole numbers only: `true` is not a number);
+- `universes` a list of 1 to 64 whole numbers, each 0 to 32767 (a full Art-Net
+  Port-Address);
+- `device_name` text of 1 to 255 characters, `hostapi` text up to 100.
+
 ## The summary
 
 After a load the dialog shows:
@@ -162,7 +230,11 @@ After a load the dialog shows:
   Acme Spot, Foo Wash` (no line when none were);
 - whether a room and a stage plot came in, and whether the plot is calibrated;
 - **fixtures to check**: one line for every fixture left out (with the reason)
-  and every fixture loaded with a warning.
+  and every fixture loaded with a warning;
+- **This PC's settings**, when the file has any: the file's output target and
+  audio input next to this PC's, any setting ignored and why, a device not
+  found on this PC, and the unticked Apply box when there is something to
+  apply ([Settings](#settings-output-target-and-audio-input)).
 
 The server's answer, for scripts:
 
@@ -179,6 +251,8 @@ The server's answer, for scripts:
 | `skipped` | `{index, name, reason}` per fixture left out. `index` is its place in the file. |
 | `warnings` | `{index, name, warning}` per fixture loaded with a problem. |
 | `format_version`, `app_version`, `exported_at` | From the file. |
+| `suggested_settings` | `output_target` (the file's, plus `current`, `same_as_current`, `output_is_on`) and `audio_input` (plus `current`, `same_as_current`, `found_on_this_pc`, and `note` when not found), each only when the file has it. Not applied. |
+| `settings_ignored` | `{setting, reason}` per setting in the file that cannot be used. |
 
 A single bad fixture entry (an address that is not a number, a DMX address
 outside 1 to 512) is left out and listed; it does not stop the rest loading.
@@ -215,12 +289,17 @@ since loads with that column's default.
 Carrying `profiles` did not change the version: an app that does not know the
 key reads the rest of the file exactly as before (and leaves out fixtures its
 library lacks), and a file without the key loads exactly as it always did.
+`settings` is the same: an older app ignores it, and a file without it loads
+with nothing to offer.
 
 Tests: `backend/tests/integration/test_venue_file.py` (round trip, existing
 rigs untouched, name clash, profile matching, profiles carried and added on a
 PC without them, library profiles left unchanged, a second load adding
 nothing, bad profiles, files without profiles, refused files),
+`backend/tests/integration/test_venue_file_settings.py` (settings saved, offered
+on load with this PC's left untouched, bad sections, a missing audio device,
+Apply, output on; on a pretend PC whose controller records any send),
 `frontend/src/__tests__/venueFile.test.ts` (the two API calls through a
 stubbed axios adapter, the summary text) and
-`frontend/src/__tests__/ImportExportDialogVenueFile.test.tsx` (the dialog and
-the rig list).
+`frontend/src/__tests__/ImportExportDialogVenueFile.test.tsx` (the dialog, its
+settings opt-in, and the rig list).
