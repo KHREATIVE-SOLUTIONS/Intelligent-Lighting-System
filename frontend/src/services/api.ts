@@ -1743,11 +1743,17 @@ export const readinessApi = {
   },
 
   /** The venue handoff pack zip (docs/HANDOFF_PACK.md). Reads only. */
-  handoffPack: async (rigId: number, starterPresets = true): Promise<{ blob: Blob; filename: string }> => {
+  handoffPack: async (
+    rigId: number, starterPresets = true, starterCues = true,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    // The grandMA2 starter presets and cue lists files are in by default; only "off" is sent.
+    // The server leaves the cue lists out whenever the presets are off.
+    const params: Record<string, boolean> = {};
+    if (!starterPresets) params.starter_presets = false;
+    if (!starterCues) params.starter_cues = false;
     const response = await api.get(handoffPackPath(rigId), {
       responseType: 'blob',
-      // The grandMA2 starter presets file is in by default; only "off" is sent.
-      ...(starterPresets ? {} : { params: { starter_presets: false } }),
+      ...(Object.keys(params).length ? { params } : {}),
     });
     return {
       blob: response.data as Blob,

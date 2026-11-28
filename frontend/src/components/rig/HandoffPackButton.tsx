@@ -21,6 +21,7 @@ interface HandoffPackButtonProps {
 export default function HandoffPackButton({ rigId, failCount }: HandoffPackButtonProps) {
   const [busy, setBusy] = useState(false);
   const [starterPresets, setStarterPresets] = useState(true);
+  const [starterCues, setStarterCues] = useState(true);
   const [note, setNote] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
   const warning = handoffWarning(failCount);
 
@@ -28,9 +29,12 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
     setBusy(true);
     setNote(null);
     try {
-      const file = starterPresets
-        ? await readinessApi.handoffPack(rigId)
-        : await readinessApi.handoffPack(rigId, false);
+      // Cue lists need the presets: with the presets off, both are left out.
+      const file = !starterPresets
+        ? await readinessApi.handoffPack(rigId, false)
+        : starterCues
+          ? await readinessApi.handoffPack(rigId)
+          : await readinessApi.handoffPack(rigId, true, false);
       saveBlob(file.blob, file.filename);
       setNote({ severity: 'success', text: `${file.filename} downloaded.` });
     } catch (err) {
@@ -72,6 +76,19 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
             />
           }
           label={<Typography variant="caption">Starter presets (colour, dimmer, beam)</Typography>}
+        />
+        <FormControlLabel
+          disabled={!starterPresets}
+          title={starterPresets ? undefined : 'The cue lists use the starter presets: tick those first.'}
+          control={
+            <Checkbox
+              size="small"
+              checked={starterPresets && starterCues}
+              onChange={(event) => setStarterCues(event.target.checked)}
+              inputProps={{ 'aria-label': 'Starter cue lists (colour and dimmer per group)' }}
+            />
+          }
+          label={<Typography variant="caption">Starter cue lists (colour and dimmer per group)</Typography>}
         />
         <Typography variant="caption" color="text.secondary">
           Patch, groups, this report, a printable patch sheet, grandMA2 and MVR files, in one zip.

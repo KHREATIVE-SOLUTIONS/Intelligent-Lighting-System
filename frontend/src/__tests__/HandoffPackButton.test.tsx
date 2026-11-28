@@ -77,6 +77,41 @@ describe('HandoffPackButton', () => {
     expect(api.handoffPack).toHaveBeenCalledWith(7, false);
   });
 
+  it('has the starter cue lists on by default and asks for the pack without them when unticked', async () => {
+    render(<HandoffPackButton rigId={7} failCount={0} />);
+    const cues = screen.getByRole('checkbox', { name: 'Starter cue lists (colour and dimmer per group)' }) as HTMLInputElement;
+    expect(cues.checked).toBe(true);
+    expect(cues.disabled).toBe(false);
+
+    fireEvent.click(cues);
+    expect(cues.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+
+    expect(api.handoffPack).toHaveBeenCalledWith(7, true, false);
+  });
+
+  it('turns the cue lists off and disables them while the starter presets are unticked', async () => {
+    render(<HandoffPackButton rigId={7} failCount={0} />);
+    const presets = screen.getByRole('checkbox', { name: 'Starter presets (colour, dimmer, beam)' }) as HTMLInputElement;
+    const cues = screen.getByRole('checkbox', { name: 'Starter cue lists (colour and dimmer per group)' }) as HTMLInputElement;
+
+    fireEvent.click(presets);
+    expect(cues.disabled).toBe(true);
+    expect(cues.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+    expect(api.handoffPack).toHaveBeenLastCalledWith(7, false);
+
+    // Ticking the presets again brings the cue lists back as they were (on).
+    fireEvent.click(presets);
+    expect(cues.disabled).toBe(false);
+    expect(cues.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+    expect(api.handoffPack).toHaveBeenLastCalledWith(7);
+  });
+
   it('warns first when a check fails, and still downloads', async () => {
     render(<HandoffPackButton rigId={7} failCount={2} />);
 
