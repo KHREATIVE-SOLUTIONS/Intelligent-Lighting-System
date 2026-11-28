@@ -30,13 +30,31 @@ describe('camera tour views', () => {
   it('names five views, every one above what it looks at', () => {
     const { rig, movers } = rigTourBounds(fixtures);
     const views = tourViews(rig, movers);
-    expect(views.map((v) => v.name)).toEqual(['Front of house', 'Side', 'Overhead', 'DJ booth', 'Movers close']);
+    expect(views.map((v) => v.name)).toEqual(['Front of house', 'Movers close', 'Side', 'DJ booth', 'Overhead']);
     for (const v of views) expect(v.position[1]).toBeGreaterThan(v.target[1]);
     const byName = Object.fromEntries(views.map((v) => [v.name, v]));
     expect(byName['Front of house'].position[2]).toBeGreaterThan(rig.max[2]);
     expect(byName['DJ booth'].position[2]).toBeLessThan(rig.min[2]);
     // Overhead is off the pole, so the controls never flip.
-    expect(byName.Overhead.position[2]).not.toBe(byName.Overhead.target[2]);
+    const o = byName.Overhead;
+    expect(Math.hypot(o.position[0] - o.target[0], o.position[2] - o.target[2])).toBeGreaterThan(0.5);
+  });
+
+  it('never whips the view round between neighbouring views', () => {
+    const { rig, movers } = rigTourBounds(fixtures);
+    const views = tourViews(rig, movers);
+    const heading = (v: (typeof views)[number]) => {
+      const dx = v.target[0] - v.position[0];
+      const dz = v.target[2] - v.position[2];
+      const len = Math.hypot(dx, dz) || 1;
+      return [dx / len, dz / len];
+    };
+    views.forEach((view, i) => {
+      const a = heading(view);
+      const b = heading(views[(i + 1) % views.length]);
+      // Facing directions on the floor plan less than ~120 degrees apart.
+      expect(a[0] * b[0] + a[1] * b[1]).toBeGreaterThan(-0.5);
+    });
   });
 });
 

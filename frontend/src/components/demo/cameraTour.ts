@@ -90,10 +90,12 @@ export function tourViews(rig: Bounds, movers: Bounds = rig): TourView[] {
 
   return [
     { name: 'Front of house', position: [c[0], top * 0.7 + 0.8, c[2] + span * 1.25], target: look },
-    { name: 'Side', position: [c[0] + span * 1.1, top * 0.8 + 1, c[2] + span * 0.35], target: look },
-    { name: 'Overhead', position: [c[0], top + span * 0.9, c[2] + span * 0.25], target: [c[0], 0, c[2]] },
-    { name: 'DJ booth', position: [c[0] - span * 0.15, top * 0.55 + 0.6, rig.min[2] - 1.5], target: [c[0], top * 0.45, c[2] + span * 0.8] },
     { name: 'Movers close', position: [m[0] - moverSpan * 0.35, m[1] + 0.4, m[2] + moverSpan * 0.9 + 1.5], target: [m[0], m[1] - 0.6, m[2]] },
+    { name: 'Side', position: [c[0] + span * 1.1, top * 0.8 + 1, c[2] + span * 0.35], target: look },
+    { name: 'DJ booth', position: [c[0] - span * 0.15, top * 0.55 + 0.6, rig.min[2] - 1.5], target: [c[0], top * 0.45, c[2] + span * 0.8] },
+    // Off the pole to one side (facing +x), between the booth (facing the
+    // crowd) and front of house (facing the stage), so neither hop flips it.
+    { name: 'Overhead', position: [c[0] - span * 0.25, top + span * 0.9, c[2]], target: [c[0], 0, c[2]] },
   ];
 }
 

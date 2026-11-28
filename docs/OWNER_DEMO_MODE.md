@@ -35,8 +35,8 @@ demo track the way it reacts to a live feed. (API: `GET /api/audio/demo/status`,
 ## Camera tour
 
 **Camera tour** is on by default. The camera moves slowly between five
-views of the rig (front of house, side, overhead, DJ booth, close on the
-moving heads), about 12 seconds on each, with a gentle orbit.
+views of the rig (front of house, close on the moving heads, side, DJ
+booth, overhead), about 12 seconds on each, with a gentle orbit.
 
 Drag or zoom the view yourself and the tour pauses. Leave it alone for
 10 seconds and it picks up again from where you left the camera. Switch
