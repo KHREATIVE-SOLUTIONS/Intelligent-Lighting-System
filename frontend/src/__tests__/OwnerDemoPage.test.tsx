@@ -21,11 +21,18 @@ vi.mock('../services/websocket', () => ({
 vi.mock('../components/rig/RigVisualizer', async () => {
   const React = await import('react');
   return {
-    default: ({ onRigLoaded, chromeless }: { onRigLoaded?: (rig: unknown) => void; chromeless?: boolean }) => {
+    default: ({ onRigLoaded, chromeless, sceneExtras }: {
+      onRigLoaded?: (rig: unknown) => void; chromeless?: boolean; sceneExtras?: unknown;
+    }) => {
       React.useEffect(() => {
         onRigLoaded?.({ id: 3, name: 'Main Room', venue: 'The Cellar', fixtures: [] });
       }, []);
-      return React.createElement('div', { 'data-testid': 'visualizer', 'data-chromeless': String(chromeless) });
+      // The tour is a scene extra; it is not rendered here (no Canvas in jsdom).
+      return React.createElement('div', {
+        'data-testid': 'visualizer',
+        'data-chromeless': String(chromeless),
+        'data-tour': String(Boolean(sceneExtras)),
+      });
     },
   };
 });
@@ -118,12 +125,14 @@ describe('Owner demo mode', () => {
     expect(await screen.findByText('Dashboard page')).toBeTruthy();
   });
 
-  it('the camera tour starts on and can be switched off', () => {
+  it('the camera tour starts on and can be switched off', async () => {
     renderAt(['/demo']);
     const tour = screen.getByRole('checkbox', { name: 'Camera tour' }) as HTMLInputElement;
     expect(tour.checked).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('visualizer').dataset.tour).toBe('true'));
     fireEvent.click(tour);
     expect(tour.checked).toBe(false);
+    expect(screen.getByTestId('visualizer').dataset.tour).toBe('false');
   });
 
   it('plays the demo track, stops it, and stops it on leaving', async () => {

@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Box, Button, FormControlLabel, LinearProgress, Switch, Typography } from '@mui/material';
 import RigVisualizer from '../rig/RigVisualizer';
+import CameraTour from './CameraTour';
 import { demoTrackApi } from '../../services/api';
 import type { DemoTrackStatus } from '../../services/api';
 import { audioWebSocket } from '../../services/websocket';
@@ -127,7 +128,11 @@ export default function OwnerDemoPage() {
 
   return (
     <Box sx={{ position: 'fixed', inset: 0, bgcolor: '#000', zIndex: 1300 }} data-testid="owner-demo">
-      <RigVisualizer chromeless onRigLoaded={setRig} />
+      <RigVisualizer
+        chromeless
+        onRigLoaded={setRig}
+        sceneExtras={tourOn && rig ? <CameraTour rig={rig} /> : null}
+      />
 
       <Box
         role="region"
