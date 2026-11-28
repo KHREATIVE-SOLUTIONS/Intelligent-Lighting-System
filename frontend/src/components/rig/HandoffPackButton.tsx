@@ -22,6 +22,7 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
   const [busy, setBusy] = useState(false);
   const [starterPresets, setStarterPresets] = useState(true);
   const [starterCues, setStarterCues] = useState(true);
+  const [starterEffects, setStarterEffects] = useState(true);
   const [note, setNote] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
   const warning = handoffWarning(failCount);
 
@@ -29,12 +30,12 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
     setBusy(true);
     setNote(null);
     try {
-      // Cue lists need the presets: with the presets off, both are left out.
-      const file = !starterPresets
-        ? await readinessApi.handoffPack(rigId, false)
-        : starterCues
-          ? await readinessApi.handoffPack(rigId)
-          : await readinessApi.handoffPack(rigId, true, false);
+      // Cue lists need the presets: with the presets off, both are left out (the cue flag is then
+      // left at its default). The effects use no preset and go their own way. Trailing defaults
+      // (true) are not passed.
+      const flags: [boolean?, boolean?, boolean?] = [starterPresets, !starterPresets || starterCues, starterEffects];
+      while (flags.length && flags[flags.length - 1]) flags.pop();
+      const file = await readinessApi.handoffPack(rigId, ...flags);
       saveBlob(file.blob, file.filename);
       setNote({ severity: 'success', text: `${file.filename} downloaded.` });
     } catch (err) {
@@ -89,6 +90,18 @@ export default function HandoffPackButton({ rigId, failCount }: HandoffPackButto
             />
           }
           label={<Typography variant="caption">Starter cue lists (colour and dimmer per group)</Typography>}
+        />
+        <FormControlLabel
+          title="Effects use no preset: they come with or without the starter presets."
+          control={
+            <Checkbox
+              size="small"
+              checked={starterEffects}
+              onChange={(event) => setStarterEffects(event.target.checked)}
+              inputProps={{ 'aria-label': 'Starter effects (dimmer wave, circle, tilt wave)' }}
+            />
+          }
+          label={<Typography variant="caption">Starter effects (dimmer wave, circle, tilt wave)</Typography>}
         />
         <Typography variant="caption" color="text.secondary">
           Patch, groups, this report, a printable patch sheet, grandMA2 and MVR files, in one zip.

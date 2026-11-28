@@ -1744,13 +1744,15 @@ export const readinessApi = {
 
   /** The venue handoff pack zip (docs/HANDOFF_PACK.md). Reads only. */
   handoffPack: async (
-    rigId: number, starterPresets = true, starterCues = true,
+    rigId: number, starterPresets = true, starterCues = true, starterEffects = true,
   ): Promise<{ blob: Blob; filename: string }> => {
-    // The grandMA2 starter presets and cue lists files are in by default; only "off" is sent.
-    // The server leaves the cue lists out whenever the presets are off.
+    // The grandMA2 starter presets, cue lists and effects files are in by default; only "off" is
+    // sent. The server leaves the cue lists out whenever the presets are off; the effects use no
+    // preset and stay in.
     const params: Record<string, boolean> = {};
     if (!starterPresets) params.starter_presets = false;
     if (!starterCues) params.starter_cues = false;
+    if (!starterEffects) params.starter_effects = false;
     const response = await api.get(handoffPackPath(rigId), {
       responseType: 'blob',
       ...(Object.keys(params).length ? { params } : {}),
