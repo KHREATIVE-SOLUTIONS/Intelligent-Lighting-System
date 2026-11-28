@@ -1028,6 +1028,34 @@ export const demoTrackApi = {
   },
 };
 
+// The look library the autopilot chooses from, and an operator's hold on one
+// of its looks (the owner demo's showcase). Holding a look only changes which
+// look the live renderer performs: no mode, no output switch. Releasing puts
+// back the look from before the hold. See docs/OWNER_DEMO_MODE.md.
+export type LibraryLook = { name: string; sections: string[]; movement: string };
+
+export type LookState = {
+  look: string;
+  look_movement: string;
+  look_held: string | null;
+  look_hold_seconds_left: number;
+};
+
+export const lookLibraryApi = {
+  list: async (): Promise<LookState & { looks: LibraryLook[] }> => {
+    const response = await api.get('/effects/looks');
+    return response.data;
+  },
+  hold: async (name: string, seconds: number): Promise<LookState & { status: string }> => {
+    const response = await api.post('/effects/look', { name, seconds });
+    return response.data;
+  },
+  release: async (): Promise<LookState & { status: string }> => {
+    const response = await api.post('/effects/look', { name: null });
+    return response.data;
+  },
+};
+
 // Box health: the same report as /health, under /api so the browser can reach
 // it. A degraded box answers 503 with the report in the body, which is exactly
 // when the operator needs it, so 503 is not treated as a failure here.
