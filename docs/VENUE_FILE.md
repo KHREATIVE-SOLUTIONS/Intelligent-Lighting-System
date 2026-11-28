@@ -10,9 +10,11 @@ restore after a reinstall.
   reads: the rig does not change and nothing reaches a device.
 - **Load venue file**: **New Rig** → **Import File**, choose **Venue file
   (.ilsvenue)**, pick the file, press **Load venue file**. The file always
-  becomes a **new** rig. It never writes to an existing rig and never adds to
-  or changes the fixture library. The summary stays on screen until you press
-  **Open rig**, so you can read what was left out.
+  becomes a **new** rig. It never writes to an existing rig and never changes
+  a profile already in the fixture library. A fixture profile this PC lacks is
+  added from the file (see [Fixture profiles](#fixture-profiles)). The summary
+  stays on screen until you press **Open rig**, so you can read what was added
+  and what was left out.
 
 This is not the venue import of MVR or grandMA2 files from other software
 (`/api/import/venue`); that reads a scene, this restores one of our own rigs.
@@ -45,6 +47,7 @@ The file is a zip:
 | `fixtures` | One entry per fixture in the rig: every column (name, DMX universe and address, position, rotation, group, ...) plus `profile` and `mode` (below). |
 | `groups` | Each group name with its fixture count. A summary for a reader only: loading reads each fixture's `group_name`. |
 | `stage_plot` | `filename`, `calibration` and `file` (the image member), or `null`. |
+| `profiles` | Each fixture profile the rig's fixtures use, once, in full (below). Optional: files written before it existed have none. |
 
 The column lists are read from the database tables, so a column added later
 travels without anyone updating the venue file. What does **not** travel, on
@@ -61,19 +64,76 @@ purpose:
 
 ### Fixture profiles
 
-A fixture's profile is written as a reference, not as an id:
-`manufacturer`, `model`, `fixture_type`, `gdtf_id`, `source`, `source_id`;
-its mode as `name` and `channel_count`. On load the profile must already be in
-this PC's fixture library. It is matched **exactly**, first hit wins:
+Venues often use profiles imported from GDTF or made by hand on the PC that
+saved the file, so the file carries them.
 
-1. the same GDTF id;
-2. the same library source and source id;
-3. the same manufacturer and model, ignoring case.
+Each fixture names its profile as a reference, not as an id:
+`manufacturer`, `model`, `fixture_type`, `gdtf_id`, `source`, `source_id`, and
+`key`; its mode as `name` and `channel_count`. `key` (`profile-1`,
+`profile-2`, ...) points at the profile's entry in `profiles` and means
+nothing outside the file.
 
-A near match is not a match: the wrong profile means the wrong channels. A
-fixture whose profile is not found is **left out** and listed with the reason
-(for example "no fixture profile Acme Spot in this fixture library"). Import
-the profile (GDTF, or from the library) and load the file again.
+Each entry in `profiles` holds `key`, every column of the profile (read from
+the table like the rest of the file, less its id and timestamps; enums as
+their value, for example `"moving_head"`), and `modes`: each mode's columns
+(name, channel count, description) with its `channels`, each channel's
+columns (number, type, name, default, min and max value, fine pairing, value
+ranges). No database ids.
+
+On load, for each fixture:
+
+1. **The library first.** The reference is matched against this PC's fixture
+   library **exactly**, first hit wins:
+   1. the same GDTF id;
+   2. the same library source and source id;
+   3. the same manufacturer and model, ignoring case.
+
+   A near match is not a match: the wrong profile means the wrong channels.
+2. **Then the file's own definition**, matched the same way. This finds the
+   library profile even when the reference was edited.
+3. **Only when neither matches**, the profile is **added** to the library from
+   the file, with its modes and channels, and the fixture is patched to it.
+   Every fixture that uses that profile shares the one new profile.
+
+A profile already in the library is never changed or overwritten. An added
+profile keeps the file's manufacturer, model, GDTF id and every other value,
+except three, so it is clear where it came from:
+
+- `source` is `venue_file`;
+- `source_id` is the original `source:source_id` as text (for example
+  `gdtf:acme-spot`), or empty when the original had neither;
+- `is_bundled` is false. The bundled set is seeded and backfilled by source
+  id, so the added profile is not part of it.
+
+Loading the same file again matches the added profiles (by GDTF id, or by
+manufacturer and model when there is no GDTF id) and adds nothing.
+
+A profile in the file whose values are wrong is not added, and only **its
+fixtures are left out**, each listed with the reason (for example "its fixture
+profile in the file cannot be used: mode 'Extended': channel 1 is listed
+twice"). The rest of the file loads. Every value is checked before anything
+is written, so a bad profile never leaves part of itself in the library:
+
+- each column takes its type (text not longer than the column, whole numbers,
+  numbers, true or false, a known fixture or channel type);
+- a manufacturer and a model, and a name on every mode;
+- at most 64 modes; each mode 1 to 512 channels, and no more channels listed
+  than it has;
+- channel numbers from 1 to the mode's channel count, each once; a fine
+  channel's coarse channel in that range;
+- default, min and max values from 0 to 255, min not above max;
+- each JSON value (value ranges, categories, colour temperature range) at most
+  64 KB.
+
+A mode may list fewer channels than its channel count (some profiles do).
+When two entries in `profiles` share a key, neither is used and their fixtures
+are left out. An entry that is not an object, or has no key, is ignored.
+
+A fixture whose profile is found neither in the library nor in the file (a
+file written before profiles were carried, for example) is **left out** and
+listed with the reason ("no fixture profile Acme Spot in this fixture
+library"), exactly as before. Import the profile (GDTF, or from the library)
+and load the file again.
 
 A mode is matched by name (exactly, then ignoring case) and channel count. When
 the profile is found but the mode is not, the fixture **loads with no mode**
@@ -86,6 +146,8 @@ After a load the dialog shows:
 - the new rig's name, and when a rig of that name already exists, that it was
   saved as `<name> (imported)`, then `(imported 2)` and so on;
 - `<n> of <m> fixtures loaded`, the number of groups and focus points;
+- when profiles were added, which: `2 fixture profiles added to this library:
+  Acme Spot, Foo Wash` (no line when none were);
 - whether a room and a stage plot came in, and whether the plot is calibrated;
 - **fixtures to check**: one line for every fixture left out (with the reason)
   and every fixture loaded with a warning.
@@ -97,7 +159,9 @@ The server's answer, for scripts:
 | `rig_id`, `rig_name` | The new rig. |
 | `name_in_file`, `renamed` | The name the file held, and whether it was taken. |
 | `fixtures_in_file`, `fixtures_imported`, `fixtures_skipped` | Counts. |
-| `profiles_matched` | Distinct library profiles the fixtures matched. |
+| `profiles_matched` | Distinct profiles already in the library that the fixtures matched. Profiles added by this load are not counted here. |
+| `profiles_added` | How many profiles this load added to the library from the file. |
+| `profiles_added_names` | Their names, `<manufacturer> <model>`, in the order they were added. |
 | `groups`, `focus_targets` | Counts in the new rig. |
 | `room_shell`, `stage_plot`, `stage_plot_calibrated` | What came in. |
 | `skipped` | `{index, name, reason}` per fixture left out. `index` is its place in the file. |
@@ -121,9 +185,11 @@ The whole file is refused with a 400, and **nothing is created**, when:
 - the stage plot names a member other than the three image names, the member
   is missing, or it is not a PNG, JPEG or WebP image;
 - a rig value has the wrong type (for example stage width not a number);
+- `profiles` is there but is not a list;
 - it is too large: over 50 MB as uploaded, `venue.json` over 20 MB unpacked,
-  more than 64 entries, more than 10,000 fixtures, or a stage plot image over
-  the stage plot limit ([STAGE_PLOT.md](STAGE_PLOT.md)).
+  more than 64 entries, more than 10,000 fixtures, more than 1,000 fixture
+  profiles, or a stage plot image over the stage plot limit
+  ([STAGE_PLOT.md](STAGE_PLOT.md)).
 
 The dialog shows the server's sentence as is.
 
@@ -134,8 +200,14 @@ file wrongly. An app reads every version up to its own and refuses newer ones
 with the sentence above. A file from an older app that lacks a column added
 since loads with that column's default.
 
+Carrying `profiles` did not change the version: an app that does not know the
+key reads the rest of the file exactly as before (and leaves out fixtures its
+library lacks), and a file without the key loads exactly as it always did.
+
 Tests: `backend/tests/integration/test_venue_file.py` (round trip, existing
-rigs untouched, name clash, profile matching, refused files),
+rigs untouched, name clash, profile matching, profiles carried and added on a
+PC without them, library profiles left unchanged, a second load adding
+nothing, bad profiles, files without profiles, refused files),
 `frontend/src/__tests__/venueFile.test.ts` (the two API calls through a
 stubbed axios adapter, the summary text) and
 `frontend/src/__tests__/ImportExportDialogVenueFile.test.tsx` (the dialog and
