@@ -42,6 +42,36 @@ Drag or zoom the view yourself and the tour pauses. Leave it alone for
 10 seconds and it picks up again from where you left the camera. Switch
 **Camera tour** off to keep the camera where you put it.
 
+## Showcase looks
+
+**Showcase looks** steps through the looks in the look library (the same
+looks the autopilot picks from), one after another, so the owner sees the
+range of the system without anyone touching it. Each look runs for 8 bars at
+the detected BPM (15 s at 128 BPM), or 16 s while there is no BPM. The overlay
+shows the name of the look on now.
+
+- It comes on by itself when **Play demo track** starts and goes off when the
+  track stops. In between you can switch it either way.
+- It stops when you switch it off, when the demo track stops, or when you
+  leave demo mode, and the look that was running before it began comes back.
+- Choosing a look is only choosing a look: the live renderer runs it exactly
+  as if the library had picked it. It switches no output on (no DMX, Art-Net
+  or sACN), changes no mode, and does not touch the auto mode or the layers.
+- Each look is held on the backend for a little over two steps. If the laptop
+  closes or the tab dies mid-showcase, the hold lapses by itself (never more
+  than 10 minutes) and the autopilot takes over again.
+
+API: `GET /api/effects/looks` lists the library and the look running now;
+`POST /api/effects/look` with `{"name": "<look>", "seconds": 35}` holds a look,
+and with `{"name": null}` releases the hold and puts back the look from before.
+Both need an operator login when auth is on.
+
+## Performance
+
+The overlay's readings update four times a second. Only the small readings
+box re-renders on a tick; the 3D view is memoized and is not re-rendered by
+the overlay (a test counts visualizer renders across ticks).
+
 ## Tips
 
 - Turn the laptop's sleep and screen saver off before a long demo.
