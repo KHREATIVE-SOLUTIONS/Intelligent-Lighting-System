@@ -773,6 +773,45 @@ export interface GdtfImportResult {
   created?: boolean;
 }
 
+/** One profile written by an OFL file import (docs/OFL_IMPORT.md). */
+export interface OflImportCreated {
+  file: string;
+  fixture_id: number;
+  manufacturer: string;
+  model: string;
+  fixture_type: string;
+  source_id: string | null;
+  modes: Array<{ name: string; channel_count: number }>;
+  /** True when an existing profile was rewritten in place. */
+  replaced: boolean;
+  /** Channels the importer could not read; they were imported as "other". */
+  warnings: string[];
+}
+
+/** One file an OFL import did not write, and why. */
+export interface OflImportSkipped {
+  file: string;
+  manufacturer: string;
+  model: string;
+  fixture_id: number | null;
+  reason: string;
+  warnings: string[];
+}
+
+export interface OflImportResult {
+  created: OflImportCreated[];
+  skipped: OflImportSkipped[];
+  total_created: number;
+  total_skipped: number;
+}
+
+export interface OflImportOptions {
+  /** Used only for files that do not name their manufacturer. */
+  manufacturer?: string;
+  /** Rewrite a profile with the same manufacturer and name instead of skipping it. */
+  replace?: boolean;
+}
+
 /**
  * OFL search results arrive either as flat "manufacturer/fixture" strings
  * (the shape of the upstream OFL API) or as pre-expanded objects.
@@ -905,6 +944,18 @@ export const fixturesApi = {
     const formData = new FormData();
     formData.append('file', file);
     const response = await api.post('/fixtures/import/gdtf', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  },
+
+  /** Import Open Fixture Library .json files from disk; works offline. */
+  importOFL: async (files: File[], options: OflImportOptions = {}): Promise<OflImportResult> => {
+    const formData = new FormData();
+    files.forEach((file) => formData.append('files', file));
+    if (options.manufacturer?.trim()) formData.append('manufacturer', options.manufacturer.trim());
+    if (options.replace) formData.append('replace', 'true');
+    const response = await api.post('/fixtures/import/ofl', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;

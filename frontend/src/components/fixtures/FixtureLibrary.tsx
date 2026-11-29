@@ -24,6 +24,7 @@ import axios from 'axios';
 import { fixturesApi } from '../../services/api';
 import type { OnlineFixtureResult } from '../../services/api';
 import FixtureCard from './FixtureCard';
+import OflImportButton from './OflImportButton';
 import type { Fixture } from '../../types';
 
 const FIXTURE_TYPES = [
@@ -141,13 +142,16 @@ export default function FixtureLibrary() {
     <Box>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
         <Typography variant="h5">Fixture Library</Typography>
-        <Button
-          variant="contained"
-          startIcon={<AddIcon />}
-          onClick={() => navigate('/fixtures/new')}
-        >
-          Create Fixture
-        </Button>
+        <Stack direction="row" spacing={1}>
+          <OflImportButton onImported={() => { if (tab === 0) fetchLocal(); }} />
+          <Button
+            variant="contained"
+            startIcon={<AddIcon />}
+            onClick={() => navigate('/fixtures/new')}
+          >
+            Create Fixture
+          </Button>
+        </Stack>
       </Box>
 
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
