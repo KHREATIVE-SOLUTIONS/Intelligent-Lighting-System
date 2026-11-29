@@ -118,7 +118,8 @@ The walk lets go of the fixture, and the show gets it back, when:
   closes because the connection dropped;
 - the old `/test/stop` route is called for that fixture (in a group step, for any light that
   is lit; every light the walk holds goes back), even straight after Start or after Back from
-  the summary: the walk's task has begun before either call returns, so its release always runs;
+  the summary: the walk's task has begun before either call returns, and one stopped before it
+  could begin is released there, so the release never depends on the task having run;
 - **two minutes pass with no answer**. Only Pass, Fail, Skip, Back and Next count as answers.
   The panel's background status reads do not, so a tab left open does not hold a light.
 

@@ -871,12 +871,22 @@ class WalkRunner:
                 raise
             walk.task = asyncio.create_task(self._run(service, walk))
             self._register(service, walk)
-        # Let the task begin: a task cancelled before its first step never runs
-        # its body, so its ``finally`` (the release /test/stop relies on) would
-        # not run and the light would stay on. One yield is the whole fix: once
-        # the body is parked in its sleep, any cancel lands inside the ``try``.
-        await asyncio.sleep(0)
+        await self._let_task_begin(service, walk)
         return walk
+
+    async def _let_task_begin(self, service: Any, walk: Walk) -> None:
+        """Call outside the guard lock, straight after the task is made and registered.
+
+        A task cancelled before its first step never runs its body, so its
+        ``finally`` (the release /test/stop relies on) never runs and the light
+        stays on. One yield lets the task begin; after it the task is either
+        parked in its sleep (any later cancel lands inside the ``try``) or was
+        cancelled by a stop already queued ahead of it, which this releases.
+        """
+        await asyncio.sleep(0)
+        task = walk.task
+        if task is not None and task.done() and walk.output_held:
+            await self._release_output(service, walk, "cancelled")
 
     @staticmethod
     def _register(service: Any, walk: Walk) -> None:
@@ -964,9 +974,7 @@ class WalkRunner:
             # _take registers the new task for every fixture it lights.
             await self._move(service, app_state, walk, delta)
         if restarted:
-            # As in start(): let the new task begin so a /test/stop straight
-            # after still runs its releasing ``finally``.
-            await asyncio.sleep(0)
+            await self._let_task_begin(service, walk)
 
     def _require_running(self, walk: Walk) -> None:
         if self.current is not walk or walk.status != STATUS_RUNNING or not walk.output_held:

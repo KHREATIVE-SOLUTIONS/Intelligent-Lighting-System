@@ -1117,6 +1117,30 @@ async def test_test_stop_straight_after_start_lets_go(dmx_state):
     assert walk.status == "released"
 
 
+async def test_a_test_stop_queued_ahead_of_the_walk_task_still_lets_go(dmx_state):
+    # Another request's stop, already waiting in the loop when the task is made,
+    # runs before the task's first step: the yield alone does not cover it.
+    service = FixtureTestService(dmx_state)
+    stopper = asyncio.create_task(service.stop_test(1))
+    walk = await walk_runner.start(service, _runner_app_state(dmx_state), rig_id=1,
+                                   fixtures=_walk_fixtures(), others=fw.OTHERS_DARK,
+                                   order=fw.ORDER_STEP)
+    await stopper
+    assert walk.task.cancelled()  # the stop really did land on the unstarted task
+    _assert_let_go(dmx_state, service, walk)
+
+
+async def test_a_test_stop_queued_ahead_of_the_back_restart_still_lets_go(dmx_state):
+    service, app_state, walk = await _start_runner(dmx_state)
+    while walk.status != "complete":
+        await walk_runner.move(service, app_state, walk, +1)
+    stopper = asyncio.create_task(service.stop_test(1))
+    await walk_runner.move(service, app_state, walk, -1)
+    await stopper
+    assert walk.task.cancelled()
+    _assert_let_go(dmx_state, service, walk)
+
+
 async def test_test_stop_straight_after_back_from_the_summary_lets_go(dmx_state):
     service, app_state, walk = await _start_runner(dmx_state)
     while walk.status != "complete":
