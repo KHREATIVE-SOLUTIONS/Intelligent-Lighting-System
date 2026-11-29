@@ -6,8 +6,10 @@ Endpoints for DMX/ArtNet control operations.
 """
 
 import asyncio
+import ipaddress
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db
@@ -16,8 +18,128 @@ from app.schemas.dmx import (
     DMXFixtureState, DMXSceneState,
     DMXCueCommand, DMXBlackoutCommand,
 )
+from app.services.dmx import artnet_discovery
 
 router = APIRouter()
+
+# One scan at a time: two at once would race for port 6454 and the loser
+# would listen on a spare port and miss replies.
+_discovery_lock: Optional[asyncio.Lock] = None
+
+
+def _get_discovery_lock() -> asyncio.Lock:
+    global _discovery_lock
+    if _discovery_lock is None:
+        _discovery_lock = asyncio.Lock()
+    return _discovery_lock
+
+
+@router.get("/artnet/discover")
+async def discover_artnet_nodes(
+    request: Request,
+    timeout: float = Query(artnet_discovery.DEFAULT_TIMEOUT),
+):
+    """Find Art-Net nodes with an ArtPoll and list what each one outputs.
+
+    Only polls and listens: nothing is sent that changes a node. ``timeout``
+    is clamped to 0.5-5 s rather than rejected.
+
+    Universe numbering: each output port carries a 15-bit Port-Address
+    (Net << 8 | Sub-Net << 4 | Universe). ``app_universe`` is the universe
+    number to use in this app for that port: 0-15 when the port is on the
+    engine's own Net/Sub-Net (the same rule the engine sends by), otherwise
+    the full Port-Address when that is above 15, and null when the engine
+    cannot reach it without changing its Net/Sub-Net.
+    """
+    controller = getattr(request.app.state, 'dmx_controller', None)
+    net = controller.config.net if controller is not None else 0
+    subnet = controller.config.subnet if controller is not None else 0
+    current_target = controller.target_ip if controller is not None else None
+    driven = set(controller.active_universes) if controller is not None else set()
+
+    clamped = artnet_discovery.clamp_timeout(timeout)
+    async with _get_discovery_lock():
+        try:
+            result = await asyncio.to_thread(artnet_discovery.discover_nodes, clamped)
+        except OSError as e:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not open a network socket for Art-Net discovery: {e}",
+            )
+
+    warnings = list(result.warnings)
+    warnings.extend(artnet_discovery.map_universes(result.nodes, net, subnet))
+
+    nodes = []
+    for node in result.nodes:
+        data = node.to_dict()
+        universes_out = sorted({
+            p.app_universe for p in node.output_ports if p.app_universe is not None
+        })
+        data["universes_out"] = universes_out
+        data["drives_live_universes"] = sorted(driven.intersection(universes_out))
+        data["is_current_target"] = node.ip == current_target
+        nodes.append(data)
+
+    return {
+        "nodes": nodes,
+        "warnings": warnings,
+        "timeout": result.timeout,
+        "listen_port": result.listen_port,
+        "polled": result.polled,
+        "current_target": current_target,
+        "engine_net": net,
+        "engine_subnet": subnet,
+        "universe_numbering": (
+            "app_universe 0-15 = Port-Address engine Net:Sub-Net:0-15; "
+            "above 15 = the full 15-bit Port-Address; null = out of reach"
+        ),
+    }
+
+
+class UseNodeRequest(BaseModel):
+    ip: str
+
+
+def _unicast_ipv4(value: str) -> str:
+    """The IP as a unicast IPv4 string, or a 400 that says why not."""
+    try:
+        addr = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Not an IPv4 address: {value!r}")
+    if addr.is_unspecified or addr.is_multicast or addr.is_reserved or str(addr) == "255.255.255.255":
+        raise HTTPException(status_code=400, detail=f"{addr} is not a unicast address")
+    # The controller treats any x.x.x.255 as a broadcast, so it would not be
+    # a single node's output any more.
+    if str(addr).endswith(".255"):
+        raise HTTPException(status_code=400, detail=f"{addr} looks like a broadcast address")
+    return str(addr)
+
+
+@router.post("/artnet/use-node")
+async def use_artnet_node(body: UseNodeRequest, request: Request):
+    """Send Art-Net to one discovered node, through the existing unicast path.
+
+    Keeps the configured universes and the rig's Net/Sub-Net. There is no
+    universe offset setting in this app, so none is taken. The target lives
+    in memory like the other DMX settings: a restart goes back to ARTNET_IP.
+    """
+    controller = getattr(request.app.state, 'dmx_controller', None)
+    if controller is None:
+        raise HTTPException(status_code=500, detail="DMX controller not initialized")
+
+    ip = _unicast_ipv4(body.ip)
+    config = await _apply_unicast_target(controller, ip, list(controller.config.universes or [0]))
+    transmit = controller.get_transmit_status()
+    return {
+        "status": "configured",
+        "mode": "unicast",
+        "target": transmit["target_ip"],
+        "port": transmit["port"],
+        "connected": transmit["connected"],
+        "output_held": bool(getattr(request.app.state, 'dmx_output_held', False)),
+        "config": config.model_dump(),
+    }
 
 
 @router.get("/config", response_model=ArtNetConfig)
@@ -463,6 +585,23 @@ async def configure_for_broadcast(
     }
 
 
+async def _apply_unicast_target(controller, target_ip: str, universes: List[int]) -> ArtNetConfig:
+    """Point Art-Net output at one IP. The single path every unicast setter uses.
+
+    Keeps the rig's Net/Sub-Net, so the universes the show drives do not move.
+    """
+    config = ArtNetConfig(
+        ip_address=target_ip,
+        port=artnet_discovery.ARTNET_PORT,
+        broadcast=False,
+        net=controller.config.net,
+        subnet=controller.config.subnet,
+        universes=universes,
+    )
+    await controller.update_config(config)
+    return config
+
+
 @router.post("/previs/configure-unicast")
 async def configure_for_unicast(
     request: Request,
@@ -478,22 +617,14 @@ async def configure_for_unicast(
         raise HTTPException(status_code=500, detail="DMX controller not initialized")
 
     # Validate IP address format
-    import ipaddress
     try:
         ipaddress.ip_address(target_ip)
     except ValueError:
         raise HTTPException(status_code=400, detail=f"Invalid IP address: {target_ip}")
 
-    config = ArtNetConfig(
-        ip_address=target_ip,
-        port=6454,
-        broadcast=False,
-        net=request.app.state.dmx_controller.config.net,
-        subnet=request.app.state.dmx_controller.config.subnet,
-        universes=universes or [0],
+    config = await _apply_unicast_target(
+        request.app.state.dmx_controller, target_ip, universes or [0],
     )
-
-    await request.app.state.dmx_controller.update_config(config)
 
     return {
         "status": "configured",
