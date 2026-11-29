@@ -812,6 +812,19 @@ export interface OflImportOptions {
   replace?: boolean;
 }
 
+/** One profile written by a GDTF library import (docs/GDTF_IMPORT.md). */
+export interface GdtfLibraryImportCreated extends OflImportCreated {
+  gdtf_id: string | null;
+}
+
+/** The library-only, multi-file GDTF import; same shape as the OFL file import. */
+export interface GdtfLibraryImportResult {
+  created: GdtfLibraryImportCreated[];
+  skipped: OflImportSkipped[];
+  total_created: number;
+  total_skipped: number;
+}
+
 /**
  * OFL search results arrive either as flat "manufacturer/fixture" strings
  * (the shape of the upstream OFL API) or as pre-expanded objects.
@@ -944,6 +957,20 @@ export const fixturesApi = {
     const formData = new FormData();
     formData.append('file', file);
     const response = await api.post('/fixtures/import/gdtf', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  },
+
+  /** Add the profiles of .gdtf files to the fixture library only (no rig change). */
+  importGDTFFiles: async (
+    files: File[],
+    options: { replace?: boolean } = {}
+  ): Promise<GdtfLibraryImportResult> => {
+    const formData = new FormData();
+    files.forEach((file) => formData.append('files', file));
+    if (options.replace) formData.append('replace', 'true');
+    const response = await api.post('/fixtures/import/gdtf/files', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;
