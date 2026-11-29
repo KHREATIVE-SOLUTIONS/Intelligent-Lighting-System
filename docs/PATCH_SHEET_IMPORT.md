@@ -7,8 +7,8 @@ on a stage template. Nothing is written until the same file is sent again with
 Export > Import Format **Patch Sheet**.
 
 It reads CSV, XLSX, a plain-text table, PDF text (when `pypdf` or `pdfminer.six`
-is installed) and a **photo of a printed sheet** (when the local OCR engine is
-installed). Generated positions are tagged `position_unconfirmed`. To check
+is installed), a **photo of a printed sheet** and a **scanned PDF** (when the
+local OCR engine and renderer are installed, see below). Generated positions are tagged `position_unconfirmed`. To check
 them, see [FLASH_AND_TAP.md](FLASH_AND_TAP.md) and [STAGE_PLOT.md](STAGE_PLOT.md).
 
 Code: `backend/app/services/patch_sheet/` (reader, text table, OCR, layout),
@@ -59,6 +59,47 @@ The import dialog shows the table it read, with doubtful cells highlighted, and
 every cell can be edited. **Import corrected table** sends the edited grid
 back as CSV with `from_photo=true`, so the fixtures stay unconfirmed. Correcting a
 cell on screen does not mean it was checked against the sheet.
+
+## Scanned PDF import
+
+A scanned PDF has images of its pages and no text layer, so the PDF text
+readers get nothing from it. Each such page is rendered to a 200 dpi image on
+this machine by [pypdfium2](https://github.com/pypdfium2-team/pypdfium2)
+(PDFium as a self-contained pip wheel, free, no network). The image is then read
+by the same OCR path as a photo. pypdfium2 is in `requirements-ocr.txt`, so
+the install line above covers it.
+
+- **Which pages are OCR'd.** A page with fewer than 8 letters or digits in its
+  text layer has no usable text, and a stamped page number doesn't count. Such a
+  page is OCR'd if it draws anything (an image, lines, or outlined text). A page
+  that draws nothing is blank and is skipped. Pages with text are read from their
+  text, as before. At most 10 pages are OCR'd. The rest are listed in a warning
+  that says to split the PDF.
+- **One table.** Each page finds its own header. Later pages are lined up under
+  the first page's columns by heading, so a page with its columns in another
+  order still reads correctly. A repeated header is not repeated in the table.
+  A page where no header is found is left out and named in a warning. A PDF with
+  some text pages and some scanned pages becomes one table, and text-layer cells
+  carry `confidence: null`.
+- **Preview.** `ocr` comes back as it does for a photo, with `source: "pdf"` and
+  `pages` (the page numbers that were OCR'd). The `row` in `ocr.doubtful` counts
+  from the header of the joined table. Warnings name the page and row ("Page 2
+  row 3, Address: ..."). The dialog shows the same editable table, headed "Read
+  off a scanned PDF". Import sends the corrected grid as CSV with
+  `from_photo=true`.
+- **Unconfirmed.** Every fixture from a PDF that needed OCR is unconfirmed, as
+  for a photo. This includes fixtures from that PDF's text pages.
+- **Missing pieces.** A scan with no OCR engine, or no renderer, gets a 400 that
+  names what is missing and gives the install line. If the PDF also has text
+  pages, those pages are read as before. A warning lists the scanned pages that
+  were not read. `reads.pdf_scan` in `GET /api/import/patch-sheet/templates` is
+  true when both are installed.
+- **Text PDFs are unchanged.** If every page has a text layer, the PDF is read
+  from its text exactly as before. Its fixtures stay confirmed and there is no
+  OCR table. If the only pages without text hold no table (a logo, a signature),
+  that is also read as before. If neither `pypdf` nor `pdfminer.six` is
+  installed, pypdfium2 decides which pages are scans. A page with text still
+  needs one of those two readers to keep its columns.
 
 ### Checking an unconfirmed patch
 
