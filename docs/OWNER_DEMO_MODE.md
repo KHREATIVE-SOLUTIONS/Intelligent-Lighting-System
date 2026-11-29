@@ -135,8 +135,9 @@ What to know:
   press Esc again to leave), when the 3D view loses its WebGL context or
   leaves the page, and when the tab is hidden (the browser stops drawing
   frames then). Leaving demo mode while recording stops the recorder and
-  throws the clip away. In fullscreen the browser takes Esc to leave
-  fullscreen, and the recording carries on: use Stop there.
+  throws the clip away. In fullscreen the browser keeps Esc to itself, so
+  leaving fullscreen (Esc or F) while recording stops the clip too; the
+  frame size would change otherwise.
 - **Overlay in clip.** The 3D frame is copied onto a 2D canvas just after
   each frame is drawn (three-fiber's `addAfterEffect`), the overlay text is
   drawn over it, and that canvas is what is recorded, scaled to at most

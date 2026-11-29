@@ -324,8 +324,9 @@ describe('startClip', () => {
     expect(canvas.captureStream).not.toHaveBeenCalled();
     expect(comp.captureStream).toHaveBeenCalledWith(30);
     expect([comp.width, comp.height]).toEqual([1600, 900]);
+    // Nothing is copied outside the render loop (it could read back blank).
+    expect(ctx.drawImage).not.toHaveBeenCalled();
 
-    ctx.drawImage.mockClear();
     draw!();
     expect(ctx.drawImage).toHaveBeenCalledWith(canvas, 0, 0, 1600, 900);
     expect(ctx.fillText).toHaveBeenCalledWith('Main Room', expect.any(Number), expect.any(Number));

@@ -214,10 +214,10 @@ export function startClip(opts: ClipSessionOptions): ClipSession {
     const ctx = comp.getContext?.('2d') as Ctx2D | null | undefined;
     if (ctx) {
       const { getLines } = opts.overlay;
-      const draw = () => {
+      const fit = () => {
         const w = canvas.width;
         const h = canvas.height;
-        if (!w || !h) return;
+        if (!w || !h) return false;
         const scale = Math.min(1, MAX_COMPOSITE_WIDTH / w);
         const cw = Math.round(w * scale);
         const ch = Math.round(h * scale);
@@ -228,10 +228,17 @@ export function startClip(opts: ClipSessionOptions): ClipSession {
           comp.width = ew;
           comp.height = eh;
         }
-        ctx.drawImage(canvas, 0, 0, ew, eh);
-        drawOverlay(ctx, getLines(), ew);
+        return true;
       };
-      draw();
+      // Copied only from inside the render loop, right after three draws the
+      // frame: with no preserveDrawingBuffer the WebGL canvas may read back
+      // blank at any other moment.
+      const draw = () => {
+        if (!fit()) return;
+        ctx.drawImage(canvas, 0, 0, comp.width, comp.height);
+        drawOverlay(ctx, getLines(), comp.width);
+      };
+      fit();
       cleanups.push(opts.overlay.onFrame(draw));
       source = comp;
       burnedIn = true;

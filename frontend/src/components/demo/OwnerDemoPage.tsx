@@ -116,10 +116,15 @@ export default function OwnerDemoPage() {
   const doc = document as unknown as FullscreenDoc;
   const [fullscreen, setFullscreen] = useState(Boolean(doc.fullscreenElement));
   useEffect(() => {
-    const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    const onChange = () => {
+      setFullscreen(Boolean(document.fullscreenElement));
+      // In fullscreen the browser keeps Esc to itself; leaving fullscreen
+      // (Esc or F) mid-clip stops the clip, which also keeps one frame size.
+      if (!document.fullscreenElement && isRecording()) stopRecording();
+    };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
-  }, []);
+  }, [isRecording, stopRecording]);
 
   const flipFullscreen = useCallback(() => {
     void toggleFullscreen(document as unknown as FullscreenDoc).then(setFullscreen);

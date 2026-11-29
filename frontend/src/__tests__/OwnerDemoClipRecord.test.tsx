@@ -230,6 +230,22 @@ describe('Owner demo: Record clip', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:clip-1');
   });
 
+  it('leaving fullscreen mid-recording (the browser keeps Esc there) stops the clip and stays', async () => {
+    installRecorder();
+    let fullscreenElement: Element | null = document.documentElement;
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement });
+    renderAt(['/rigs', '/demo']);
+    await settle();
+    fireEvent.click(recordButton());
+    await settle(4000);
+    fullscreenElement = null;
+    act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+    await settle();
+    expect(FakeRecorder.instances[0].stop).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('owner-demo')).toBeTruthy();
+    expect(screen.getByTestId('clip-download')).toBeTruthy();
+  });
+
   it('leaving the page mid-recording stops the recorder and keeps nothing', async () => {
     installRecorder();
     renderAt(['/rigs', '/demo']);
