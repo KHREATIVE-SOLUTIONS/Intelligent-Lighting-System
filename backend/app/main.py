@@ -528,6 +528,8 @@ async def lifespan(app: FastAPI):
             chosen["beat_source"],
             chosen["prodjlink_bind"],
             _beat_settings.load_midi_clock_port(),
+            # A restart in Tap mode resumes at the last tapped tempo.
+            tap_bpm=_beat_settings.load_tap_bpm(),
         )
         print(f" Beat source: {app.state.beat_selector.mode}")
     except Exception as e:

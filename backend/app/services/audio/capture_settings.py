@@ -89,7 +89,32 @@ def _write(record: dict, data_dir: Optional[Path] = None) -> None:
         logger.warning("Could not save audio capture settings to %s: %s", path, e)
 
 
-_BEAT_KEYS = ("beat_source", "prodjlink_bind", "midi_clock_port")
+_BEAT_KEYS = ("beat_source", "prodjlink_bind", "midi_clock_port", "tap_bpm")
+
+
+def load_tap_bpm(data_dir: Optional[Path] = None) -> Optional[float]:
+    """The last tapped tempo, so a restart in Tap mode resumes at it."""
+    from app.services.audio.tap_tempo import MAX_BPM, MIN_BPM
+
+    bpm = _raw(data_dir).get("tap_bpm")
+    if isinstance(bpm, bool) or not isinstance(bpm, (int, float)):
+        return None
+    return float(bpm) if MIN_BPM <= bpm <= MAX_BPM else None
+
+
+def save_tap_bpm(bpm: Optional[float], data_dir: Optional[Path] = None) -> None:
+    """Remember the tapped tempo (None forgets it), keeping everything else."""
+    record = _raw(data_dir)
+    if bpm is None:
+        if "tap_bpm" not in record:
+            return
+        record.pop("tap_bpm", None)
+    else:
+        rounded = round(float(bpm), 2)
+        if record.get("tap_bpm") == rounded:
+            return  # unchanged: no disk write on every tap
+        record["tap_bpm"] = rounded
+    _write(record, data_dir)
 
 
 def load_midi_clock_port(data_dir: Optional[Path] = None) -> Optional[str]:

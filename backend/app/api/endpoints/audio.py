@@ -6,6 +6,7 @@ Endpoints for audio analysis operations.
 """
 
 import ipaddress
+import time
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -20,7 +21,7 @@ from app.schemas.audio import (
 )
 from app.services.lighting.section_manager import SongSection
 from app.services.lighting.pro_effects import ACCENT_OFF_POLICIES
-from app.services.audio import beat_source, capture_settings
+from app.services.audio import beat_source, capture_settings, tap_tempo
 from app.services.audio.system_audio_capture import capture_refusal
 
 router = APIRouter()
@@ -455,10 +456,7 @@ def _fill_midi_port(status: dict, port: Optional[str]) -> dict:
     return status
 
 
-@router.get("/beat-source")
-async def get_beat_source(request: Request):
-    """Which source drives the beat, what the booth network is sending and
-    what the MIDI clock is doing."""
+def _beat_status(request: Request) -> dict:
     status = beat_source.beat_source_status(request.app.state)
     if status["prodjlink_bind"] is None:
         status["prodjlink_bind"] = capture_settings.load_beat_source()["prodjlink_bind"]
@@ -467,13 +465,22 @@ async def get_beat_source(request: Request):
     return status
 
 
+@router.get("/beat-source")
+async def get_beat_source(request: Request):
+    """Which source drives the beat, what the booth network is sending,
+    what the MIDI clock is doing and the tapped tempo."""
+    return _beat_status(request)
+
+
 @router.post("/beat-source")
 async def set_beat_source(body: BeatSourceRequest, request: Request):
     """Choose the beat source. Pro DJ Link and MIDI clock only ever listen;
     nothing is sent to the booth."""
     mode = str(body.beat_source or "").strip().lower()
     if mode not in beat_source.MODES:
-        raise HTTPException(422, "beat_source must be audio, prodjlink, midiclock or auto")
+        raise HTTPException(
+            422, "beat_source must be audio, prodjlink, midiclock, tap or auto"
+        )
     bind = (body.prodjlink_bind or "").strip() or capture_settings.load_beat_source()["prodjlink_bind"]
     try:
         ipaddress.IPv4Address(bind)
@@ -486,9 +493,139 @@ async def set_beat_source(body: BeatSourceRequest, request: Request):
     else:
         port = capture_settings.load_midi_clock_port()
     capture_settings.save_beat_source(mode, bind, midi_clock_port=port or "")
-    status = await beat_source.apply_beat_source(request.app.state, mode, bind, port)
+    status = await beat_source.apply_beat_source(
+        request.app.state, mode, bind, port, tap_bpm=capture_settings.load_tap_bpm()
+    )
     status["prodjlink_bind"] = bind
     return _fill_midi_port(status, port)
+
+
+# === Tap tempo, nudge and resync (see docs/TAP_TEMPO.md) ===
+
+
+class TapRequest(BaseModel):
+    tapped_at_ms: Optional[float] = Field(
+        None, description="The browser's performance.now() at the keydown or pointerdown"
+    )
+    sent_at_ms: Optional[float] = Field(
+        None, description="performance.now() as the request was sent"
+    )
+    client_id: Optional[str] = Field(
+        None, max_length=64, description="One id per page, so its clock offset is its own"
+    )
+
+
+class NudgeRequest(BaseModel):
+    direction: str = Field("earlier", description="earlier or later")
+    ms: float = Field(tap_tempo.NUDGE_S * 1000.0, gt=0, le=100, description="Step in ms")
+    reset: bool = Field(False, description="Back to no offset on the engine clock")
+
+
+class TempoRequest(BaseModel):
+    action: str = Field(..., description="half or double")
+
+
+def _selector(request: Request):
+    selector = getattr(request.app.state, "beat_selector", None)
+    if selector is None:
+        selector = beat_source.BeatSelector(mode=capture_settings.load_beat_source()["beat_source"])
+        request.app.state.beat_selector = selector
+    return selector
+
+
+def _tap_source(request: Request, need_tempo: bool = True):
+    selector = _selector(request)
+    if selector.mode != beat_source.TAP:
+        raise HTTPException(409, "Choose Tap as the beat source first")
+    if need_tempo and not selector.tap.running:
+        raise HTTPException(409, "No tapped tempo yet: tap the beat first")
+    return selector.tap
+
+
+def _engine(request: Request):
+    engine = getattr(request.app.state, "effects_engine", None)
+    if engine is None or not callable(getattr(engine, "beat_nudge", None)):
+        raise HTTPException(409, "The effects engine is not running")
+    return engine
+
+
+def _save_tap(tap) -> None:
+    capture_settings.save_tap_bpm(round(tap.bpm, 1) if tap.bpm else None)
+
+
+@router.post("/beat-source/tap")
+async def tap_beat(request: Request, body: Optional[TapRequest] = None):
+    """One tap. Stamped in the browser at the key or button press, so the
+    network delay of this request does not move it."""
+    received = time.monotonic()  # first thing: a tap without a stamp is this
+    body = body or TapRequest()
+    tap = _tap_source(request, need_tempo=False)
+    clock = getattr(request.app.state, "tap_client_clock", None)
+    if clock is None:
+        clock = tap_tempo.ClientClock()
+        request.app.state.tap_client_clock = clock
+    t, offset, domain = clock.map_tap(body.client_id, body.tapped_at_ms, body.sent_at_ms, received)
+    result = tap.tap(t, offset, domain)
+    if tap.running:
+        _save_tap(tap)
+    status = _beat_status(request)
+    status["tap"]["last_tap"] = result
+    return status
+
+
+@router.post("/beat-source/nudge")
+async def nudge_beat(body: NudgeRequest, request: Request):
+    """Move the beat a step earlier or later. On Tap the tapped grid moves;
+    on every other source the engine clock takes an offset. Slewed."""
+    direction = body.direction.strip().lower()
+    if direction not in ("earlier", "later"):
+        raise HTTPException(422, "direction must be earlier or later")
+    step = body.ms / 1000.0 * (1.0 if direction == "earlier" else -1.0)
+    selector = _selector(request)
+    if body.reset:
+        _engine(request).beat_nudge_reset()
+    elif selector.mode == beat_source.TAP:
+        _tap_source(request).nudge(step)
+    else:
+        _engine(request).beat_nudge(step)
+    return _beat_status(request)
+
+
+@router.post("/beat-source/resync")
+async def resync_beat(request: Request):
+    """The next beat becomes beat 1."""
+    selector = _selector(request)
+    if selector.mode == beat_source.TAP:
+        _tap_source(request).resync(time.monotonic())
+    else:
+        _engine(request).beat_resync()
+    return _beat_status(request)
+
+
+@router.post("/beat-source/tempo")
+async def scale_tapped_tempo(body: TempoRequest, request: Request):
+    """Halve or double the tapped tempo (Tap only: the other sources know
+    their tempo)."""
+    factors = {"half": 0.5, "double": 2.0}
+    action = body.action.strip().lower()
+    if action not in factors:
+        raise HTTPException(422, "action must be half or double")
+    tap = _tap_source(request)
+    try:
+        tap.scale(factors[action], time.monotonic())
+    except tap_tempo.TapError as e:
+        raise HTTPException(409, str(e))
+    _save_tap(tap)
+    return _beat_status(request)
+
+
+@router.post("/beat-source/clear")
+async def clear_tapped_tempo(request: Request):
+    """Forget the tapped tempo. On Tap the audio carries the beat until the
+    next tap."""
+    _selector(request).tap.clear()
+    capture_settings.save_tap_bpm(None)
+    return _beat_status(request)
 
 
 @router.post("/reactive/disable")
