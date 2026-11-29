@@ -190,11 +190,13 @@ confirm.
 2. **Review change** answers a dry run: the mode now and after, each footprint
    ("1.001-007" to "1.001-008"), and every address collision the new footprint would make. A
    change that would collide is refused, with the reason, and **Change mode** stays off.
-   Re-address first, or pick another mode.
+   Re-address first, or pick another mode. An overlap that is already there (the fixture
+   before runs into this one) counts too, so every mode is refused until it is re-addressed.
 3. **Change mode** writes `mode_id` only, through the same write as readiness **Set modes**
-   (`write_modes`), and keeps one step of undo with a token. A running walk that includes the
-   light is stopped first (the box refuses the change while that walk runs). No DMX is sent:
-   only the patch changes, so set the same mode on the unit itself.
+   (`write_modes`), and keeps one step of undo with a token. A walk that includes the light
+   and has not been stopped (running, or finished but still able to step Back) is stopped
+   first; the box refuses the change while it holds one. No DMX is sent: only the patch
+   changes, so set the same mode on the unit itself.
 4. **Undo** puts back exactly the mode the change replaced. It is refused, with nothing put
    back, if the light has been re-patched since (universe, address or mode) or another fix
    has replaced the undo. Readiness **Undo** takes it back too, as it does for Set modes.
