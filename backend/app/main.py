@@ -21,7 +21,7 @@ from app.api.endpoints import (
     rig_import_export, discovery, qr_scanning, demo, auth, rig_identify, genre_check,
     venue_import, patch_sheet, room_scan, fixture_position, readiness, stage_plot,
     focus_presets,
-    fixture_setup,
+    fixture_setup, fixture_rematch,
 )
 from app.core.config import settings
 from app.core.logging_config import configure_logging
@@ -771,6 +771,7 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])
 app.include_router(shows.router, prefix="/api/shows", tags=["Shows"])
 app.include_router(rigs.router, prefix="/api/rigs", tags=["Rigs"])
+app.include_router(fixture_rematch.router, prefix="/api/fixtures", tags=["Fixtures"])
 app.include_router(fixtures.router, prefix="/api/fixtures", tags=["Fixtures"])
 app.include_router(audio.router, prefix="/api/audio", tags=["Audio Analysis"])
 app.include_router(dmx.router, prefix="/api/dmx", tags=["DMX Control"])
