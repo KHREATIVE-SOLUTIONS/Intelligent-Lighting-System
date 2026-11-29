@@ -19,7 +19,9 @@ this module never disagrees with the view a check sends the operator to:
 - room: the scanned room's box and outline as fixture_position reads them;
 - groups: the groups an export writes (console_export.model.from_rig);
 - carry-over: room_shell.pending_carry_over (room_scan/pending_carry.py);
-- export: the grandMA2 and MVR writers themselves, run in memory.
+- export: the grandMA2 and MVR writers themselves, run in memory;
+- universes (only when given, only on a mismatch): the Art-Net universe
+  check, services/dmx/universe_check.py, from the last scan.
 
 Reads only. Nothing is written, nothing is sent to a device.
 
@@ -452,7 +454,9 @@ def routing_universes(rows: Sequence[Any]) -> Dict[int, int]:
     return patched_counts(rf.universe for rf in rows if rf.is_active is not False)
 
 
-def check_universe_routing(result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def check_universe_routing(
+    result: Optional[Dict[str, Any]], rows: Sequence[Any] = (),
+) -> Optional[Dict[str, Any]]:
     """A warning when the output target node does not output a universe the rig is patched on.
 
     `result` is the universe check (services/dmx/universe_check.py) for this
@@ -471,7 +475,12 @@ def check_universe_routing(result: Optional[Dict[str, Any]]) -> Optional[Dict[st
         " (Universe numbers here are this app's, counted from 0 as Discover nodes shows them.)"
         " See the Universe check on the setup checklist's Light output step."
     )
-    return _check("universes", "Art-Net universes", WARN, message)
+    missing = set(result.get("missing") or [])
+    dark = (
+        rf.id for rf in rows
+        if rf.is_active is not False and max(0, int(rf.universe or 0)) in missing
+    )
+    return _check("universes", "Art-Net universes", WARN, message, dark)
 
 
 def readiness(rig: Any, rows: Sequence[Any], universe_check: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -494,7 +503,7 @@ def readiness(rig: Any, rows: Sequence[Any], universe_check: Optional[Dict[str, 
         check_carry_over(rig),
         *check_exports(export),
     ]
-    routing = check_universe_routing(universe_check)
+    routing = check_universe_routing(universe_check, rows)
     if routing is not None:
         checks.append(routing)
     status = max((c["status"] for c in checks), key=_RANK.__getitem__)

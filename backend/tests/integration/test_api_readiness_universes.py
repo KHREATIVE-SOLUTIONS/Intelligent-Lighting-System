@@ -35,7 +35,7 @@ def target(monkeypatch, ip, nodes):
 
 @pytest.mark.asyncio
 async def test_a_universe_the_node_does_not_output_warns(client: AsyncClient, db_session, monkeypatch, no_scan):
-    rig, _ = await make_rig(db_session, [
+    rig, made = await make_rig(db_session, [
         {"universe": 0, "dmx_address": 1},
         {"universe": 1, "dmx_address": 1},
         # Switched off: the engine does not drive it, so universe 5 is not checked.
@@ -52,6 +52,8 @@ async def test_a_universe_the_node_does_not_output_warns(client: AsyncClient, db
     assert "Probably off by one" in check["message"]
     assert "counted from 0" in check["message"]
     assert "universe 5" not in check["message"]
+    # Names the fixtures that stay dark: the one on universe 0, not the switched-off one.
+    assert check["fixture_ids"] == [made[0].id] and check["fixture_count"] == 1
     assert body["counts"]["warn"] >= 1 and sum(body["counts"].values()) == len(CHECK_IDS) + 1
     assert body["status"] in ("warn", "fail")
 

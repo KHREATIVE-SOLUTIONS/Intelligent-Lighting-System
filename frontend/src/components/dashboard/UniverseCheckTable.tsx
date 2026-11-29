@@ -135,6 +135,11 @@ export default function UniverseCheckTable({ refreshKey = 0 }: Props) {
               </TableBody>
             </Table>
           )}
+          {result.rig?.name && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }} data-testid="universe-check-rig">
+              Patch of {result.rig.demo ? `the demo rig (${result.rig.name})` : `"${result.rig.name}"`}.
+            </Typography>
+          )}
           <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
             Universes are this app's numbers, counted from 0; Art-Net is the Net:Sub-Net:Universe each goes out as.
           </Typography>

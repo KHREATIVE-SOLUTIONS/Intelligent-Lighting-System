@@ -43,6 +43,7 @@ printed page in a new tab. See [HANDOFF_PACK.md](HANDOFF_PACK.md).
 | Room scan edits | never | hand edits to the last room were not kept when the room was scanned again |
 | grandMA2 export | the fixture layer XML or the command-line script stops with an error | never |
 | MVR export | the MVR stops with an error | never (it notes fixture types named by GDTF spec with no GDTF file inside) |
+| Art-Net universes | never | the Art-Net output target node, as the last scan heard it, does not output a universe a switched-on fixture is patched on (with the off-by-one hint when it applies). Only shown on a mismatch: a broadcast target, no scan or no reply adds nothing. See [ARTNET_DISCOVERY.md](ARTNET_DISCOVERY.md#universe-check) |
 
 ### What each one reads
 
@@ -72,6 +73,9 @@ does not disagree with the rest of the system:
 - **Room scan edits**: the carry-over list kept with the room. Open Room Scan
   to keep the edits or let them go.
 - **Exports**: the grandMA2 and MVR writers themselves, run in memory.
+- **Art-Net universes**: the universe check (`GET /api/dmx/universe-check`)
+  for this rig's switched-on fixtures against the current output target,
+  from the last Art-Net scan. Readiness never scans or sends anything.
 
 ## The fixes
 

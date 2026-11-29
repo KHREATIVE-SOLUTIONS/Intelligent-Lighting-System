@@ -96,6 +96,8 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
       setResult(found);
       if (found.current_target) setTarget(found.current_target);
       if (found.target_info) setTargetInfo(found.target_info);
+      // A table already showing would still be reading the scan before this one.
+      setCheckKey((k) => (k > 0 ? k + 1 : k));
     } catch (e) {
       setError(errorText(e, 'The scan failed. Is the lighting box reachable?'));
     } finally {
