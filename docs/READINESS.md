@@ -75,7 +75,11 @@ does not disagree with the rest of the system:
 - **Exports**: the grandMA2 and MVR writers themselves, run in memory.
 - **Art-Net universes**: the universe check (`GET /api/dmx/universe-check`)
   for this rig's switched-on fixtures against the current output target,
-  from the last Art-Net scan. Readiness never scans or sends anything.
+  from the last Art-Net scan. Readiness never scans or sends anything. The
+  check takes the output's universe offset into account. When the warning
+  carries the off-by-one hint, the fix is made from the Universe check table
+  (**Fix…**: Shift patch or Offset output), not from readiness. See
+  [ARTNET_DISCOVERY.md](ARTNET_DISCOVERY.md#fixing-an-off-by-one).
 
 ## The fixes
 

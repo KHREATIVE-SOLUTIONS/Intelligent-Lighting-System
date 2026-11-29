@@ -105,7 +105,8 @@ target**. Pressing it:
 - deletes the file;
 - sends output straight back to `ARTNET_IP`, or to the default broadcast when
   `ARTNET_IP` is not set;
-- keeps the rig's Net/Sub-Net and universes.
+- keeps the rig's Net/Sub-Net and universes;
+- sets the universe offset back to 0 (see [Fixing an off-by-one](#fixing-an-off-by-one)).
 
 The default is a broadcast to the whole network, so check the target the
 dialog shows after forgetting.
@@ -127,9 +128,51 @@ lists, for each universe:
 
 When every patched universe is exactly one away from a universe the node
 outputs, it says **Probably off by one**: one side counts universes from 1,
-the other from 0. There is no universe offset setting in this app, so either
-move the rig's patch one universe, or set the node's ports to the Art-Net
-addresses the hint names.
+the other from 0. You can set the node's ports to the Art-Net addresses the
+hint names, or press **Fix…** next to the hint (see below).
+
+### Fixing an off-by-one
+
+**Fix…** opens a dialog with two fixes. Nothing changes until you press one
+of them, and neither fix sends DMX itself.
+
+- **Shift patch** moves every switched-on fixture of the rig on stage one
+  universe up or down, keeping its DMX address. Opening the dialog runs a dry
+  run, and the dialog lists each fixture with its address, its universe now
+  and its universe after the shift. The button is disabled, with the reason,
+  when the shift would:
+  - put a fixture below universe 0;
+  - put a fixture past universe 15;
+  - land a fixture's channels on a switched-off fixture. Switched-off
+    fixtures do not move.
+
+  The shift goes through the same write, rebuild and check that **Activate**
+  uses. So groups, positions, the 3D view and the MA2/MVR exports follow it,
+  and a rig that would not run is refused with nothing changed. Afterwards
+  the notice has an **Undo** that puts every fixture back on its old
+  universe. Undo only works for the last shift, only once, and only while
+  the patch is unchanged since. If you moved, added, removed or switched a
+  fixture since the shift, Undo is refused.
+- **Offset output** keeps the patch and adds a universe offset (-16 to 16) to
+  every Art-Net Port-Address on the way out. With +1, app universe 0 goes out
+  as Art-Net 0:0:1. Use it when the patch has to match the venue's
+  paperwork. Net/Sub-Net cannot do this, because one Sub-Net step moves 16
+  universes.
+  - The offset is added in the single ArtDmx sender, behind the output
+    stage, and taken off again when the check and Discover nodes map a
+    node's ports.
+  - An offset that would put a driven universe below 0:0:0 is refused. It is
+    never wrapped round onto universe 15.
+  - While the show is running, the transmitter makes the switch in one
+    frame. It sends that frame dark on the old mapping, then dark on the new
+    mapping, and the next frame is the show. A node is never handed another
+    universe's levels straight from a lit frame.
+  - The offset is saved with the remembered Art-Net target in
+    `artnet_target.json` (`universe_offset`, 0 when missing). Choosing
+    another node keeps it, and the check tells you if the new node needs a
+    different one. **Forget saved target** sets it back to 0.
+
+After either fix the universe check runs again and shows the new answer.
 
 The check reads what the last discovery scan heard from the output target's
 IP (every reply from it, for nodes with more than four ports), mapped with
@@ -170,7 +213,32 @@ scans, and an unknown answer adds nothing.
   0.5-2 s) returns `status` (`ok` | `mismatch` | `unknown` | `no_patch`),
   `reason`, `universes` (rows of `universe`, `fixtures`, `node_outputs`,
   `status`, `art_net`), `missing`, `node_only`, `off_by_one` (null, or
-  `shift`, `suggested_universes`, `message`), `node`, `target`, `rig` and
+  `shift`, `suggested_universes`, `message`, `offset_before`,
+  `offset_after`), `universe_offset`, `node`, `target`, `rig` and
   `scanned_at`.
+- `POST /api/dmx/universe-check/shift-patch` with
+  `{"shift": 1, "dry_run": true}`. `shift` must be exactly 1 or -1, otherwise
+  the answer is 422.
+  - Returns `moves`: rows of `id`, `name`, `dmx_address`, `old_universe`,
+    `new_universe`, `problem` (`below_minimum`, `above_maximum`,
+    `collision` or null) and `detail`. Also `problems`, `ok` and `rig`.
+  - With `dry_run: false` it answers 409 while a problem stands, or when the
+    rig on stage is the demo rig. Otherwise it applies the shift and adds
+    `applied`, `undo_token`, `live_rig_version` and `check` (the universe
+    check after the shift).
+- `POST /api/dmx/universe-check/undo-shift` with `{"token": "..."}` restores
+  the universes from before the last shift. It answers 409 for any other
+  token, for a token already used, or when the patch has changed since.
+- `POST /api/dmx/universe-check/offset-output` with `{"shift": 1}` (added to
+  the current offset) or `{"offset": 0}` (set outright, -16 to 16).
+  - Send exactly one of the two. Anything else is a 422.
+  - It answers 409 when the new offset would put a driven universe out of
+    range.
+  - Returns `universe_offset`, `previous_offset`, `switching` (true while the
+    switch waits for the next frame), `remembered`, `remember_error`,
+    `target_info` and `check`.
+- `ArtNetConfig` (`GET`/`PUT /api/dmx/config`) has `universe_offset`. A PUT
+  that leaves it out keeps the current offset. `GET /api/dmx/transmit-status`
+  reports it too.
 - `GET /api/dmx/status` has `target_source`. `GET /api/dmx/previs/status`
   has `target_info`.
