@@ -107,3 +107,11 @@ the overlay (a test counts visualizer renders across ticks).
 - Turn the laptop's sleep and screen saver off before a long demo.
 - If the BPM shows `—`, no audio is reaching the analysis: check the input
   device, or use **Play demo track**.
+
+
+## Screen check (Nov 28 2026, ~6:50 PM ET)
+
+- How: a scratch backend on port 8100 (no auth, scratch database, DMX output off, Art-Net only to 127.0.0.1:16454) and Vite on port 5190, then headless Chrome at 1920x1080 on http://127.0.0.1:5190/demo. The LIV Miami approximate rig is the default demo rig, so an empty database shows it.
+- Dev-only pin: in a dev build, ?tourView=<id> holds the camera on one view with no orbit (ids: front-of-house, movers-close, side, dj-booth, overhead). Production builds ignore it.
+- Result: /demo renders the LIV room (side walls, truss, crowd, stage/booth) with the overlay top left (rig name, section and BPM, Camera tour, Play demo track, Showcase looks) and Fullscreen/Exit top right; the overlay does not cover the room. With no audio input and no demo track the rig sits in Breakdown and the beams are dark, so a demo should start with Play demo track on.
+- Stills of all five pinned views were taken (each a different, non-empty frame by file size) but not yet reviewed by eye; that review and any fixes are still open.
