@@ -234,6 +234,58 @@ export interface TourDome {
 export const CAMERA_MARGIN = 0.35;
 /** No camera goes lower than this off the floor: it would stand in the crowd. */
 export const ABOVE_CROWD = 2.3;
+/**
+ * How far under the movers' trim the side views stand. Level with the truss,
+ * every row is seen edge on and the nearest one lies across the lens (the
+ * Movers close still of Nov 28 2026); this far under, the rows are seen from
+ * below and the nearest is over the top of the frame.
+ */
+export const UNDER_TRUSS = 2;
+
+/** The demo's camera: the visualizer's default ('iso') preset, on a 16:9 screen. */
+export const TOUR_FOV_DEG = 50;
+export const TOUR_ASPECT = 16 / 9;
+
+/**
+ * Where a point lands in a view: `x` and `y` run -1..1 across the frame
+ * (right and up), so a point is on screen when both are within 1, and in the
+ * middle when both are near 0. Null for a point behind the camera. The camera
+ * never rolls, as the orbit controls keep y up.
+ */
+export function frameOf(
+  view: TourPose, p: Vec3, fovDeg = TOUR_FOV_DEG, aspect = TOUR_ASPECT,
+): { x: number; y: number; distance: number } | null {
+  const [cx, cy, cz] = view.position;
+  const length = Math.hypot(view.target[0] - cx, view.target[1] - cy, view.target[2] - cz);
+  if (!(length > 0)) return null;
+  const fx = (view.target[0] - cx) / length;
+  const fy = (view.target[1] - cy) / length;
+  const fz = (view.target[2] - cz) / length;
+  // Right is forward across up; up is right across forward.
+  const across = Math.hypot(fx, fz);
+  if (!(across > 1e-9)) return null;
+  const rx = -fz / across;
+  const rz = fx / across;
+  const ux = -rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy;
+  const dx = p[0] - cx;
+  const dy = p[1] - cy;
+  const dz = p[2] - cz;
+  const depth = dx * fx + dy * fy + dz * fz;
+  if (!(depth > 1e-6)) return null;
+  const tan = Math.tan((fovDeg * Math.PI) / 360);
+  return {
+    x: (dx * rx + dz * rz) / (depth * tan * aspect),
+    y: (dx * ux + dy * uy + dz * uz) / (depth * tan),
+    distance: Math.hypot(dx, dy, dz),
+  };
+}
+
+/** Half a box's size along a direction on the plan. */
+function halfAlong(b: Bounds, dx: number, dz: number): number {
+  return (Math.abs(dx) * (b.max[0] - b.min[0]) + Math.abs(dz) * (b.max[2] - b.min[2])) / 2;
+}
 
 /**
  * Height of a dome's surface `distance` out from its centre line: the same
@@ -275,15 +327,20 @@ function inBox(solid: TourSolid, p: Vec3, margin: number): boolean {
   return true;
 }
 
-function inRing(ring: TourRing, p: Vec3, margin: number): boolean {
-  if (p[1] < ring.yMin - margin || p[1] > ring.yMax + margin) return false;
-  const dx = p[0] - ring.centerX;
-  const dz = p[2] - ring.centerZ;
+/** Whether (x, z) is over or under a ring (a balcony) on the plan, at any height. */
+export function inRingPlan(ring: TourRing, x: number, z: number, margin: number): boolean {
+  const dx = x - ring.centerX;
+  const dz = z - ring.centerZ;
   const r = Math.hypot(dx, dz);
   if (r < ring.inner - margin || r > ring.outer + margin) return false;
   const deg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
   const sweep = (((ring.endDeg - ring.startDeg) % 360) + 360) % 360 || 360;
   return (((deg - ring.startDeg) % 360) + 360) % 360 <= sweep;
+}
+
+function inRing(ring: TourRing, p: Vec3, margin: number): boolean {
+  if (p[1] < ring.yMin - margin || p[1] > ring.yMax + margin) return false;
+  return inRingPlan(ring, p[0], p[2], margin);
 }
 
 /** Whether a camera at `p` is in the room: clear of the walls, the floor, the lid and every solid. */
@@ -321,6 +378,12 @@ export function reachToWall(room: TourRoom, x: number, z: number, dx: number, dz
  * its orbit, looking at a point in the room, with nothing solid in the way at
  * either end of the orbit or in the middle. And never below what it looks at,
  * which the orbit controls would not allow.
+ *
+ * Never over or under a balcony either, at any height: under it, its soffit
+ * cuts across the top of the frame; over it, its deck and upstand fill the
+ * bottom (the LIV stills of Nov 28 2026 showed both). Kept off the balcony's
+ * plan, a view that wanted to stand there is brought in towards what it looks
+ * at, out over the open floor, instead of up or down.
  */
 export function viewFits(room: TourRoom, view: TourView, minY = ABOVE_CROWD): boolean {
   const [tx, ty, tz] = view.target;
@@ -330,6 +393,8 @@ export function viewFits(room: TourRoom, view: TourView, minY = ABOVE_CROWD): bo
   for (const share of [-1, -0.5, 0, 0.5, 1]) {
     const pose = orbit(view, half * share);
     if (!insideRoom(room, pose.position)) return false;
+    const [px, , pz] = pose.position;
+    if (room.rings.some((ring) => inRingPlan(ring, px, pz, CAMERA_MARGIN))) return false;
     if (share !== -0.5 && share !== 0.5 && !clearSight(room, pose.position, view.target)) return false;
   }
   return true;
@@ -364,15 +429,23 @@ export function fitView(room: TourRoom, wanted: TourView, minY = ABOVE_CROWD): T
  * view will not fit, that view is fitted instead, and kept as it is only when
  * neither fits.
  *
- * - Front of house: by the wall the booth faces, looking back at the booth.
- * - Movers close: just downstage of the moving heads, at their height.
- * - Side: in from the wall to the booth's right, looking across the floor.
- * - DJ booth: behind the DJ and to one side, looking out over the room.
- * - Overhead: under the lid, looking down on the floor under the rig.
+ * - Front of house: over the crowd just downstage of the movers, looking back
+ *   at the booth with the rig over it.
+ * - Movers close: under the movers' trim off their left end, looking along
+ *   the rows to their middle.
+ * - Side: under the trim towards the wall to the booth's right, looking
+ *   across the floor at the rig from the floor to the truss.
+ * - DJ booth: behind the DJ and to one side, looking out over the room and up
+ *   into the rig.
+ * - Overhead: under the lid, well off to one side, looking down at about 50
+ *   degrees on the floor under the rig.
  */
 export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallback: TourView[]): TourView[] {
   const c = centre(rig);
-  const top = Math.max(rig.max[1], 2);
+  // The height the movers hang at (the rig's top when it has none), and the
+  // height the views that look across the rig stand at, clear under it.
+  const trim = movers.max[1];
+  const underTruss = Math.max(ABOVE_CROWD, trim - UNDER_TRUSS);
   // A room with no booth is taken to have one upstage of the rig, facing downstage.
   const booth: TourBooth = room.booth ?? {
     x: c[0], z: rig.min[2], faceX: 0, faceZ: 1, width: 4, deskTopY: 1, baseY: 0,
@@ -386,58 +459,82 @@ export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallb
   const behind = reachToWall(room, booth.x, booth.z, -fx, -fz);
   const ceilingOver = (x: number, z: number) => room.ceilingAt(x, z);
 
-  // Front of house: a metre in from the wall facing the booth, looking at the
-  // booth front, the decks and whatever is lit over them.
-  const fohOut = Math.max(2, ahead - 1);
+  const m = centre(movers);
+  const moverHalfAcross = Math.max(halfAlong(movers, rx, rz), 1);
+  const moverHalfDeep = Math.max(halfAlong(movers, fx, fz), 0.5);
+
+  // Front of house: over the crowd a metre and a half downstage of the
+  // movers (at least 8 m out, never nearer the wall than a metre), looking
+  // back at the booth. The target is raised to half the trim so the rows
+  // over the floor are in the top of the frame, not cut off by it. From the
+  // far wall, as before, the booth was a speck 24 m off.
+  const moverFront = (m[0] - booth.x) * fx + (m[2] - booth.z) * fz + moverHalfDeep;
+  const fohOut = Math.max(2, Math.min(ahead - 1, Math.max(moverFront + 1.5, 8)));
   const fohX = booth.x + fx * fohOut;
   const fohZ = booth.z + fz * fohOut;
+  const fohLook = Math.max(booth.deskTopY + 1.2, trim * 0.5);
   const foh: TourView = {
     name: 'Front of house',
-    position: [fohX, Math.min(Math.max(ABOVE_CROWD, booth.deskTopY + 3), ceilingOver(fohX, fohZ) - 1), fohZ],
-    target: [booth.x + fx * 0.5, booth.deskTopY + 1.2, booth.z + fz * 0.5],
+    position: [
+      fohX,
+      Math.min(Math.max(ABOVE_CROWD, booth.deskTopY + 3, fohLook + 0.5), ceilingOver(fohX, fohZ) - 1),
+      fohZ,
+    ],
+    target: [booth.x + fx * 0.5, fohLook, booth.z + fz * 0.5],
   };
 
-  // Movers: downstage of them and a little to the left, at the height they hang.
-  const m = centre(movers);
-  const moverWidth = Math.max(movers.max[0] - movers.min[0], 2);
-  const moverDepth = Math.max(movers.max[2] - movers.min[2], 1);
-  const moverOut = moverDepth / 2 + 2.5;
-  const moverAt: Vec3 = [
-    m[0] + fx * moverOut - rx * moverWidth * 0.3,
-    movers.max[1] + 0.3,
-    m[2] + fz * moverOut - rz * moverWidth * 0.3,
-  ];
-  const moversView: TourView = { name: 'Movers close', position: moverAt, target: [m[0], movers.min[1] - 0.8, m[2]] };
+  // Movers close: under the trim, a metre and a half off the movers' left
+  // end and a little upstage of their middle, looking along the rows at the
+  // middle of them, near level. Off to the side, it is not a second front of
+  // house; under the trim, no row lies across the lens.
+  const moversView: TourView = {
+    name: 'Movers close',
+    position: [
+      m[0] - rx * (moverHalfAcross + 1.5) - fx * moverHalfDeep * 0.6,
+      underTruss,
+      m[2] - rz * (moverHalfAcross + 1.5) - fz * moverHalfDeep * 0.6,
+    ],
+    target: [m[0], underTruss - 0.3, m[2]],
+  };
 
-  // Side: a metre in from the wall to the booth's right, across the middle of the floor.
-  const floorMid: Vec3 = [c[0], 1, c[2]];
+  // Side: under the trim towards the wall to the booth's right, looking at
+  // the middle of the rig at half the trim, so the floor and the truss are
+  // both in frame (looking at the floor, the rig was off the top).
   const sideOut = Math.max(2, reachToWall(room, c[0], c[2], rx, rz) - 1);
   const side: TourView = {
     name: 'Side',
-    position: [c[0] + rx * sideOut + fx * 1.5, Math.max(ABOVE_CROWD, top * 0.6), c[2] + rz * sideOut + fz * 1.5],
-    target: floorMid,
+    position: [c[0] + rx * sideOut, underTruss, c[2] + rz * sideOut],
+    target: [c[0], trim * 0.5, c[2]],
   };
 
-  // DJ booth: as far behind the front face as the wall behind allows, a
-  // metre to the DJ's right and over head height, looking out over the floor.
-  const back = Math.max(0.3, Math.min(behind - 0.3, 1.5));
+  // DJ booth: just behind the front face, a metre to the DJ's right and over
+  // their head (under a wall hung behind the booth), looking out over the
+  // floor nearly level, so the rows over the floor are in frame and not just
+  // the crowd.
+  const back = Math.max(0.3, Math.min(behind - 0.6, 0.7));
   const out = 0.375 + 0.35 * ahead;
+  const djY = booth.baseY + 2.4;
   const dj: TourView = {
     name: 'DJ booth',
-    position: [booth.x - fx * back + rx * 1.1, booth.baseY + 2.2, booth.z - fz * back + rz * 1.1],
-    target: [booth.x + fx * out, 1.2, booth.z + fz * out],
+    position: [booth.x - fx * back + rx * 1.1, djY, booth.z - fz * back + rz * 1.1],
+    target: [booth.x + fx * out, Math.min(djY - 0.2, Math.max(1.2, trim * 0.45)), booth.z + fz * out],
     // Near the DJ and the walls: a smaller sway.
     orbit: ORBIT_HALF_ANGLE / 2,
   };
 
-  // Overhead: under the lid, to the booth's left of the middle of the floor,
-  // looking down at it (off the pole, so the controls never flip).
-  const overX = c[0] - rx * 2.5;
-  const overZ = c[2] - rz * 2.5;
+  // Overhead: under the lid to the booth's left, out from the middle of the
+  // floor by eight tenths of the height, so it looks down at about 50 degrees
+  // and takes in the floor round the middle. Straight over, as before, it saw
+  // a few metres of floor between two trusses just under the lens. The truss
+  // is still not far under it, so it sways half as far.
+  const overOut = Math.max(2.5, 0.8 * (ceilingOver(c[0], c[2]) - 0.8));
+  const overX = c[0] - rx * overOut;
+  const overZ = c[2] - rz * overOut;
   const overhead: TourView = {
     name: 'Overhead',
     position: [overX, ceilingOver(overX, overZ) - 0.8, overZ],
     target: [c[0], 0, c[2]],
+    orbit: ORBIT_HALF_ANGLE / 2,
   };
 
   const byName = new Map(fallback.map((view) => [view.name, view]));

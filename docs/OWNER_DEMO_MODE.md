@@ -48,15 +48,17 @@ A rig with a room shell (the LIV Miami demo rig has one: dome, balcony,
 DJ booth, rear stage, LED walls), shown with the venue on, gets views
 placed in that room. The camera stays at least 35 cm clear of every wall,
 the floor, the ceiling or dome, the booth, the risers and the balcony, and
-nothing solid stands between it and what it looks at.
+nothing solid stands between it and what it looks at. It never stands over
+or under the balcony at any height, so the soffit or the deck never fills
+the frame.
 
 | View | Where the camera is | What it looks at |
 | --- | --- | --- |
-| Front of house | A metre in from the wall the booth faces, above the crowd | The booth front, the decks and the light over them |
-| Movers close | Just downstage of the moving heads, a little to one side, at their height | The middle of the moving heads, just below them |
-| Side | A metre in from the wall to the booth's right | The middle of the dance floor |
-| DJ booth | Behind the DJ and to their right, above head height (smaller sway) | Out over the room |
-| Overhead | Just under the ceiling or dome, to one side of the middle | The floor under the rig |
+| Front of house | Over the crowd, 1.5 m downstage of the movers (at least 8 m from the booth, a metre clear of the wall) | The booth front, at half the trim height, so the rows over the floor are in the top of the frame |
+| Movers close | 2 m under the movers' trim, 1.5 m off the left end of the rows, a little upstage | Along the rows to the middle of the movers, near level |
+| Side | 2 m under the trim, towards the wall to the booth's right | The middle of the rig at half the trim: floor and truss both in frame |
+| DJ booth | Just behind the DJ and to their right, 2.4 m over the booth floor (smaller sway) | Out over the room nearly level, so the rows are in frame |
+| Overhead | Just under the ceiling or dome, out from the middle by 0.8 of the height (smaller sway) | The floor under the rig, about 50 degrees down |
 
 Where a room view can't fit, the camera moves up or down a little, then
 closer to its target, until it does. Failing that, the tour uses the
@@ -70,7 +72,8 @@ The maths is in `frontend/src/components/demo/tourViews.ts` and
 `roomForTour.ts`, tested in `src/__tests__/roomTourViews.test.ts` with a
 LIV-shaped room.
 
-**Screen check: not done yet.** Nobody has looked at these views on screen.
+**Screen check:** the first stills were reviewed by eye and the views
+changed (see Still review below). The changed views have not been shot yet.
 
 ## Showcase looks
 
@@ -114,4 +117,35 @@ the overlay (a test counts visualizer renders across ticks).
 - How: a scratch backend on port 8100 (no auth, scratch database, DMX output off, Art-Net only to 127.0.0.1:16454) and Vite on port 5190, then headless Chrome at 1920x1080 on http://127.0.0.1:5190/demo. The LIV Miami approximate rig is the default demo rig, so an empty database shows it.
 - Dev-only pin: in a dev build, ?tourView=<id> holds the camera on one view with no orbit (ids: front-of-house, movers-close, side, dj-booth, overhead). Production builds ignore it.
 - Result: /demo renders the LIV room (side walls, truss, crowd, stage/booth) with the overlay top left (rig name, section and BPM, Camera tour, Play demo track, Showcase looks) and Fullscreen/Exit top right; the overlay does not cover the room. With no audio input and no demo track the rig sits in Breakdown and the beams are dark, so a demo should start with Play demo track on.
-- Stills of all five pinned views were taken (each a different, non-empty frame by file size) but not yet reviewed by eye; that review and any fixes are still open.
+- Stills of all five pinned views were taken (each a different, non-empty frame by file size); they are reviewed below.
+
+## Still review (Nov 28 2026)
+
+The six stills from the screen check (`.grok-team-shots/`, LIV Miami
+approximate rig, 1920x1080, no audio so the beams are dark) were looked at
+one by one for framing. Each fix is locked in by a test in
+`src/__tests__/roomTourViews.test.ts`, which also gained `frameOf`, a pure
+helper that says where a point lands on a 50 degree 16:9 screen.
+
+| Still | What it showed | What changed |
+| --- | --- | --- |
+| front-of-house | Camera at the far wall *under the balcony*: the balcony's edge and soffit cut a dark band across the middle of the frame, and the booth was a speck 24 m away. | No camera stands over or under the balcony at any height. Front of house now stands 1.5 m downstage of the movers (z about 9 in LIV, over the open floor, about 21 m from the booth) and looks at half the trim height, so the booth is in the middle and the rows over the floor fill the top. |
+| movers-close | Camera level with the truss (6.8 m, chords at 6.7 m) from the back: the nearest truss lay across the top third, the rows edge on, the booth and LED walls the main subject. | Camera 2 m under the trim, 1.5 m off the left end of the rows and a little upstage, looking along the rows at the middle of the movers. The movers' middle is centred across and in the upper half; no truss on screen is nearer than 2.5 m. |
+| side | Camera fitted up *over the balcony* at truss height: the balcony deck filled the bottom left, and it looked down at the floor, so the rig was off the top. | Kept off the balcony's plan, it is brought in to about 9.3 m from the middle, 2 m under the trim, looking at half the trim: floor and movers both on screen. |
+| dj-booth | Behind the DJ looking down at the crowd: crowd filled the frame, the rows were cut off at the top, the decks not in frame. | Camera at 2.4 m over the booth floor, just behind the front face, looking out nearly level: the movers' middle is on screen (was on the top edge). The decks are still not in frame (below). |
+| overhead | Straight down from 1.2 m over the truss: two trusses filled the frame with a strip of floor between. | Out from the middle by 0.8 of the height (6.6 m in LIV), looking down at about 50 degrees: the floor 6 m past the middle and 6 m to each side is on screen, and the trusses are above the top of the frame. Half the sway, as the truss is still close under it. |
+| overlay | Not a tour view: the visualizer's default camera (outside the back wall) before the tour eased in. The overlay sat top left over dark wall and did not cover the rig. The black band at the bottom is past the end of the floor, seen from outside the room. | Nothing: the tour eases in from there in 3.5 s. |
+
+What the stills could not settle, or what is still open:
+
+- The new views were worked out from the room's numbers and the tests, not
+  shot. Retake the five `?tourView=` stills to confirm them.
+- **DJ booth:** the booth is 1.3 m deep against the back wall. From behind
+  the DJ the decks are always under the bottom of the frame, and from the
+  end of the booth the speaker stacks are in the way. The view shows the
+  room and the rig from the booth, not the decks.
+- **Overhead:** under a 9.1 m dome with the truss at 6.7 m, no camera in the
+  room is high enough to look down on the whole rig. The view is of the floor
+  under it, where the beams land, so it needs the beams on (Play demo track).
+- Light output, colour and beams could not be judged: the rig was in
+  Breakdown with no audio.

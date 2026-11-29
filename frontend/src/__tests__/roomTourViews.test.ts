@@ -3,8 +3,8 @@
 // fallback to the fixture-based views. Pure maths, no WebGL.
 import { describe, expect, it } from 'vitest';
 import {
-  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, boxRoom, domeLidAt, insideRoom, orbit, rigTourBounds,
-  pinnedTourIndex, roomTourViews, tourPose, tourViewId, tourViews, viewFits,
+  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, boxRoom, domeLidAt, frameOf, inRingPlan, insideRoom, orbit,
+  rigTourBounds, pinnedTourIndex, roomTourViews, tourPose, tourViewId, tourViews, viewFits,
 } from '../components/demo/tourViews';
 import type { TourDome, TourFixture, TourRoom, TourView, Vec3 } from '../components/demo/tourViews';
 import { tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
@@ -74,6 +74,35 @@ function inShell(room: TourRoom, p: Vec3): boolean {
 function byName(views: TourView[]): Record<string, TourView> {
   return Object.fromEntries(views.map((v) => [v.name, v]));
 }
+
+/** Points over every truss row's box, a quarter metre apart. */
+function trussPoints(scene: SceneRoom): Vec3[] {
+  const points: Vec3[] = [];
+  for (const row of scene.trussRows) {
+    for (let x = row.xMin; x <= row.xMax + 1e-9; x += 0.25) {
+      for (const y of [row.chordY, row.chordY + 0.3]) {
+        for (const dz of [-0.2, 0.2]) points.push([x, y, row.z + dz]);
+      }
+    }
+  }
+  return points;
+}
+
+/** Whether a point is on screen in a view. */
+function onScreen(view: TourView, p: Vec3): boolean {
+  const f = frameOf(view, p);
+  return f !== null && Math.abs(f.x) <= 1 && Math.abs(f.y) <= 1;
+}
+
+/** The view's poses at both ends of its orbit and in the middle. */
+function orbitEnds(view: TourView): TourView[] {
+  const half = view.orbit ?? 0.14;
+  return [-1, 0, 1].map((share) => ({ ...view, ...orbit(view, half * share) }));
+}
+
+// The LIV test room's middle of the movers and its booth front.
+const MOVERS_MIDDLE: Vec3 = [0, 6.5, 0];
+const BOOTH_FRONT: Vec3 = [0, 1.25, -12.2];
 
 // ---------------------------------------------------------------------------
 
@@ -152,46 +181,150 @@ describe('room tour views of the LIV-shaped room', () => {
     expect(EASE_MS).toBeLessThan(HOLD_MS);
   });
 
-  it('puts front of house at the far side looking back at the booth', () => {
+  // --- Still review, Nov 28 2026: one test per thing the stills showed wrong.
+
+  it('keeps every camera off the balcony\'s plan, over it or under it, all through its orbit', () => {
+    // Front of house stood under the balcony (its soffit across the frame) and
+    // the side view over it (its deck filling the bottom left).
+    for (const view of views) {
+      const half = view.orbit ?? 0.14;
+      for (let i = 0; i <= 20; i += 1) {
+        const [x, , z] = orbit(view, half * (-1 + i / 10)).position;
+        expect(room.rings.some((ring) => inRingPlan(ring, x, z, CAMERA_MARGIN))).toBe(false);
+      }
+    }
+  });
+
+  it('never has a truss across the lens: none on screen nearer than 2.5 m', () => {
+    // Movers close stood level with the truss, the nearest row filling the
+    // top third. Overhead is checked by its own angle below: it looks down
+    // past the truss, which runs just under it.
+    const truss = trussPoints(scene);
+    for (const view of views.filter((each) => each.name !== 'Overhead')) {
+      for (const pose of orbitEnds(view)) {
+        for (const p of truss) {
+          if (onScreen(pose, p)) expect(frameOf(pose, p)!.distance).toBeGreaterThan(2.5);
+        }
+      }
+    }
+  });
+
+  it('puts front of house over the open floor, the booth in the middle and the rig over it', () => {
     const foh = v['Front of house'];
-    expect(foh.position[2]).toBeGreaterThan(10);
+    // In from the balcony's inner edge (10 m) and downstage of the movers (7.5 m)...
+    expect(foh.position[2]).toBeGreaterThan(7.5);
+    expect(foh.position[2]).toBeLessThan(10 - CAMERA_MARGIN);
     expect(Math.abs(foh.position[0])).toBeLessThan(1);
+    expect(foh.position[1]).toBeGreaterThanOrEqual(ABOVE_CROWD);
+    // ...looking back at the booth: its front sits in the middle of the frame...
     expect(Math.abs(foh.target[2] - -12.2)).toBeLessThan(1);
+    const booth = frameOf(foh, BOOTH_FRONT)!;
+    expect(Math.abs(booth.x)).toBeLessThan(0.1);
+    expect(Math.abs(booth.y)).toBeLessThan(0.35);
+    // ...no further off than about 21 m (it was 24.7 m from the far wall)...
+    expect(booth.distance).toBeGreaterThan(12);
+    expect(booth.distance).toBeLessThan(22.5);
+    // ...and the middle of the movers in the top half of the frame.
+    const rows = frameOf(foh, MOVERS_MIDDLE)!;
+    expect(rows.y).toBeGreaterThan(0);
+    expect(rows.y).toBeLessThan(0.9);
     // The fixture tour's front of house is well outside this room.
     const outside = byName(fromFixtures)['Front of house'];
     expect(room.clearance(outside.position[0], outside.position[2])).toBeLessThan(0);
   });
 
-  it('frames the movers from just downstage, looking at their middle', () => {
+  it('frames the movers from under the trim off their end, their middle in the middle of the frame', () => {
     const m = v['Movers close'];
     expect(m.target[0]).toBeCloseTo(0);
-    expect(m.target[1]).toBeCloseTo(6.5 - 0.8);
     expect(m.target[2]).toBeCloseTo(0);
-    expect(m.position[1]).toBeGreaterThan(6.5);
+    // Clear under the truss (chord at 6.7), not level with it as before.
+    expect(m.position[1]).toBeLessThanOrEqual(6.7 - 2);
+    expect(m.position[1]).toBeGreaterThanOrEqual(ABOVE_CROWD);
+    // Off the left end of the rows (they run to x = -9), not a second front of house.
+    expect(m.position[0]).toBeLessThan(-9);
+    for (const pose of orbitEnds(m)) {
+      const middle = frameOf(pose, MOVERS_MIDDLE)!;
+      expect(Math.abs(middle.x)).toBeLessThan(0.1);
+      expect(middle.y).toBeGreaterThan(0);
+      expect(middle.y).toBeLessThan(0.7);
+      expect(middle.distance).toBeGreaterThan(6);
+      expect(middle.distance).toBeLessThan(13);
+    }
   });
 
-  it('puts the side view just in from the wall to the booth\'s right', () => {
+  it('frames the side view from floor to truss across the middle of the rig', () => {
     const s = v.Side;
-    expect(s.position[0]).toBeGreaterThan(10);
-    expect(s.position[0]).toBeLessThan(13.5 - CAMERA_MARGIN);
-    expect(s.target[1]).toBeCloseTo(1);
+    // Towards the wall to the booth's right, short of the balcony's inner edge.
+    expect(s.position[0]).toBeGreaterThan(7);
+    expect(s.position[0]).toBeLessThan(10 - CAMERA_MARGIN);
+    expect(s.position[1]).toBeLessThanOrEqual(6.7 - 2);
+    // At half the trim, not at the floor, which left the rig off the top.
+    expect(s.target[1]).toBeCloseTo(6.5 / 2);
+    for (const pose of orbitEnds(s)) {
+      for (const p of [MOVERS_MIDDLE, [0, 0, 0] as Vec3]) {
+        const f = frameOf(pose, p)!;
+        expect(Math.abs(f.x)).toBeLessThan(0.3);
+        expect(Math.abs(f.y)).toBeLessThan(0.9);
+      }
+    }
   });
 
-  it('puts the DJ booth view by the booth, over head height, looking out at the room', () => {
+  it('puts the DJ booth view by the booth, over head height, looking out at the room and the rig', () => {
     const dj = v['DJ booth'];
     expect(Math.hypot(dj.position[0], dj.position[2] - -12.2)).toBeLessThan(2.5);
     expect(dj.position[1]).toBeGreaterThan(0.3 + 1.9);
     expect(dj.target[2]).toBeGreaterThan(dj.position[2] + 5);
     expect(dj.orbit).toBeLessThan(0.14);
+    // Nearly level, so the middle of the movers is on screen, not cut off at the
+    // top edge as it was looking down at the crowd.
+    for (const pose of orbitEnds(dj)) {
+      const middle = frameOf(pose, MOVERS_MIDDLE)!;
+      expect(Math.abs(middle.x)).toBeLessThan(0.2);
+      expect(middle.y).toBeGreaterThan(0);
+      expect(middle.y).toBeLessThan(0.85);
+    }
   });
 
-  it('puts overhead just under the lid, off the pole, looking at the floor', () => {
+  it('puts overhead just under the lid, well off to one side, looking down at about 50 degrees', () => {
     const o = v.Overhead;
     const under = room.ceilingAt(o.position[0], o.position[2]) - o.position[1];
     expect(under).toBeGreaterThan(CAMERA_MARGIN);
     expect(under).toBeLessThan(1.5);
     expect(o.target[1]).toBe(0);
-    expect(Math.hypot(o.position[0] - o.target[0], o.position[2] - o.target[2])).toBeGreaterThan(0.5);
+    // Straight over (73 degrees down), it saw a strip of floor between two trusses.
+    const out = Math.hypot(o.position[0] - o.target[0], o.position[2] - o.target[2]);
+    const down = (Math.atan2(o.position[1] - o.target[1], out) * 180) / Math.PI;
+    expect(down).toBeGreaterThan(40);
+    expect(down).toBeLessThan(60);
+    // The floor 6 m past the middle and 6 m to either side is on screen.
+    const [cx, , cz] = o.target;
+    const ax = (o.target[0] - o.position[0]) / out;
+    const az = (o.target[2] - o.position[2]) / out;
+    for (const pose of orbitEnds(o)) {
+      expect(onScreen(pose, [cx + ax * 6, 0, cz + az * 6])).toBe(true);
+      expect(onScreen(pose, [cx - az * 6, 0, cz + ax * 6])).toBe(true);
+      expect(onScreen(pose, [cx + az * 6, 0, cz - ax * 6])).toBe(true);
+    }
+  });
+});
+
+describe('frameOf', () => {
+  const view: TourView = { name: 'test', position: [0, 2, 10], target: [0, 2, 0] };
+  it('puts the target in the middle, right to the right and up to the top', () => {
+    const middle = frameOf(view, [0, 2, 0])!;
+    expect(middle.x).toBeCloseTo(0);
+    expect(middle.y).toBeCloseTo(0);
+    expect(middle.distance).toBeCloseTo(10);
+    expect(frameOf(view, [1, 2, 0])!.x).toBeGreaterThan(0);
+    expect(frameOf(view, [0, 3, 0])!.y).toBeGreaterThan(0);
+  });
+  it('puts the frame\'s edges at half the 50 degree height and the 16:9 width', () => {
+    const tan = Math.tan((25 * Math.PI) / 180);
+    expect(frameOf(view, [0, 2 + 10 * tan, 0])!.y).toBeCloseTo(1);
+    expect(frameOf(view, [10 * tan * (16 / 9), 2, 0])!.x).toBeCloseTo(1);
+  });
+  it('gives null for a point behind the camera', () => {
+    expect(frameOf(view, [0, 2, 12])).toBeNull();
   });
 });
 
