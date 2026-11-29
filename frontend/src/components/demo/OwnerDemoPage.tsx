@@ -18,6 +18,10 @@ import RigVisualizer from '../rig/RigVisualizer';
 import CameraTour from './CameraTour';
 import OverlayReadings from './OverlayReadings';
 import { useLookShowcase } from './useLookShowcase';
+import ClipRecorderControl from './ClipRecorderControl';
+import { useClipRecorder } from './useClipRecorder';
+import { clipOverlayLines } from './clipRecorder';
+import { useDMXStore } from '../../stores/dmxStore';
 import { demoTrackApi } from '../../services/api';
 import type { DemoTrackStatus } from '../../services/api';
 import { audioWebSocket } from '../../services/websocket';
@@ -93,6 +97,21 @@ export default function OwnerDemoPage() {
   const getBpm = useCallback(() => live.current.bpm, []);
   const showcaseLook = useLookShowcase(showcaseOn, getBpm);
 
+  // Record clip: the 3D canvas (and the overlay text, burned in) to a WebM
+  // file in the browser. The demo track plays on the backend, so the browser
+  // has no audio of it to mix in: clips are video only.
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const overlayParts = useRef({ rigName: '', venue: '', look: '' });
+  const getCanvas = useCallback(() => pageRef.current?.querySelector('canvas') ?? null, []);
+  const getOverlayLines = useCallback(() => clipOverlayLines({
+    ...overlayParts.current,
+    section: sectionLabel(useDMXStore.getState().proLighting.section),
+    bpm: live.current.bpm,
+  }), []);
+  const getRigName = useCallback(() => overlayParts.current.rigName, []);
+  const recorder = useClipRecorder({ getCanvas, getOverlayLines, getRigName });
+  const { isRecording, stop: stopRecording } = recorder;
+
   // Fullscreen and leaving.
   const doc = document as unknown as FullscreenDoc;
   const [fullscreen, setFullscreen] = useState(Boolean(doc.fullscreenElement));
@@ -122,6 +141,10 @@ export default function OwnerDemoPage() {
       if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
         flipFullscreen();
+      } else if (event.key === 'Escape' && isRecording()) {
+        // Esc while recording stops the clip and stays, so it can be downloaded.
+        event.preventDefault();
+        stopRecording();
       } else if (event.key === 'Escape' && !document.fullscreenElement) {
         // In fullscreen the browser takes Esc to leave fullscreen first.
         leave();
@@ -129,13 +152,14 @@ export default function OwnerDemoPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [flipFullscreen, leave]);
+  }, [flipFullscreen, leave, isRecording, stopRecording]);
 
   const venue = rig?.venue && rig.venue !== rig.name ? rig.venue : null;
   const trackSection = track?.playing ? sectionLabel(track.section) : '';
+  overlayParts.current = { rigName: rig?.name ?? '', venue: venue ?? '', look: showcaseLook ? sectionLabel(showcaseLook) : '' };
 
   return (
-    <Box sx={{ position: 'fixed', inset: 0, bgcolor: '#000', zIndex: 1300 }} data-testid="owner-demo">
+    <Box sx={{ position: 'fixed', inset: 0, bgcolor: '#000', zIndex: 1300 }} data-testid="owner-demo" ref={pageRef}>
       <DemoVisualizer chromeless onRigLoaded={setRig} sceneExtras={sceneExtras} />
 
       <Box
@@ -176,6 +200,7 @@ export default function OwnerDemoPage() {
             label="Showcase looks"
           />
         </Box>
+        <ClipRecorderControl recorder={recorder} hasAudio={false} />
         {trackError && <Typography variant="caption" color="error.light">{trackError}</Typography>}
         <Typography variant="caption" component="div" sx={{ mt: 0.5, opacity: 0.7 }}>
           Press F for fullscreen, Esc to exit
