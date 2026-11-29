@@ -104,14 +104,17 @@ def pdfium_pages(content: bytes) -> Tuple[List[str], List[bool]]:
         texts: List[str] = []
         drawn: List[bool] = []
         for index in range(len(document)):
-            page = document[index]
-            textpage = page.get_textpage()
             try:
-                texts.append(textpage.get_text_range() or "")
-                drawn.append(next(iter(page.get_objects(max_depth=1)), None) is not None)
-            finally:
-                textpage.close()
-                page.close()
+                page = document[index]
+                textpage = page.get_textpage()
+                try:
+                    texts.append(textpage.get_text_range() or "")
+                    drawn.append(next(iter(page.get_objects(max_depth=1)), None) is not None)
+                finally:
+                    textpage.close()
+                    page.close()
+            except Exception as e:
+                raise VenueImportError(f"Page {index + 1} of the PDF could not be read: {e}")
         return texts, drawn
     finally:
         document.close()
@@ -123,15 +126,16 @@ def render_pages(content: bytes, pages: List[int], dpi: int = RENDER_DPI) -> Lis
     images: List[bytes] = []
     try:
         for index in pages:
-            page = document[index]
             try:
-                image = page.render(scale=dpi / 72).to_pil()
+                page = document[index]
+                try:
+                    image = page.render(scale=dpi / 72).to_pil()
+                finally:
+                    page.close()
+                buffer = io.BytesIO()
+                image.convert("RGB").save(buffer, format="PNG")
             except Exception as e:
                 raise VenueImportError(f"Page {index + 1} of the PDF could not be drawn for OCR: {e}")
-            finally:
-                page.close()
-            buffer = io.BytesIO()
-            image.convert("RGB").save(buffer, format="PNG")
             images.append(buffer.getvalue())
         return images
     finally:

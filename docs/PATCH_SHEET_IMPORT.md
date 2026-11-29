@@ -27,8 +27,8 @@ cd backend
 pip install -r requirements-ocr.txt
 ```
 
-This adds six packages (rapidocr-onnxruntime, onnxruntime, shapely, pyclipper,
-protobuf, flatbuffers) and upgrades none: numpy, OpenCV, Pillow and PyYAML from
+This adds seven packages (rapidocr-onnxruntime, onnxruntime, shapely, pyclipper,
+protobuf, flatbuffers, and pypdfium2 for scanned PDFs) and upgrades none: numpy, OpenCV, Pillow and PyYAML from
 `requirements.txt` already satisfy it. Then restart the server. Without the engine, a photo is refused with a 400
 that gives this install line, and every other format still imports.
 `GET /api/import/patch-sheet/templates` reports `reads.image` true once the

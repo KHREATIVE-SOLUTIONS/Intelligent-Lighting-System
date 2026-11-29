@@ -6,10 +6,11 @@
 #   pip install -r requirements-ocr.txt
 #
 # Into the backend venv this adds rapidocr-onnxruntime, onnxruntime (~17 MB),
-# shapely, pyclipper, protobuf and flatbuffers (pip --dry-run, 2026-11-29). It
-# upgrades nothing: numpy, opencv-python, Pillow and PyYAML already satisfy it.
+# shapely, pyclipper, protobuf, flatbuffers and pypdfium2 (~4 MB) (pip --dry-run,
+# 2026-11-29). It upgrades nothing: numpy, opencv-python, Pillow and PyYAML
+# already satisfy it.
 rapidocr-onnxruntime>=1.4,<2
 # Scanned PDFs: each page with no text layer is drawn to an image locally and read
 # by the same OCR as a photo. pypdfium2 is PDFium (the PDF engine in Chrome) as a
-# self-contained wheel (~3 MB, no dependencies, Apache-2.0/BSD-3-Clause).
-pypdfium2>=4.20,<6
+# self-contained wheel (no dependencies, Apache-2.0/BSD-3-Clause). Tested with 5.15.
+pypdfium2>=5,<6
