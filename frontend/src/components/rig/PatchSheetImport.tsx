@@ -238,7 +238,9 @@ export default function PatchSheetImport({ onImported }: PatchSheetImportProps) 
             variant="contained"
             startIcon={<UploadIcon />}
             onClick={importSheet}
-            disabled={busy || preview.summary.importable === 0 || done !== null}
+            // The count is from the uncorrected read: after fixing a misread a photo's
+            // table may well be importable, and the server says why if it is not.
+            disabled={busy || done !== null || (!preview.ocr && preview.summary.importable === 0)}
           >
             {preview.ocr ? 'Import corrected table as new rig' : 'Import as new rig'}
           </Button>

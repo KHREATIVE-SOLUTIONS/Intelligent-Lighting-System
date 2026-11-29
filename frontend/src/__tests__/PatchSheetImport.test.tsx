@@ -103,6 +103,20 @@ describe('PatchSheetImport', () => {
     expect(screen.getByText(/marked unconfirmed/)).toBeTruthy();
   });
 
+  it('lets a photo nothing could be patched from be corrected and imported', async () => {
+    api.previewPatchSheet.mockResolvedValue({
+      ...PHOTO_PREVIEW,
+      summary: { fixtures: 2, importable: 0, not_importable: 2 },
+    });
+    render(<PatchSheetImport />);
+    fireEvent.change(screen.getByTestId('patch-sheet-photo'), {
+      target: { files: [new File(['jpeg'], 'sheet.jpg', { type: 'image/jpeg' })] },
+    });
+    await flush();
+    const button = screen.getByRole('button', { name: /Import corrected table/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+  });
+
   it('sends a CSV sheet back as it is, with no OCR table', async () => {
     api.previewPatchSheet.mockResolvedValue({ ...PHOTO_PREVIEW, format: 'csv', ocr: null });
     render(<PatchSheetImport />);
