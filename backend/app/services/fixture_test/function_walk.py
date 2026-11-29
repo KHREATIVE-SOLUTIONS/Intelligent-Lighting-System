@@ -75,6 +75,7 @@ from app.services.fixture_test.setup_check import (
     channel_type,
     let_task_begin,
     patch_signature,
+    stop_fixture_tests,
 )
 
 logger = logging.getLogger(__name__)
@@ -914,6 +915,9 @@ class WalkRunner:
                         retry=base is not None)
             self.current = walk
             try:
+                # Before anything is parked or taken: a fixture test lit now
+                # would be taken for the show and put back when the walk ends.
+                await stop_fixture_tests(service)
                 if others == OTHERS_DARK:
                     # Every universe the walk will light, parked now, so the
                     # room is dark from the first step to the last.
@@ -1099,6 +1103,10 @@ class WalkRunner:
             # Any other test on this fixture would write over the walk.
             if walk.task is None or service.active_tests.get(fixture.fixture_id) is not walk.task:
                 await service.stop_test(fixture.fixture_id)
+        if new:
+            # Back from the summary takes again, and a fixture test may have
+            # been started in between: it must hand its light back first.
+            await stop_fixture_tests(service)
         if new and walk.others == OTHERS_DARK:
             walk.suspension.suspend(app_state, sorted({f.universe for f in new}))
         elif walk.others == OTHERS_CURRENT:

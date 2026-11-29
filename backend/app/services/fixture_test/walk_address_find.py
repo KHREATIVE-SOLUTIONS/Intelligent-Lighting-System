@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.fixture_test import function_walk as fw
-from app.services.fixture_test.setup_check import ShowSuspension, let_task_begin
+from app.services.fixture_test.setup_check import ShowSuspension, let_task_begin, stop_fixture_tests
 from app.services.fixture_test.walk_mode_fix import address_label, collisions, footprint_label
 from app.services.rig.patching_service import fixture_rows
 

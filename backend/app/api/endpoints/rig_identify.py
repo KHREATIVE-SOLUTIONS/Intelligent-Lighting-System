@@ -61,6 +61,7 @@ from app.services.fixture_test.walk_address_find import address_finder
 from app.services.fixture_test.setup_check import (
     ShowSuspension,
     setup_hold,
+    stop_fixture_tests,
 )
 
 logger = logging.getLogger(__name__)
@@ -1108,6 +1109,8 @@ async def start_walkthrough(
     _sessions[session.session_id] = session
 
     try:
+        # A fixture test lit now would be parked as part of the show.
+        await stop_fixture_tests(service)
         _suspend_show_output(session, request)
         await _start_flash(session, service)
     except Exception:

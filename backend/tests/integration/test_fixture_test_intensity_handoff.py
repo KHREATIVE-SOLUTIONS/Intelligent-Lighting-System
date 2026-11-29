@@ -90,3 +90,92 @@ async def test_a_zero_limit_refuses_the_test(client: AsyncClient, sample_rig_dat
     assert refused.status_code == 409 and "intensity limit" in refused.json()["detail"]
     await asyncio.sleep(0.05)
     assert max(_slots(dmx_state)) == 0 and not _active()
+
+
+# ---------------------------------------------------------------------------
+# Back to the show, as a walk's fixture goes back
+# ---------------------------------------------------------------------------
+
+SHOW = 33  # what the show was sending before the test
+WHITE = [255] * 5
+
+
+async def _ended(timeout=2.0):
+    for _ in range(int(timeout / 0.02)):
+        if not _active():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the test never ended")
+
+
+async def test_a_stopped_identify_gives_the_slots_back_to_the_show(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    dmx_state.get_universe(0).data = [SHOW] * 512
+
+    assert (await _identify(client, rig_id, ids[0])).status_code == 200
+    assert await _first_write(dmx_state) == WHITE
+    # The show's next frame: everything it says, except the identified fixture.
+    engine._dmx_callback(0, [77] * 512)
+    data = dmx_state.get_universe(0).data
+    assert data[:5] == WHITE and data[20:30] == [77] * 10, "the show painted over the Identify"
+
+    await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[0]}/test/stop")
+    assert _slots(dmx_state, 1, 5) == [SHOW] * 5, "the fixture did not go back to the show"
+    assert engine._dmx_callback == dmx_state.write_universe, "the show's callback was not put back"
+    assert not _active()
+
+
+async def test_an_identify_that_runs_out_gives_the_slots_back(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    from app.services.fixture_test import fixture_test_service as fts
+
+    monkeypatch.setattr(fts, "IDENTIFY_HOLD_S", 0.1)
+    rig_id, ids = await _rig(client, sample_rig_data)
+    dmx_state.get_universe(0).data = [SHOW] * 512
+    assert (await _identify(client, rig_id, ids[0])).status_code == 200
+    await _first_write(dmx_state)
+    await _ended()
+    assert _slots(dmx_state, 1, 5) == [SHOW] * 5
+
+
+async def test_a_walk_started_during_an_identify_never_restores_its_white(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    """Identify on one light, a dark walk on another: the walk parks the room with no white in it."""
+    rig_id, ids = await _rig(client, sample_rig_data, count=2)
+    app.state.effects_engine = FakeEngine(dmx_state.write_universe)
+    dmx_state.get_universe(0).data = [SHOW] * 512
+    assert (await _identify(client, rig_id, ids[1])).status_code == 200
+    assert await _first_write(dmx_state, 21) == WHITE
+
+    await _start(client, rig_id, fixture_id=ids[0])
+    assert ids[1] not in _active(), "the Identify kept running under the walk"
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+
+    assert _slots(dmx_state, 21, 5) == [SHOW] * 5, "the walk put the Identify's white back"
+    assert _slots(dmx_state, 1, 5) == [SHOW] * 5
+
+
+async def test_a_walk_started_right_after_an_identify_hands_back_the_show(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    """The walk leaving the show on captures the show's slots, not the Identify's leftovers."""
+    from app.services.fixture_test import fixture_test_service as fts
+
+    monkeypatch.setattr(fts, "IDENTIFY_HOLD_S", 0.1)
+    rig_id, ids = await _rig(client, sample_rig_data)
+    app.state.effects_engine = FakeEngine(dmx_state.write_universe)
+    dmx_state.get_universe(0).data = [SHOW] * 512
+    assert (await _identify(client, rig_id, ids[0])).status_code == 200
+    await _first_write(dmx_state)
+    await _ended()
+
+    await _start(client, rig_id, fixture_id=ids[0], others="current")
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+    slots = _slots(dmx_state, 1, 5)
+    assert slots != WHITE and slots == [SHOW] * 5, f"the walk restored {slots}, not the show"
