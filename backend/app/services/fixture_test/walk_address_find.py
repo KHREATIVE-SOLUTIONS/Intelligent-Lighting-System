@@ -377,6 +377,7 @@ class AddressFinder:
         if candidate is None:
             return
         universe, address = candidate["universe"], candidate["dmx_address"]
+        await stop_fixture_tests(service)
         find.suspension.suspend(app_state, [universe])
         find.lit = (universe, address)
         await service._set_fixture_channels(universe, address, find.values)

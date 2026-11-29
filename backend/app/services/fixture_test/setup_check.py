@@ -405,6 +405,19 @@ class ShowSuspension:
 # ---------------------------------------------------------------------------
 
 
+async def stop_fixture_tests(service: Any) -> None:
+    """End every fixture test (Identify and the rest) before parking the show.
+
+    A fixture test takes its fixture's slots off the show and puts back what
+    the show was sending. Parked while one is lit, the show this puts back
+    later would carry the test's white; and the test, wrapped inside it,
+    would hand the show a callback that is no longer there.
+    """
+    stop = getattr(service, "stop_fixture_tests", None)
+    if callable(stop):
+        await stop()
+
+
 async def let_task_begin(task: Optional[asyncio.Task], still_held: Callable[[], bool],
                          release: Callable[[], Awaitable[None]]) -> None:
     """Await straight after a task that holds output is made and registered.
@@ -488,6 +501,7 @@ class SetupCheckHold:
             if hold is None:
                 # Any other test on this fixture would zero it from under us.
                 await service.stop_test(fixture_id)
+                await stop_fixture_tests(service)
                 hold = Hold(rig_id=rig_id, fixture_id=fixture_id, label=label,
                             universe=universe, dmx_address=dmx_address,
                             channel_count=channel_count, values=dict(values),

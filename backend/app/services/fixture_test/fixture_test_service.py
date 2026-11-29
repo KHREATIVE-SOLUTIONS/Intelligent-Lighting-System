@@ -8,10 +8,12 @@ for individual fixtures using actual DMX output.
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Any, Tuple
 
 from app.models.fixture import ChannelType
 from app.services.dmx.channel_ranges import channel_type_name, resolve_channel_ranges
+from app.services.fixture_test.function_walk import ShowOverlay
 from app.services.fixture_test.setup_check import output_block_reason
 
 logger = logging.getLogger(__name__)
@@ -40,6 +42,48 @@ class FixtureTestService:
     def __init__(self, dmx_controller):
         self.dmx = dmx_controller
         self.active_tests: Dict[int, asyncio.Task] = {}  # rig_fixture_id -> task
+        # The tests run_test started (active_tests also holds the walk's and
+        # the setup check's tasks, which stop_fixture_tests must not end).
+        self._own_tests: Dict[int, asyncio.Task] = {}
+        # The walk's hand-off, one for every test this service runs: one, so
+        # tests on several fixtures at once never wrap the show's callback
+        # inside each other. rig_fixture_id -> the footprint it took.
+        self.overlay = ShowOverlay()
+        self._taken: Dict[int, Tuple[int, int, int]] = {}
+
+    def _take_slots(self, rig_fixture_id: int, app_state: Any,
+                    universe: int, base_address: int, channel_count: int) -> None:
+        """Take the fixture's slots off the show, as a walk that leaves the show on does."""
+        if app_state is None:
+            app_state = SimpleNamespace(dmx_controller=self.dmx, effects_engine=None)
+        self.overlay.take(app_state, universe, base_address, channel_count)
+        self.overlay.targets[(universe, base_address)] = {}
+        self._taken[rig_fixture_id] = (universe, base_address, channel_count)
+
+    def _give_slots_back(self, rig_fixture_id: int) -> None:
+        """The fixture's slots back as the show had them; the show's callback back when none is taken."""
+        footprint = self._taken.pop(rig_fixture_id, None)
+        if footprint is not None:
+            self.overlay.give_back(*footprint)
+        if not self._taken:
+            self.overlay.resume()
+
+    async def stop_fixture_tests(self) -> None:
+        """End every test run_test started, each giving its fixture back.
+
+        Called by everything that parks the show (the walk, a setup check,
+        Find address, the walkthrough) before it does: parked while a test
+        was lit, the show it put back afterwards would have the test's light in it.
+        """
+        for rig_fixture_id, task in list(self._own_tests.items()):
+            if self.active_tests.get(rig_fixture_id) is task:
+                self.active_tests.pop(rig_fixture_id, None)
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     def _build_channel_map(self, mode_channels: List[Any]) -> Dict[str, int]:
         """Build a map of channel_type -> 0-indexed DMX offset.
@@ -121,7 +165,13 @@ class FixtureTestService:
         """Set a single channel on the fixture."""
         channel = base_address + offset  # base_address is 1-indexed DMX
         if 1 <= channel <= 512:
-            await self.dmx.set_channel(universe, channel, max(0, min(255, value)))
+            value = max(0, min(255, value))
+            # A slot a test has taken: the show's frames carry it too, or
+            # the next one would paint over the test.
+            target = self.overlay.targets.get((universe, base_address))
+            if target is not None:
+                target[offset] = value
+            await self.dmx.set_channel(universe, channel, value)
 
     async def _set_fixture_channels(
         self,
@@ -334,8 +384,10 @@ class FixtureTestService:
         async def _run():
             # The first write is inside this body, never before the task is
             # made: a task a /test/stop cancels before it begins has lit
-            # nothing, so it needs no let_task_begin (see setup_check).
+            # nothing, so it needs no let_task_begin (see setup_check). The
+            # take is in here too: a task that never began took nothing.
             try:
+                self._take_slots(rig_fixture_id, app_state, universe, base_address, channel_count)
                 await func(universe, base_address, ch_map, channel_count, open_values, level)
             except asyncio.CancelledError:
                 pass  # stopped: zeroed below
@@ -345,17 +397,27 @@ class FixtureTestService:
                 logger.exception("Fixture test on %s failed - zeroing the fixture", rig_fixture_id)
             finally:
                 # However it ends (done, stopped, blocked or failed), nothing
-                # it lit stays on the wire.
+                # it lit stays on the wire: the slots go back to what the show
+                # was sending, by the walk's rule (ShowOverlay.give_back:
+                # zeroed when the universe was made for the test).
                 try:
-                    await self._zero_fixture(universe, base_address, channel_count)
+                    self._give_slots_back(rig_fixture_id)
                 except Exception:
-                    logger.exception("Could not zero fixture %s after its test", rig_fixture_id)
+                    logger.exception("Could not give fixture %s back after its test - zeroing it",
+                                     rig_fixture_id)
+                    try:
+                        await self._zero_fixture(universe, base_address, channel_count)
+                    except Exception:
+                        logger.exception("Could not zero fixture %s after its test", rig_fixture_id)
                 finally:
                     if self.active_tests.get(rig_fixture_id) is asyncio.current_task():
                         self.active_tests.pop(rig_fixture_id, None)
+                    if self._own_tests.get(rig_fixture_id) is asyncio.current_task():
+                        self._own_tests.pop(rig_fixture_id, None)
 
         task = asyncio.create_task(_run())
         self.active_tests[rig_fixture_id] = task
+        self._own_tests[rig_fixture_id] = task
 
     async def stop_test(self, rig_fixture_id: int):
         """Stop an active test for a fixture."""
