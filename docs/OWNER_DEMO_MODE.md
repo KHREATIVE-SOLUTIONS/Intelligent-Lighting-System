@@ -100,6 +100,61 @@ API: `GET /api/effects/looks` lists the library and the look running now;
 and with `{"name": null}` releases the hold and puts back the look from before.
 Both need an operator login when auth is on.
 
+## Record a clip
+
+To send a venue owner a taste before a visit, record a short clip of the
+demo view and send them the file.
+
+1. Switch **Play demo track** on (or have live music coming in), so the beams
+   are lit. Leave **Camera tour** on for a moving camera.
+2. Pick the length under the overlay: **15 s**, **30 s** (the default) or **60 s**.
+3. Leave **Show overlay in clip** ticked to have the rig and venue name, the
+   section, the BPM and the look written into the top left of the clip.
+   Untick it for the bare 3D view.
+4. Press **Record clip**. A red **REC** dot shows the time left. It stops by
+   itself at the chosen length; **Stop** or **Esc** ends it early.
+5. Press **Download clip** to save it. The file is named
+   `ils-demo-<rig name>-<YYYYMMDD-HHMM>.webm` (letters, digits, `-` and `_`
+   only, local time). **Discard** throws it away. Recording again replaces it.
+
+What to know:
+
+- **Video only.** The demo track plays on the PC running the backend, not in
+  the browser, so the browser has no sound to record. The control says
+  "Video only - the demo track plays on the PC". Add music in a video editor
+  if the owner should hear it. (The recorder can mix in a sound track the
+  browser plays itself; nothing on this page does yet.)
+- **Format.** WebM, 30 frames a second, VP9 where the browser has it, else
+  VP8, else whatever WebM it offers. Chrome, Edge and Firefox play it; on a
+  Mac or iPhone Safari may not, so send an MP4 made from it if the owner
+  uses one.
+- **Nothing is uploaded.** The clip stays in this browser tab until you
+  download it. No backend call is made, and no light output is touched.
+- **When it stops.** At the chosen length, on Stop, on Esc (Esc while
+  recording stops the clip and stays on the page so it can be downloaded;
+  press Esc again to leave), when the 3D view loses its WebGL context or
+  leaves the page, and when the tab is hidden (the browser stops drawing
+  frames then). Leaving demo mode while recording stops the recorder and
+  throws the clip away. In fullscreen the browser takes Esc to leave
+  fullscreen, and the recording carries on: use Stop there.
+- **Overlay in clip.** The 3D frame is copied onto a 2D canvas just after
+  each frame is drawn (three-fiber's `addAfterEffect`), the overlay text is
+  drawn over it, and that canvas is what is recorded, scaled to at most
+  1920 px wide. The buttons and the REC dot are not in the clip. If the
+  browser has no 2D canvas, the clip is the bare 3D view and the REC line
+  says "Overlay not in clip".
+- **Disabled.** A browser with no MediaRecorder, no canvas capture or no
+  WebM recording shows the control greyed out with the reason under it.
+- **Performance.** The REC countdown ticks in its own small component; the
+  page re-renders only when recording starts and stops, and the memoized 3D
+  view not at all (a test counts visualizer renders across REC ticks).
+
+The logic is in `frontend/src/components/demo/clipRecorder.ts` (WebM type,
+file name, support check and one recording session with every way it can
+end), `useClipRecorder.ts` (React state) and `ClipRecorderControl.tsx`,
+tested in `src/__tests__/clipRecorder.test.ts` and
+`src/__tests__/OwnerDemoClipRecord.test.tsx` with stand-in recorders.
+
 ## Performance
 
 The overlay's readings update four times a second. Only the small readings
