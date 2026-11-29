@@ -78,6 +78,13 @@ import { FocusTargetMarkers } from './previs/FocusTargetMarkers';
 import FocusTargets3dToggle from './previs/FocusTargets3dToggle';
 import useFocusTargets3d from './previs/useFocusTargets3d';
 import type { FocusMarker } from '../../utils/focusPresets';
+import { FixturePicker } from './previs/FixturePicker';
+import type { PickPoint } from './previs/fixturePick';
+import { WalkStatusMarkers } from './previs/WalkStatusMarkers';
+import { WALK_LEGEND, WALK_STATUS_COLOR, WALK_STATUS_WORDS } from './previs/walkTint';
+import type { FixtureWalkStatus } from './previs/walkTint';
+import useWalkStatuses from './previs/useWalkStatuses';
+import FixtureActions3d from './FixtureActions3d';
 
 type BeamDebugSnapshot = {
   fixtureId: number;
@@ -895,8 +902,14 @@ function Scene({
   move,
   stagePlot = null,
   focusTargets = NO_FOCUS_TARGETS,
+  walkOverlay = null,
+  pickEnabled = false,
 }: {
   rig: Rig;
+  /** The walk status overlay's colours by fixture id, or null with the overlay off. */
+  walkOverlay?: Map<number, FixtureWalkStatus> | null;
+  /** Whether a click on a fixture opens its card (off in Move fixtures mode). */
+  pickEnabled?: boolean;
   /** The calibrated stage plot to lay on the floor, or null. */
   stagePlot?: StagePlotFloorProps | null;
   /** The focus presets' target points to mark (docs/FOCUS_PRESETS.md); empty with the toggle off. */
@@ -1057,6 +1070,20 @@ function Scene({
     }) : []),
     [rig, venue, moving]
   );
+  // Where each housing is drawn, for picking a fixture with a click and for
+  // the walk status markers. Worked out with the rig, not per frame.
+  const pickPoints = useMemo<PickPoint[]>(
+    () => (rig.fixtures || []).map((fixture) => {
+      const mount = venue.mounts.get(fixture.id);
+      return {
+        id: fixture.id,
+        x: fixture.position_x,
+        y: fixture.position_y + (mount?.type === 'stand' ? mount.lift : 0),
+        z: fixture.position_z,
+      };
+    }),
+    [rig, venue]
+  );
   const dragLimits = useMemo(() => positionLimits(rig), [rig]);
   const dragSnapLines = useMemo(() => snapLines(rig.room_shell), [rig.room_shell]);
 
@@ -1178,6 +1205,12 @@ function Scene({
 
       {/* Where the focus presets aim; never hit, so dragging goes through them. */}
       {focusTargets.length > 0 && <FocusTargetMarkers markers={focusTargets} />}
+
+      {/* The walk status overlay: a tinted shell round each housing; beams untouched. */}
+      {walkOverlay && <WalkStatusMarkers points={pickPoints} statuses={walkOverlay} />}
+
+      {/* A click on a fixture opens its card; on empty space, closes it. */}
+      <FixturePicker points={pickPoints} enabled={pickEnabled} />
 
       {/* Move fixtures mode: pick one up and put it down somewhere else */}
       {move && (
@@ -1694,6 +1727,22 @@ export default function RigVisualizer() {
   );
   const canSnap = useMemo(() => snapLines(rig?.room_shell).length > 0, [rig?.room_shell]);
 
+  // --- Fixture card and walk status overlay (docs/FUNCTION_WALK.md, From the 3D view) ---
+  // A rig stored on the box: the demo rig (id 0) has no walks and no patch to fix.
+  // The live view drawing a patched rig is that stored rig, so it counts.
+  const storedRigId = rig && rig.id > 0 ? rig.id : null;
+  const walkStatus = useWalkStatuses(storedRigId);
+  const [walkOverlayOn, setWalkOverlayOn] = useState(false);
+  const canvasBoxRef = useRef<HTMLDivElement>(null);
+  const refreshWalk = walkStatus.refresh;
+  const fixtureChanged = useCallback(() => {
+    refreshWalk();
+    // A fix changes the patch: draw the rig as it now is.
+    if (id) void refreshRig();
+    else void demoRigFollower.follow();
+  }, [refreshWalk, id, refreshRig, demoRigFollower]);
+  useEffect(() => setWalkOverlayOn(false), [storedRigId]);
+
   if (loading) {
     return <Typography>Loading visualizer...</Typography>;
   }
@@ -1780,6 +1829,21 @@ export default function RigVisualizer() {
         </ButtonGroup>
         <StagePlot3dToggle status={stagePlot.status} on={stagePlot.on} onChange={stagePlot.setOn} />
         <FocusTargets3dToggle available={focusTargets.available} on={focusTargets.on} onChange={focusTargets.setOn} />
+        {storedRigId !== null && (
+          <Tooltip describeChild title="Tint each fixture by its latest function walk. Only the marker changes; nothing is sent.">
+            <Button
+              size="small"
+              variant={walkOverlayOn ? 'contained' : 'outlined'}
+              aria-pressed={walkOverlayOn}
+              onClick={() => {
+                if (!walkOverlayOn) refreshWalk();
+                setWalkOverlayOn((on) => !on);
+              }}
+            >
+              Walk status
+            </Button>
+          </Tooltip>
+        )}
         {/* The rig on screen, written out for a desk or a visualiser. */}
         {isDemo ? (
           rig.venue && demoPresets.some((d) => d.name === rig.venue) && (
@@ -1848,7 +1912,7 @@ export default function RigVisualizer() {
       </Box>
 
       {/* 3D Canvas */}
-      <Box sx={{ flexGrow: 1, bgcolor: '#000', borderRadius: 2, overflow: 'hidden' }}>
+      <Box ref={canvasBoxRef} sx={{ flexGrow: 1, bgcolor: '#000', borderRadius: 2, overflow: 'hidden', position: 'relative' }}>
         <Canvas
           shadows
           gl={{
@@ -1871,8 +1935,47 @@ export default function RigVisualizer() {
             move={sceneMove}
             stagePlot={stagePlot.floor}
             focusTargets={focusTargets.markers}
+            walkOverlay={walkOverlayOn && storedRigId !== null ? walkStatus.statuses : null}
+            pickEnabled={!(moveMode && !isDemo)}
           />
         </Canvas>
+        {walkOverlayOn && storedRigId !== null && (
+          <Box
+            data-testid="walk-status-legend"
+            sx={{
+              position: 'absolute', left: 8, bottom: 8, px: 1, py: 0.5, borderRadius: 1,
+              bgcolor: 'rgba(0,0,0,0.7)', display: 'flex', gap: 1.25, flexWrap: 'wrap', pointerEvents: 'none',
+            }}
+          >
+            {WALK_LEGEND.map((status) => (
+              <Box key={status} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Box
+                  sx={{
+                    width: 10, height: 10, borderRadius: '50%', bgcolor: WALK_STATUS_COLOR[status],
+                    opacity: status === 'stale' ? 0.35 : 1,
+                    border: status === 'stale' ? '1px dashed #bdbdbd' : 'none',
+                  }}
+                />
+                <Typography variant="caption" sx={{ color: '#e0e0e0' }}>
+                  {status === 'stale' ? 'Stale (dim)' : WALK_STATUS_WORDS[status]}
+                </Typography>
+              </Box>
+            ))}
+            {walkStatus.failed && (
+              <Typography variant="caption" sx={{ color: '#ffb300' }}>Walk results could not be read</Typography>
+            )}
+          </Box>
+        )}
+        <FixtureActions3d
+          rig={rig}
+          stored={storedRigId !== null}
+          summary={walkStatus.summary}
+          statuses={walkStatus.statuses}
+          walkFailed={walkStatus.failed}
+          viewRef={canvasBoxRef}
+          onRefreshWalk={refreshWalk}
+          onChanged={fixtureChanged}
+        />
       </Box>
 
       {/* Beam debug overlay to separate control jitter from render jitter */}
