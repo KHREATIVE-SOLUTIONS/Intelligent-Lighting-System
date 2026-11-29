@@ -19,9 +19,11 @@ import {
   FIX_LOCATE,
   FIX_READDRESS,
   FIX_SET_MODES,
+  fixtureImportPath,
   fixturesText,
   headline,
   locateLabel,
+  missingTypeText,
   modeReasonText,
   sortedChecks,
 } from '../../utils/readiness';
@@ -395,6 +397,50 @@ export default function ReadinessDialog({
     );
   };
 
+  /**
+   * A fixture the venue patch named has no profile: what it was called, and links to
+   * the Fixture Library with its OFL or GDTF import open. A new tab, so the rig editor
+   * and this panel stay as they are; Check again afterwards.
+   */
+  const renderImportProfile = (check: ReadinessCheck) => {
+    const types = check.missing_types ?? [];
+    if (types.length === 0) return null;
+    return (
+      <Box data-testid="readiness-import-profile" sx={{ mt: 0.75, ml: 7.5 }}>
+        <Typography variant="body2" sx={{ mb: 0.5 }}>
+          The venue patch called {types.length === 1 ? 'it' : 'them'}:
+        </Typography>
+        <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+          {types.slice(0, PLAN_SHOWN).map((t) => (
+            <li key={t.type}>
+              <Typography variant="body2" data-testid="readiness-missing-type">{missingTypeText(t)}</Typography>
+            </li>
+          ))}
+        </Box>
+        {types.length > PLAN_SHOWN && (
+          <Typography variant="body2">and {types.length - PLAN_SHOWN} more.</Typography>
+        )}
+        <Typography variant="body2" sx={{ mt: 0.5 }}>
+          Download its profile from Open Fixture Library or GDTF Share, import it, then Check again.
+        </Typography>
+        <Box sx={{ display: 'flex', gap: 1, mt: 0.75 }}>
+          <Button
+            size="small" variant="outlined" component="a" href={fixtureImportPath('ofl')}
+            target="_blank" rel="noopener" data-testid="readiness-import-ofl"
+          >
+            Import OFL file
+          </Button>
+          <Button
+            size="small" variant="outlined" component="a" href={fixtureImportPath('gdtf')}
+            target="_blank" rel="noopener" data-testid="readiness-import-gdtf"
+          >
+            Import GDTF file
+          </Button>
+        </Box>
+      </Box>
+    );
+  };
+
   const renderCheck = (check: ReadinessCheck) => {
     const chip = CHIP[check.status];
     const count = fixturesText(check);
@@ -421,6 +467,7 @@ export default function ReadinessDialog({
             {button}
           </Box>
         )}
+        {renderImportProfile(check)}
         {asking === FIX_AUTO_GROUPS && check.fix === FIX_AUTO_GROUPS && renderGroupsAsk()}
         {asking === FIX_READDRESS && check.fix === FIX_READDRESS && renderReaddressPlan()}
         {asking === FIX_SET_MODES && check.fix === FIX_SET_MODES && renderSetModesPlan()}

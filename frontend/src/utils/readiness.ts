@@ -16,6 +16,18 @@ export interface ReadinessCheck {
   fixture_count: number;
   /** The fix the backend offers for this check, e.g. "auto-groups". */
   fix: string | null;
+  /**
+   * Profiles check only: each fixture type the venue patch named that has no
+   * profile in the library, with its fixtures. Empty or absent when every fixture has one.
+   */
+  missing_types?: MissingType[];
+}
+
+export interface MissingType {
+  /** The type as the venue file named it, e.g. "Robe MegaPointe": what to download. */
+  type: string;
+  fixture_ids: number[];
+  fixture_count: number;
 }
 
 export interface ReadinessReport {
@@ -132,6 +144,16 @@ export const FIX_AUTO_GROUPS = 'auto-groups';
 export const FIX_READDRESS = 'readdress';
 export const FIX_SET_MODES = 'set-modes';
 export const FIX_LOCATE = 'locate';
+/** Links only: the Fixture Library opens its OFL or GDTF import (FixtureLibrary reads ?import=). */
+export const FIX_IMPORT_PROFILE = 'import-profile';
+
+/** The Fixture Library page with that import dialog open on load. */
+export const fixtureImportPath = (kind: 'ofl' | 'gdtf') => `/fixtures?import=${kind}`;
+
+/** "Robe MegaPointe (2 fixtures)". */
+export function missingTypeText(t: MissingType): string {
+  return `${t.type} (${t.fixture_count} ${t.fixture_count === 1 ? 'fixture' : 'fixtures'})`;
+}
 
 export const readinessPath = (rigId: number) => `/rigs/${rigId}/readiness`;
 export const autoGroupsPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/auto-groups`;
