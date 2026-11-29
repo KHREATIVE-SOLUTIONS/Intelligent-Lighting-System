@@ -7,6 +7,7 @@ Endpoints for DMX/ArtNet control operations.
 
 import asyncio
 import ipaddress
+import time
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ from app.schemas.dmx import (
     DMXFixtureState, DMXSceneState,
     DMXCueCommand, DMXBlackoutCommand,
 )
-from app.services.dmx import artnet_discovery, artnet_target
+from app.services.dmx import artnet_discovery, artnet_target, universe_check
 
 router = APIRouter()
 
@@ -32,6 +33,88 @@ def _get_discovery_lock() -> asyncio.Lock:
     if _discovery_lock is None:
         _discovery_lock = asyncio.Lock()
     return _discovery_lock
+
+
+async def _scan(request: Request, timeout: float) -> artnet_discovery.DiscoveryResult:
+    """One ArtPoll scan, kept on app.state for the universe check.
+
+    The raw nodes are kept, not their mapped universes: the check maps them
+    again against the engine's Net/Sub-Net as they are when it runs.
+    """
+    async with _get_discovery_lock():
+        try:
+            result = await asyncio.to_thread(artnet_discovery.discover_nodes, timeout)
+        except OSError as e:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not open a network socket for Art-Net discovery: {e}",
+            )
+    request.app.state.artnet_last_scan = {"nodes": list(result.nodes), "at": time.time()}
+    return result
+
+
+def last_scan(app_state) -> Optional[dict]:
+    """What the last discovery scan heard, or None when none has run."""
+    scan = getattr(app_state, "artnet_last_scan", None)
+    return scan if isinstance(scan, dict) else None
+
+
+def live_patch_counts(app_state) -> dict:
+    """universe -> fixtures for the rig the engine is running now."""
+    manager = getattr(app_state, "fixture_manager", None)
+    if manager is None:
+        engine = getattr(app_state, "effects_engine", None)
+        manager = getattr(engine, "fixtures", None)
+    fixtures = getattr(manager, "fixtures", None) or {}
+    values = fixtures.values() if isinstance(fixtures, dict) else fixtures
+    return universe_check.patched_counts(getattr(f, "universe", 0) for f in values)
+
+
+def universe_check_for(app_state, patched: dict) -> dict:
+    """Compare ``patched`` with the current output target, from the last scan only."""
+    controller = getattr(app_state, "dmx_controller", None)
+    scan = last_scan(app_state)
+    result = universe_check.compare_universes(
+        patched,
+        target_ip=controller.target_ip if controller is not None else None,
+        nodes=scan["nodes"] if scan is not None else None,
+        net=controller.config.net if controller is not None else 0,
+        subnet=controller.config.subnet if controller is not None else 0,
+    )
+    result["scanned_at"] = scan["at"] if scan is not None else None
+    return result
+
+
+UNIVERSE_CHECK_MAX_SCAN = 2.0
+
+
+@router.get("/universe-check")
+async def get_universe_check(
+    request: Request,
+    scan: bool = Query(False, description="ArtPoll the network first (0.5-2 s) instead of using the last scan."),
+    timeout: float = Query(1.0, description="Listening time for scan=true, clamped to 0.5-2 s."),
+):
+    """The universes the live rig is patched on against what the output target node outputs.
+
+    Per universe: ``ok``, ``not_output_by_node`` or ``node_only`` (the node
+    outputs it, nothing is patched). ``off_by_one`` is set when every patched
+    universe is exactly one away from one the node outputs. ``status`` is
+    ``unknown`` with a ``reason`` for a broadcast target or a target that did
+    not answer the scan. Sends nothing but the ArtPoll of ``scan=true``; never DMX.
+    """
+    scan_warnings: list = []
+    if scan:
+        clamped = min(UNIVERSE_CHECK_MAX_SCAN, artnet_discovery.clamp_timeout(timeout))
+        found = await _scan(request, clamped)
+        scan_warnings = list(found.warnings)
+    result = universe_check_for(request.app.state, live_patch_counts(request.app.state))
+    live = getattr(request.app.state, "live_rig", None) or {}
+    result["rig"] = {
+        "id": live.get("id"), "name": live.get("name"), "demo": bool(live.get("demo", False)),
+    }
+    result["scanned"] = scan
+    result["scan_warnings"] = scan_warnings
+    return result
 
 
 @router.get("/artnet/discover")
@@ -57,15 +140,7 @@ async def discover_artnet_nodes(
     current_target = controller.target_ip if controller is not None else None
     driven = set(controller.active_universes) if controller is not None else set()
 
-    clamped = artnet_discovery.clamp_timeout(timeout)
-    async with _get_discovery_lock():
-        try:
-            result = await asyncio.to_thread(artnet_discovery.discover_nodes, clamped)
-        except OSError as e:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Could not open a network socket for Art-Net discovery: {e}",
-            )
+    result = await _scan(request, artnet_discovery.clamp_timeout(timeout))
 
     warnings = list(result.warnings)
     warnings.extend(artnet_discovery.map_universes(result.nodes, net, subnet))
