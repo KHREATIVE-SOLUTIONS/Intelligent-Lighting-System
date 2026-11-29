@@ -234,13 +234,17 @@ def walk_csv(walk: Dict[str, Any], numbers: Dict[Optional[int], int]) -> str:
             where["universe"] + 1 if where else "", where["dmx_address"] if where else "",
             (where.get("mode") or (f"mode id {where['mode_id']}" if where["mode_id"] else "")) if where else "",
         ]
-        steps = f["steps"] or [{"title": "", "result": walk_report.SUMMARY_NOT_WALKED, "note": None}]
+        # A fixture never walked (or a saved walk with no steps) still gets one row.
+        steps = f["steps"] or [{"title": "", "note": None,
+                                "result": f["outcome"] if f["walked"] else walk_report.SUMMARY_NOT_WALKED}]
         for step in steps:
             writer.writerow([cell(v) for v in head + [step["title"], step["result"], step["note"], f["fixture_id"]]])
     return out.getvalue()
 
 
-def _walk(rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, str]]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def _walk(
+    rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, str]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """The function walk summary, or None and why it could not be read."""
     try:
         return walk_report.walk_summary(rig, rows, mode_names), None
