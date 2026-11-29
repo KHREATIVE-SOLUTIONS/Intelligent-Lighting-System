@@ -60,6 +60,9 @@ import type {
   SetupCheckState,
 } from '../utils/fixtureSetupChecks';
 import type {
+  ModeChangePlan,
+  ModeCheck,
+  ModeUndoResult,
   WalkFixtureAnswer,
   WalkOthers,
   WalkPayload,
@@ -867,6 +870,26 @@ export const functionWalkApi = {
     return `${scheme}//${window.location.host}/ws/function-walk/${rigId}?walk_id=${encodeURIComponent(
       walkId
     )}&token=${encodeURIComponent(token)}`;
+  },
+
+  /** Check DMX mode: the profile's other modes, most likely to explain the failure first. Reads only. */
+  modeCheck: async (rigId: number, fixtureId: number): Promise<ModeCheck> => {
+    const response = await api.get(`${walkPath(rigId)}/mode-check/${fixtureId}`);
+    return response.data;
+  },
+
+  /** Set the picked mode (dryRun: only answer the plan). A change that would collide is refused (409). */
+  changeMode: async (rigId: number, fixtureId: number, modeId: number, dryRun: boolean): Promise<ModeChangePlan> => {
+    const response = await api.post(`${walkPath(rigId)}/mode-check/${fixtureId}/apply`, { mode_id: modeId }, {
+      params: dryRun ? { dry_run: true } : undefined,
+    });
+    return response.data;
+  },
+
+  /** Put back the mode the change replaced; refused (409) if the patch changed since. */
+  undoModeChange: async (rigId: number, undoToken: string): Promise<ModeUndoResult> => {
+    const response = await api.post(`${walkPath(rigId)}/mode-check/undo`, { undo_token: undoToken });
+    return response.data;
   },
 };
 

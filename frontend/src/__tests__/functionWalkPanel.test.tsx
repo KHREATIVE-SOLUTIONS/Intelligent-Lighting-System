@@ -11,6 +11,7 @@ import {
   releasedMessage,
   summaryLine,
   summaryRows,
+  type ModeChangePlan,
   type WalkPayload,
   type WalkResult,
   type WalkState,
@@ -28,6 +29,9 @@ vi.mock('../services/api', () => ({
     socketUrl: vi.fn(() => 'ws://test/ws/function-walk/3'),
     summary: vi.fn(),
     downloadSummaryCsv: vi.fn(),
+    modeCheck: vi.fn(),
+    changeMode: vi.fn(),
+    undoModeChange: vi.fn(),
   },
 }));
 
@@ -481,5 +485,183 @@ describe('PatchTable walk button', () => {
     render(<PatchTable fixtures={fixtures} setupChecks={[]} onCheckFixture={() => {}} onWalkFixture={onWalk} />);
     fireEvent.click(screen.getByTestId('patch-walk-7'));
     expect(onWalk).toHaveBeenCalledWith(7);
+  });
+});
+
+describe('Check DMX mode from a failed step', () => {
+  const CHECK = {
+    rig_id: 3,
+    fixture_id: 7,
+    label: 'Spot 1',
+    universe: 0,
+    dmx_address: 1,
+    current: { id: 11, name: '16ch', channel_count: 16 },
+    failed: [{ function: 'colour', titles: ['Colour: Red'] }],
+    next_fixture: null,
+    message: 'Pick the mode the unit is actually set to (check its display), then confirm.',
+    candidates: [
+      {
+        id: 12, name: '18ch', channel_count: 18, score: 5, likelihood: 'likely' as const,
+        reason: 'Colour failed, and in this mode the red channel is channel 9, not 7.',
+        evidence: [], collides: false, collisions: [], footprint: '1.001-018',
+      },
+      {
+        id: 13, name: '24ch', channel_count: 24, score: 5, likelihood: 'likely' as const,
+        reason: 'Would collide: Spot 1 would overlap Spot 2.',
+        evidence: [], collides: true,
+        collisions: [{ kind: 'overlap' as const, fixture_ids: [7, 8], names: ['Spot 1', 'Spot 2'], message: 'Spot 1 would overlap Spot 2.' }],
+        footprint: '1.001-024',
+      },
+    ],
+  };
+
+  const plan = (over: Partial<ModeChangePlan> = {}): ModeChangePlan => ({
+    rig_id: 3, dry_run: true, fixture_id: 7, label: 'Spot 1', universe: 0, dmx_address: 1,
+    before: { id: 11, name: '16ch', channel_count: 16, footprint: '1.001-016' },
+    after: { id: 12, name: '18ch', channel_count: 18, footprint: '1.001-018' },
+    collisions: [], refused: false, walk_goes_stale: true, undo: null,
+    message: 'Would set Spot 1 to 18ch (1.001-018).',
+    ...over,
+  });
+
+  const ended = () => walkAt(3, { status: 'complete', holding: false, step: null, fixture: null }, ['pass', 'fail', 'skip']);
+
+  const openSummary = async () => {
+    api.start.mockResolvedValue(payload(walkAt(2, {}, ['pass', 'fail', null])));
+    api.mark.mockResolvedValue(payload(ended()));
+    render(<FunctionWalkPanel rigId={3} target={target} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await flush();
+  };
+
+  const pick = async (modeId: number) => {
+    fireEvent.click(screen.getByTestId('function-walk-mode-check-7'));
+    await flush();
+    fireEvent.click(screen.getByTestId(`mode-check-candidate-${modeId}`));
+    fireEvent.click(screen.getByRole('button', { name: 'Review change' }));
+    await flush();
+  };
+
+  it('is offered on a failed step while the walk runs, and not before anything failed', async () => {
+    api.start.mockResolvedValue(payload(walkAt(0)));
+    api.mark.mockResolvedValueOnce(payload(walkAt(2, {}, ['pass', 'fail', null])));
+    render(<FunctionWalkPanel rigId={3} target={target} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    expect(screen.queryByTestId('function-walk-mode-checks')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fail' }));
+    await flush();
+    expect(screen.getByTestId('function-walk-mode-check-7').textContent).toBe('Check DMX mode');
+  });
+
+  it('lists the ranked modes with their reasons and changes nothing until confirmed', async () => {
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode.mockResolvedValueOnce(plan());
+    await openSummary();
+    fireEvent.click(screen.getByTestId('function-walk-mode-check-7'));
+    await flush();
+    expect(api.modeCheck).toHaveBeenCalledWith(3, 7);
+
+    const list = screen.getByTestId('mode-check-candidates');
+    expect(list.textContent).toContain('18ch (18 channels)');
+    expect(list.textContent).toContain('red channel is channel 9, not 7');
+    expect(list.textContent).toContain('Would collide');
+    expect(api.changeMode).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: 'Review change' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('mode-check-candidate-12'));
+    fireEvent.click(screen.getByRole('button', { name: 'Review change' }));
+    await flush();
+    // The review is a dry run.
+    expect(api.changeMode).toHaveBeenCalledWith(3, 7, 12, true);
+    expect(screen.getByTestId('mode-check-before').textContent).toBe('16ch (16 ch)');
+    expect(screen.getByTestId('mode-check-after').textContent).toBe('18ch (18 ch)');
+    expect(screen.getByTestId('mode-check-confirm').textContent).toContain('1.001-018');
+    expect(screen.getByTestId('mode-check-collisions').textContent).toContain('No address collisions');
+    expect(api.changeMode).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a change that would collide, with the reason', async () => {
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode.mockResolvedValueOnce(
+      plan({
+        after: { id: 13, name: '24ch', channel_count: 24, footprint: '1.001-024' },
+        refused: true,
+        collisions: CHECK.candidates[1].collisions,
+        message: 'Cannot set Spot 1 to 24ch: Spot 1 would overlap Spot 2. Nothing was changed.',
+      })
+    );
+    await openSummary();
+    await pick(13);
+    expect(screen.getByTestId('mode-check-refused').textContent).toContain('would overlap Spot 2');
+    expect((screen.getByRole('button', { name: 'Change mode' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('applies on confirm, offers Undo and Re-walk this fixture, and leaves it out of Retry failed', async () => {
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(plan({ dry_run: false, undo: { token: 'tok1', label: 'Undo mode change' }, message: 'Set Spot 1 to 18ch.' }));
+    api.undoModeChange.mockResolvedValue({ rig_id: 3, restored: [], message: 'Undid the mode change.' });
+    await openSummary();
+    expect(screen.getByRole('button', { name: 'Retry failed' })).toBeTruthy();
+
+    await pick(12);
+    fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
+    await flush();
+    expect(api.changeMode).toHaveBeenLastCalledWith(3, 7, 12, false);
+    expect(screen.getByTestId('mode-check-done').textContent).toContain('Set Spot 1 to 18ch.');
+    // Its old walk no longer counts, so Retry failed has nothing to retry for it.
+    expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(api.undoModeChange).toHaveBeenCalledWith(3, 'tok1');
+    expect(screen.getByTestId('mode-check-done').textContent).toContain('Undid the mode change.');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry failed' })).toBeTruthy();
+
+    api.start.mockResolvedValueOnce(payload(walkAt(0)));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-walk this fixture' }));
+    await flush();
+    expect(api.start).toHaveBeenLastCalledWith(3, { fixtureId: 7 }, 'dark');
+    expect(screen.getByRole('heading', { name: 'Intensity: full' })).toBeTruthy();
+  });
+
+  it('shows a refused undo without putting anything back', async () => {
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(plan({ dry_run: false, undo: { token: 'tok1', label: 'Undo mode change' } }));
+    api.undoModeChange.mockRejectedValue({
+      response: { data: { detail: { message: 'Cannot undo the mode change: Spot 1 has been re-patched since.' } } },
+    });
+    await openSummary();
+    await pick(12);
+    fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByTestId('mode-check-error').textContent).toContain('re-patched since');
+  });
+
+  it('stops a running walk before changing the mode', async () => {
+    api.start.mockResolvedValue(payload(walkAt(2, {}, ['pass', 'fail', null])));
+    api.stop.mockResolvedValue(payload(null, { stopped: true, summary: ended() }));
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(plan({ dry_run: false, undo: { token: 'tok1', label: 'Undo mode change' } }));
+    render(<FunctionWalkPanel rigId={3} target={target} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    await pick(12);
+    expect(screen.getByTestId('mode-check-collisions').textContent).toContain('running walk will be stopped first');
+    fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
+    await flush();
+    expect(api.stop).toHaveBeenCalledWith(3);
+    expect(api.stop.mock.invocationCallOrder[0]).toBeLessThan(api.changeMode.mock.invocationCallOrder[1]);
   });
 });

@@ -250,3 +250,85 @@ export function failedFunctions(walk: WalkState): Array<{ label: string; titles:
     .map((f) => ({ label: f.label, titles: f.steps.filter((s) => s.result === 'fail').map((s) => s.title) }))
     .filter((f) => f.titles.length > 0);
 }
+
+/** The same, with each fixture's id: the lights Check DMX mode is offered for. */
+export function failedFixtures(walk: WalkState): Array<{ fixture_id: number; label: string; titles: string[] }> {
+  return walk.results
+    .map((f) => ({
+      fixture_id: f.fixture_id,
+      label: f.label,
+      titles: f.steps.filter((s) => s.result === 'fail').map((s) => s.title),
+    }))
+    .filter((f) => f.titles.length > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Check DMX mode (GET/POST /rigs/{id}/function-walk/mode-check/...)
+// ---------------------------------------------------------------------------
+
+export interface ModeInfo {
+  id: number;
+  name: string;
+  channel_count: number;
+}
+
+export interface ModeCollision {
+  kind: 'overlap' | 'past_end';
+  fixture_ids: number[];
+  names: string[];
+  message: string;
+}
+
+export interface ModeCandidate extends ModeInfo {
+  score: number;
+  likelihood: 'likely' | 'possible' | 'unlikely';
+  /** One plain line: why this mode would (or would not) explain the failure. */
+  reason: string;
+  evidence: string[];
+  collides: boolean;
+  collisions: ModeCollision[];
+  footprint: string;
+}
+
+export interface ModeCheck {
+  rig_id: number;
+  fixture_id: number;
+  label: string;
+  universe: number;
+  dmx_address: number;
+  current: ModeInfo | null;
+  failed: Array<{ function: string; titles: string[] }>;
+  next_fixture: { id: number; name: string | null; address: string } | null;
+  /** Most likely first; a mode that would collide is last. */
+  candidates: ModeCandidate[];
+  message: string;
+}
+
+export interface ModeChangePlan {
+  rig_id: number;
+  dry_run: boolean;
+  fixture_id: number;
+  label: string;
+  universe: number;
+  dmx_address: number;
+  before: (ModeInfo & { footprint: string }) | null;
+  after: ModeInfo & { footprint: string };
+  collisions: ModeCollision[];
+  /** The change would collide, so it is refused. */
+  refused: boolean;
+  walk_goes_stale?: boolean;
+  undo: { token: string; label: string } | null;
+  message: string;
+}
+
+export interface ModeUndoResult {
+  rig_id: number;
+  restored: Array<{ id: number; name: string | null; from: { mode_id: number | null }; to: { mode_id: number | null } }>;
+  message: string;
+}
+
+export const LIKELIHOOD_LABEL: Record<ModeCandidate['likelihood'], string> = {
+  likely: 'Likely',
+  possible: 'Possible',
+  unlikely: 'Unlikely',
+};
