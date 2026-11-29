@@ -438,8 +438,9 @@ async def _profile_modes(db: AsyncSession, rf: RigFixture) -> List[FixtureMode]:
 
 
 def _walking(rig_id: int, fixture_id: int) -> bool:
+    """A walk with this light that is not let go: running, or finished but able to step Back into it."""
     walk = walk_runner.get(rig_id)
-    return (walk is not None and walk.status == fw.STATUS_RUNNING
+    return (walk is not None and walk.status != fw.STATUS_RELEASED
             and any(f.fixture_id == fixture_id for f in walk.fixtures))
 
 
@@ -492,7 +493,8 @@ async def apply_mode(rig_id: int, fixture_id: int, body: ModeChange,
                 "message": f"Would set {plan['label']} to {mode.name} ({plan['after']['footprint']})."}
     if _walking(rig_id, rf.id):
         raise HTTPException(status_code=409, detail=(
-            "A function walk with this light is running. Stop the walk first, then change the mode."))
+            "A function walk with this light is running (or finished but not stopped). "
+            "Stop the walk first, then change the mode."))
 
     token = uuid.uuid4().hex
     after_signature = setup_check.patch_signature(rf.universe, rf.dmx_address, mode.id)

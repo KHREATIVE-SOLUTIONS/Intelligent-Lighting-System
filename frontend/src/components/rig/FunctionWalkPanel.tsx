@@ -81,8 +81,18 @@ type Scope = 'fixture' | 'group' | 'rig';
 
 const errorText = (err: unknown, fallback: string): string => {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === 'string' && detail ? detail : fallback;
+  if (typeof detail === 'string' && detail) return detail;
+  const message = (detail as { message?: unknown } | undefined)?.message;
+  return typeof message === 'string' && message ? message : fallback;
 };
+
+/** A light whose DMX mode was changed from this panel: its earlier walk no longer counts. */
+interface ModeChange {
+  label: string;
+  modeName: string;
+  /** Spent by Undo, or null once undone elsewhere. */
+  token: string | null;
+}
 
 const RESULT_COLOR: Record<WalkResult, 'success' | 'error' | 'default'> = {
   pass: 'success',
@@ -115,7 +125,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   // Check DMX mode: the light being checked, and the lights whose mode was changed
   // (their walk no longer counts, so Retry failed leaves them to a full re-walk).
   const [modeTarget, setModeTarget] = useState<ModeCheckTarget | null>(null);
-  const [changedIds, setChangedIds] = useState<Set<number>>(new Set());
+  const [changes, setChanges] = useState<Record<number, ModeChange>>({});
   const answeredRef = useRef(false);
   const holdingRef = useRef(false);
   holdingRef.current = walk?.holding ?? false;
@@ -134,7 +144,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     // walk keeps one light at a time unless the operator chooses otherwise.
     setOrder(target?.scope ? 'step' : 'fixture');
     setModeTarget(null);
-    setChangedIds(new Set());
+    setChanges({});
     answeredRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -219,7 +229,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     let which: WalkTarget;
     if (only != null) which = { fixtureId: only };
     else if (retry && walk)
-      which = { fixtureIds: walk.results.map((f) => f.fixture_id).filter((id) => !changedIds.has(id)) };
+      which = { fixtureIds: walk.results.map((f) => f.fixture_id).filter((id) => !(id in changes)) };
     else if (scope === 'rig') which = { wholeRig: true };
     else if (scope === 'group' && group) which = { group };
     else if (target.fixtureId != null) which = { fixtureId: target.fixtureId };
@@ -237,6 +247,9 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
         ? await functionWalkApi.start(rigId, which, others, options)
         : await functionWalkApi.start(rigId, which, others);
       apply(payload);
+      // Walked again on the new mode: its answers count from here, and so do its failures.
+      const walked = new Set((payload.walk?.results ?? []).map((f) => f.fixture_id));
+      setChanges((c) => Object.fromEntries(Object.entries(c).filter(([id]) => !walked.has(Number(id)))));
       const passed = payload.passed_over ?? [];
       if (passed.length) {
         setNotice(`Left out: ${passed.map((p) => `${p.label} (${p.reason})`).join('; ')}`);
@@ -319,14 +332,31 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   };
 
   /** The mode was changed (or put back): the readiness view needs refreshing when the panel closes. */
-  const modeChanged = (id: number, changed: boolean) => {
+  const modeChanged = (id: number, change: { label: string; modeName: string; token: string | null } | null) => {
     answeredRef.current = true;
-    setChangedIds((s) => {
-      const next = new Set(s);
-      if (changed) next.add(id);
-      else next.delete(id);
+    setChanges((c) => {
+      const next = { ...c };
+      if (change) next[id] = change;
+      else delete next[id];
       return next;
     });
+  };
+
+  /** Undo from the panel's own row, so closing the dialog does not lose it. */
+  const undoChange = async (id: number) => {
+    const token = changes[id]?.token;
+    if (!token) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await functionWalkApi.undoModeChange(rigId, token);
+      modeChanged(id, null);
+      setNotice(result.message);
+    } catch (err) {
+      setError(errorText(err, 'Could not undo the mode change.'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** After a mode change: walk that light again, in full (its earlier answers no longer count). */
@@ -342,8 +372,40 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const many = (walk?.fixture_count ?? 0) > 1 || (walk === null && scope !== 'fixture');
   // A light whose mode was changed is left to Re-walk: its failure no longer counts, so a retry has nothing to retry.
   const anyFailed = walk
-    ? walk.results.some((f) => !changedIds.has(f.fixture_id) && f.steps.some((s) => s.result === 'fail'))
+    ? walk.results.some((f) => !(f.fixture_id in changes) && f.steps.some((s) => s.result === 'fail'))
     : false;
+
+  /** Each light whose mode was changed here: Undo, and Re-walk this fixture. */
+  const renderChanges = () => {
+    const ids = Object.keys(changes).map(Number);
+    if (!ids.length) return null;
+    return (
+      <Stack spacing={1} data-testid="function-walk-mode-changes">
+        {ids.map((id) => (
+          <Alert
+            key={id}
+            severity="info"
+            data-testid={`function-walk-mode-changed-${id}`}
+            action={
+              <Stack direction="row" spacing={0.5}>
+                {changes[id].token && (
+                  <Button size="small" disabled={busy} onClick={() => void undoChange(id)}>
+                    Undo
+                  </Button>
+                )}
+                <Button size="small" disabled={busy} onClick={() => rewalk(id)}>
+                  Re-walk this fixture
+                </Button>
+              </Stack>
+            }
+          >
+            {changes[id].label} is now patched in {changes[id].modeName}. Its earlier walk no longer counts: walk it
+            again.
+          </Alert>
+        ))}
+      </Stack>
+    );
+  };
 
   /** Check DMX mode, for each light with a failed step so far. Never changes anything by itself. */
   const renderModeChecks = (w: WalkState) => {
@@ -697,9 +759,17 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             ))
           )}
         {renderModeChecks(w)}
+        {renderChanges()}
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           {anyFailed && (
-            <Button variant="contained" color="warning" startIcon={<RetryIcon />} disabled={busy} onClick={() => void start(true)}>
+            <Button
+              variant="contained"
+              color="warning"
+              startIcon={<RetryIcon />}
+              disabled={busy}
+              onClick={() => void start(true)}
+              data-testid="function-walk-retry"
+            >
               Retry failed
             </Button>
           )}
@@ -792,7 +862,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
           <ModeCheckDialog
             rigId={rigId}
             target={modeTarget}
-            walkRunning={running}
+            walkRunning={walk !== null && walk.status !== 'released'}
             onStopWalk={stop}
             onClose={() => setModeTarget(null)}
             onChanged={modeChanged}

@@ -199,8 +199,10 @@ confirm.
    back, if the light has been re-patched since (universe, address or mode) or another fix
    has replaced the undo. Readiness **Undo** takes it back too, as it does for Set modes.
 5. The light's earlier walk no longer counts (its patch changed; the existing rule), so
-   readiness stops warning about it and **Retry failed** leaves it out. **Re-walk this
-   fixture** walks it again in full. Undo makes the earlier walk count again.
+   readiness stops warning about it and **Retry failed** leaves it out. The panel keeps a
+   row for it ("now patched in 8ch") with **Undo** and **Re-walk this fixture**, after the
+   dialog is closed too. Re-walk walks it again in full; from then on its answers, and any
+   new failure, count as usual. Undo makes the earlier walk count again.
 
 ## API
 

@@ -288,6 +288,24 @@ async def test_a_mode_cannot_change_while_a_walk_with_the_fixture_runs(
     assert after.status_code == 200, after.text
 
 
+async def test_a_finished_walk_that_is_not_stopped_also_holds_the_mode(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    # A finished walk can still step Back into the old mode's steps, so it must be stopped first.
+    rig_id, ids, modes = await _rig(client, sample_rig_data)
+    url = f"/api/rigs/{rig_id}/function-walk"
+    await client.post(f"{url}/start", json={"fixture_id": ids[0]})
+    for _ in range(20):
+        state = (await client.post(f"{url}/mark", json={"result": "pass"})).json()["walk"]
+        if state["status"] == "complete":
+            break
+    assert state["status"] == "complete"
+    refused = await client.post(f"{_check_url(rig_id, ids[0])}/apply", json={"mode_id": modes["8ch"]})
+    assert refused.status_code == 409
+    await client.post(f"{url}/stop")
+    assert (await client.post(f"{_check_url(rig_id, ids[0])}/apply", json={"mode_id": modes["8ch"]})).status_code == 200
+
+
 async def test_a_mode_change_sends_nothing_to_the_lights(
     client: AsyncClient, sample_rig_data, dmx_state
 ):

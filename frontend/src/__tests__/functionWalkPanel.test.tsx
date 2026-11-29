@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import FunctionWalkPanel from '../components/rig/FunctionWalkPanel';
 import PatchTable from '../components/rig/PatchTable';
 import { functionWalkApi } from '../services/api';
@@ -529,6 +529,7 @@ describe('Check DMX mode from a failed step', () => {
   const openSummary = async () => {
     api.start.mockResolvedValue(payload(walkAt(2, {}, ['pass', 'fail', null])));
     api.mark.mockResolvedValue(payload(ended()));
+    api.stop.mockResolvedValue(payload(null, { stopped: true, summary: { ...ended(), status: 'released', released_reason: 'stopped' } }));
     render(<FunctionWalkPanel rigId={3} target={target} onClose={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
     await flush();
@@ -606,28 +607,58 @@ describe('Check DMX mode from a failed step', () => {
       .mockResolvedValueOnce(plan({ dry_run: false, undo: { token: 'tok1', label: 'Undo mode change' }, message: 'Set Spot 1 to 18ch.' }));
     api.undoModeChange.mockResolvedValue({ rig_id: 3, restored: [], message: 'Undid the mode change.' });
     await openSummary();
-    expect(screen.getByRole('button', { name: 'Retry failed' })).toBeTruthy();
+    expect(screen.getByTestId('function-walk-retry')).toBeTruthy();
 
     await pick(12);
     fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
     await flush();
+    // The finished walk could still step Back into the old mode, so it is stopped first.
+    expect(api.stop).toHaveBeenCalledWith(3);
     expect(api.changeMode).toHaveBeenLastCalledWith(3, 7, 12, false);
     expect(screen.getByTestId('mode-check-done').textContent).toContain('Set Spot 1 to 18ch.');
     // Its old walk no longer counts, so Retry failed has nothing to retry for it.
-    expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull();
+    expect(screen.queryByTestId('function-walk-retry')).toBeNull();
+    expect(screen.getByTestId('function-walk-mode-changed-7').textContent).toContain('now patched in 18ch');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    fireEvent.click(screen.getByTestId('mode-check-undo'));
     await flush();
     expect(api.undoModeChange).toHaveBeenCalledWith(3, 'tok1');
     expect(screen.getByTestId('mode-check-done').textContent).toContain('Undid the mode change.');
-    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Retry failed' })).toBeTruthy();
+    expect(screen.queryByTestId('mode-check-undo')).toBeNull();
+    expect(screen.queryByTestId('function-walk-mode-changed-7')).toBeNull();
+    expect(screen.getByTestId('function-walk-retry')).toBeTruthy();
 
     api.start.mockResolvedValueOnce(payload(walkAt(0)));
-    fireEvent.click(screen.getByRole('button', { name: 'Re-walk this fixture' }));
+    fireEvent.click(screen.getByTestId('mode-check-rewalk'));
     await flush();
     expect(api.start).toHaveBeenLastCalledWith(3, { fixtureId: 7 }, 'dark');
-    expect(screen.getByRole('heading', { name: 'Intensity: full' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Intensity: full', hidden: true })).toBeTruthy();
+  });
+
+  it('keeps Undo and Re-walk on the panel after the dialog is closed; a re-walk counts again', async () => {
+    api.modeCheck.mockResolvedValue(CHECK);
+    api.changeMode
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(plan({ dry_run: false, undo: { token: 'tok1', label: 'Undo mode change' } }));
+    await openSummary();
+    await pick(12);
+    fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
+    await flush();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close', hidden: true }).slice(-1)[0]);
+    await flush();
+
+    const row = screen.getByTestId('function-walk-mode-changed-7');
+    expect(row.textContent).toContain('Undo');
+    // Walk it again: it fails again, on the new mode, so Retry failed is back.
+    api.start.mockResolvedValueOnce(payload(walkAt(2, {}, ['pass', 'fail', null])));
+    api.mark.mockResolvedValueOnce(payload(ended()));
+    fireEvent.click(within(row).getByText('Re-walk this fixture'));
+    await flush();
+    expect(api.start).toHaveBeenLastCalledWith(3, { fixtureId: 7 }, 'dark');
+    fireEvent.click(screen.getByRole('button', { name: 'Skip', hidden: true }));
+    await flush();
+    expect(screen.queryByTestId('function-walk-mode-changed-7')).toBeNull();
+    expect(screen.getByTestId('function-walk-retry')).toBeTruthy();
   });
 
   it('shows a refused undo without putting anything back', async () => {
@@ -642,9 +673,11 @@ describe('Check DMX mode from a failed step', () => {
     await pick(12);
     fireEvent.click(screen.getByRole('button', { name: 'Change mode' }));
     await flush();
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    fireEvent.click(screen.getByTestId('mode-check-undo'));
     await flush();
     expect(screen.getByTestId('mode-check-error').textContent).toContain('re-patched since');
+    // The change stays on the panel: it was not put back.
+    expect(screen.getByTestId('function-walk-mode-changed-7')).toBeTruthy();
   });
 
   it('stops a running walk before changing the mode', async () => {

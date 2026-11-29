@@ -39,11 +39,12 @@ interface ModeCheckDialogProps {
   /** The light whose mode is being checked; the dialog is open while this is set. */
   target: ModeCheckTarget | null;
   /** A walk is running: it is stopped before a mode is changed (the change is refused while it runs). */
+  /** A walk with the light is not let go (running, or finished but still able to step Back). */
   walkRunning: boolean;
   onStopWalk: () => Promise<void>;
   onClose: () => void;
-  /** After the mode changed (or was put back): the light's saved walk counts again only for the patch it was on. */
-  onChanged?: (fixtureId: number, changed: boolean) => void;
+  /** After the mode changed (with its undo token, kept by the panel), or null once it was put back. */
+  onChanged?: (fixtureId: number, change: { label: string; modeName: string; token: string | null } | null) => void;
   /** Walk this light again, in full. */
   onRewalk?: (fixtureId: number) => void;
 }
@@ -141,7 +142,7 @@ export default function ModeCheckDialog({
       setApplied(done);
       setNotice(done.message);
       setPhase('done');
-      onChanged?.(fixtureId, true);
+      onChanged?.(fixtureId, { label: done.label, modeName: done.after.name, token: done.undo?.token ?? null });
     } catch (err) {
       setError(errorText(err, 'Could not change the mode.'));
     } finally {
@@ -157,7 +158,7 @@ export default function ModeCheckDialog({
       const result = await functionWalkApi.undoModeChange(rigId, applied.undo.token);
       setApplied({ ...applied, undo: null });
       setNotice(result.message);
-      onChanged?.(fixtureId, false);
+      onChanged?.(fixtureId, null);
     } catch (err) {
       setError(errorText(err, 'Could not undo the mode change.'));
     } finally {
@@ -281,7 +282,7 @@ export default function ModeCheckDialog({
               </Button>
             )}
             {phase === 'done' && applied?.undo && (
-              <Button startIcon={<UndoIcon />} disabled={busy} onClick={() => void undo()}>
+              <Button startIcon={<UndoIcon />} disabled={busy} onClick={() => void undo()} data-testid="mode-check-undo">
                 Undo
               </Button>
             )}
@@ -297,7 +298,13 @@ export default function ModeCheckDialog({
               </Button>
             )}
             {phase === 'done' && onRewalk && (
-              <Button variant="contained" startIcon={<RewalkIcon />} disabled={busy} onClick={() => onRewalk(target.fixtureId)}>
+              <Button
+                variant="contained"
+                startIcon={<RewalkIcon />}
+                disabled={busy}
+                onClick={() => onRewalk(target.fixtureId)}
+                data-testid="mode-check-rewalk"
+              >
                 Re-walk this fixture
               </Button>
             )}
