@@ -36,6 +36,7 @@ import {
 } from '@mui/icons-material';
 import { importExportApi, fixturesApi } from '../../services/api';
 import { ConsoleExportSection } from './ConsoleExportSection';
+import PatchSheetImport from './PatchSheetImport';
 import axios from 'axios';
 
 export type ImportOutcome =
@@ -49,7 +50,7 @@ interface ImportExportDialogProps {
   onImported?: (outcome: ImportOutcome) => void;
 }
 
-type ImportFormat = 'gdtf' | 'mvr' | 'console';
+type ImportFormat = 'gdtf' | 'mvr' | 'console' | 'patchsheet';
 
 interface ParsedFixture {
   title: string;
@@ -105,6 +106,12 @@ export default function ImportExportDialog({
       label: 'Console Patch',
       extension: '.xml,.csv',
       description: 'grandMA XML, Hog CSV or Eos CSV. Format is detected from the file.',
+    },
+    {
+      value: 'patchsheet',
+      label: 'Patch Sheet',
+      extension: 'CSV, XLSX, PDF, photo',
+      description: 'A patch list with no positions; a first-guess layout is generated.',
     },
   ];
 
@@ -249,6 +256,9 @@ export default function ImportExportDialog({
           };
           break;
         }
+        case 'patchsheet':
+          // PatchSheetImport previews and imports on its own.
+          return;
       }
 
       setSummary(imported.summary);
@@ -371,6 +381,10 @@ export default function ImportExportDialog({
               </Select>
             </FormControl>
 
+            {importFormat === 'patchsheet' ? (
+              <PatchSheetImport onImported={(id) => onImported?.({ kind: 'rig', rigId: id })} />
+            ) : (
+            <>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
               {activeFormat.description}
             </Typography>
@@ -497,6 +511,8 @@ export default function ImportExportDialog({
             )}
 
             {importing && <LinearProgress sx={{ mt: 2 }} />}
+            </>
+            )}
           </Box>
         )}
 
@@ -560,7 +576,7 @@ export default function ImportExportDialog({
         <Button onClick={onClose} startIcon={<CloseIcon />}>
           Close
         </Button>
-        {tab === 0 && (
+        {tab === 0 && importFormat !== 'patchsheet' && (
           <Button
             variant="contained"
             onClick={handleImport}

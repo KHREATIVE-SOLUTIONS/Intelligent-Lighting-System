@@ -1455,6 +1455,53 @@ export interface RigImportResult {
   gdtf_fixtures_parsed?: number;
 }
 
+export interface OcrCell {
+  text: string;
+  /** null where nothing was read. */
+  confidence: number | null;
+}
+
+export interface OcrDoubtfulCell {
+  /** Counted from the header row, which is row 0 of `rows`. */
+  row: number;
+  column: number;
+  header: string;
+  text: string;
+  reason: string;
+}
+
+/** The table read off a photo: header first, then the data rows. */
+export interface PatchSheetOcr {
+  engine: string;
+  threshold: number;
+  header_index: number;
+  rows: OcrCell[][];
+  doubtful: OcrDoubtfulCell[];
+}
+
+export interface PatchSheetPreviewFixture {
+  index: number;
+  name: string;
+  type_name: string;
+  mode_name: string;
+  universe: number | null;
+  dmx_address: number | null;
+  position_label: string;
+  patch_confirmed: boolean;
+  importable: boolean;
+  refusal: string | null;
+}
+
+export interface PatchSheetPreview {
+  format: string;
+  source_file: string;
+  summary: { fixtures: number; importable: number; not_importable: number };
+  fixtures: PatchSheetPreviewFixture[];
+  warnings: string[];
+  ocr: PatchSheetOcr | null;
+  applied: { rig_id: number; rig_name: string; fixtures_created: number } | null;
+}
+
 export const importExportApi = {
   importMVR: async (file: File): Promise<RigImportResult> => {
     const formData = new FormData();
@@ -1471,6 +1518,38 @@ export const importExportApi = {
     const response = await api.post('/rigs/import/console-patch', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: { format },
+    });
+    return response.data;
+  },
+
+  /** Preview a patch sheet (CSV, XLSX, text, PDF or a photo). Nothing is written. */
+  previewPatchSheet: async (
+    file: File,
+    options: { fromPhoto?: boolean } = {}
+  ): Promise<PatchSheetPreview> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await api.post('/import/patch-sheet', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      params: { from_photo: options.fromPhoto ?? false },
+    });
+    return response.data;
+  },
+
+  /** Write a patch sheet as a new, inactive rig. The file is sent again: the server keeps nothing. */
+  applyPatchSheet: async (
+    file: File,
+    options: { fromPhoto?: boolean; rigName?: string } = {}
+  ): Promise<PatchSheetPreview> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await api.post('/import/patch-sheet', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      params: {
+        apply: true,
+        from_photo: options.fromPhoto ?? false,
+        ...(options.rigName ? { rig_name: options.rigName } : {}),
+      },
     });
     return response.data;
   },
