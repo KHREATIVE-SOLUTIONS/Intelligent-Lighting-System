@@ -972,6 +972,27 @@ async def test_a_group_walk_lets_go_after_two_minutes_with_no_answer(
     assert state["released_reason"] == "idle"
 
 
+async def test_a_start_that_fails_before_its_first_light_gives_the_show_back(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    rig_id, washes, par, spot = await _mixed_rig(client, sample_rig_data)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    dmx_state.get_universe(0).set_channel(401, 200)
+
+    async def broken(self, service, app_state, walk, stage):
+        assert walk.suspension.active, "the show should be parked before the first light"
+        raise RuntimeError("another test would not stop")
+
+    monkeypatch.setattr(fw.WalkRunner, "_take", broken)
+    with pytest.raises(RuntimeError):
+        await client.post(f"/api/rigs/{rig_id}/function-walk/start",
+                          json={"whole_rig": True, "order": "step"})
+    assert engine._dmx_callback == dmx_state.write_universe, "the show was left parked"
+    assert dmx_state.get_universe(0).data[400] == 200
+    assert walk_runner.current is None
+
+
 async def test_back_in_a_step_walk_returns_to_the_last_step_and_relights_it(
     client: AsyncClient, sample_rig_data, dmx_state
 ):

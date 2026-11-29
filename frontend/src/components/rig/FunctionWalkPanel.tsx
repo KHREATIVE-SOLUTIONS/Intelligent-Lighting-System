@@ -337,6 +337,11 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
           </ToggleButton>
         </ToggleButtonGroup>
       )}
+      {target?.fixtureId == null && scope === 'group' && groups.length === 0 && (
+        <Alert severity="info" data-testid="function-walk-no-groups">
+          This rig has no groups yet. Give the lights a group in the Rig Builder, or walk the whole rig.
+        </Alert>
+      )}
       {target?.fixtureId == null && scope === 'group' && groups.length > 1 && (
         <Box>
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>

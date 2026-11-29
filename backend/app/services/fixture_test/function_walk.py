@@ -1052,6 +1052,10 @@ class WalkRunner:
             walk.status = STATUS_RELEASED
             walk.released_reason = reason
         if not walk.output_held and not walk.holding:
+            # Nothing lit, but the show may already be parked (a start that
+            # failed before its first light): always give it back.
+            walk.suspension.resume()
+            walk.overlay.resume()
             return
         walk.output_held = False
         held = list(walk.holding.values())

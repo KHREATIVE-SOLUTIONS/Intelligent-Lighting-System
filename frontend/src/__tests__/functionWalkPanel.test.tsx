@@ -361,6 +361,12 @@ describe('FunctionWalkPanel, group and whole rig', () => {
     expect(api.start).toHaveBeenCalledWith(3, { group: 'Back' }, 'dark', { order: 'step' });
   });
 
+  it('says so when a rig has no groups to walk', () => {
+    render(<FunctionWalkPanel rigId={3} target={{ label: 'a group', scope: 'group', groups: [] }} onClose={() => {}} />);
+    expect(screen.getByTestId('function-walk-no-groups').textContent).toMatch(/no groups/);
+    expect((screen.getByRole('button', { name: 'Start walk' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('shows the step with every light lit; ticked lights fail, the rest pass', async () => {
     api.start.mockResolvedValue(payload(stepWalkAt(0)));
     api.mark.mockResolvedValueOnce(payload(stepWalkAt(1, {}, { 7: ['pass'], 8: ['pass'], 9: ['fail'] })));
