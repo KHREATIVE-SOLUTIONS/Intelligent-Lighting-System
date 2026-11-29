@@ -49,8 +49,9 @@ The importer uses the first of these that is available:
 1. A manufacturer named inside the file.
 2. The **Manufacturer** you typed.
 3. The bundled offline catalog. The file name (`<fixture>.json`) is looked up there,
-   and if exactly one manufacturer has a fixture of that name, that manufacturer is
-   used.
+   If exactly one manufacturer has a fixture under that file name, and that fixture has
+   the same name as the one in your file, that manufacturer is used. A file that only
+   happens to share a generic file name with another maker's fixture is not matched.
 
 If none of these gives a manufacturer, the profile is imported under `Unknown` with
 a warning. Import it again with the manufacturer filled in and **Replace existing**
