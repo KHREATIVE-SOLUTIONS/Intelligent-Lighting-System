@@ -234,6 +234,28 @@ def _forget_modes(db: AsyncSession, fixtures) -> None:
         db.expire(rf, ["mode"])
 
 
+async def write_modes(db: AsyncSession, rig, rows, planned: Dict[int, int], **extra) -> list:
+    """Write `mode_id` on the fixtures in `planned` (fixture id -> mode id), as one Set modes undo.
+
+    The one write path for a DMX mode change made from a check: Set modes and
+    the function walk's Check DMX mode. `extra` goes on the undo record. The
+    fixtures' loaded `mode` is expired afterwards, so read the new mode from
+    the plan, not from `rf.mode`. Returns the fixtures it changed.
+    """
+    entries, changed = [], []
+    for rf in rows:
+        mode_id = planned.get(rf.id)
+        if mode_id is not None:
+            entries.append(readiness_undo.entry(rf, readiness_undo.FIX_SET_MODES, {"mode_id": mode_id}))
+            rf.mode_id = mode_id
+            changed.append(rf)
+    if changed:
+        rig.readiness_undo = readiness_undo.make_record(readiness_undo.FIX_SET_MODES, entries, **extra)
+        await db.flush()
+        _forget_modes(db, changed)
+    return changed
+
+
 def _set_modes_message(plan: dict, dry_run: bool) -> str:
     proposals, by_hand, clashes = plan["proposals"], plan["by_hand"], plan["clashes"]
     if not proposals and not by_hand:
@@ -281,17 +303,7 @@ async def fix_set_modes(
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
     plan = plan_set_modes(rows, await _modes_by_profile(rows, db))
     if not dry_run and plan["proposals"]:
-        planned = {p["id"]: p for p in plan["proposals"]}
-        entries, changed = [], []
-        for rf in rows:
-            proposal = planned.get(rf.id)
-            if proposal is not None:
-                entries.append(readiness_undo.entry(rf, readiness_undo.FIX_SET_MODES, {"mode_id": proposal["mode_id"]}))
-                rf.mode_id = proposal["mode_id"]
-                changed.append(rf)
-        rig.readiness_undo = readiness_undo.make_record(readiness_undo.FIX_SET_MODES, entries)
-        await db.flush()
-        _forget_modes(db, changed)
+        await write_modes(db, rig, rows, {p["id"]: p["mode_id"] for p in plan["proposals"]})
     return {
         "rig_id": rig.id,
         "dry_run": dry_run,

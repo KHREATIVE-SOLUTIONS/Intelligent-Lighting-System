@@ -39,11 +39,16 @@ FIX_WORDS = {FIX_AUTO_GROUPS: "Make groups", FIX_READDRESS: "Re-address", FIX_SE
 FIX_WHAT = {FIX_AUTO_GROUPS: "group", FIX_READDRESS: "address", FIX_SET_MODES: "DMX mode"}
 
 
-def make_record(fix: str, entries: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The undo record for a fix. `entries`: id, name, before, after. None when nothing changed."""
+def make_record(fix: str, entries: Sequence[Dict[str, Any]], **extra: Any) -> Optional[Dict[str, Any]]:
+    """The undo record for a fix. `entries`: id, name, before, after. None when nothing changed.
+
+    `extra` is kept on the record as it is (the function walk's Check DMX mode
+    keeps its undo token and the patch it left there); plan_undo ignores it.
+    """
     if not entries:
         return None
     return {
+        **extra,
         "fix": fix,
         "at": datetime.now(timezone.utc).isoformat(),
         "entries": [
