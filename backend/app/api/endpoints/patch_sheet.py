@@ -34,6 +34,7 @@ from app.db.database import get_db
 from app.services.demo import patch_sheet_samples
 from app.services.patch_sheet import read_patch_sheet
 from app.services.patch_sheet.extract import ocr_available, pdf_reader_available
+from app.services.patch_sheet.pdf_pages import renderer_available
 from app.services.patch_sheet.reader import mark_read_by_ocr
 from app.services.patch_sheet.layout import generate_layout, pick_template
 from app.services.patch_sheet.templates import TEMPLATES, build_template
@@ -60,6 +61,8 @@ async def list_templates():
             "text": True,
             "pdf": pdf_reader_available(),
             "image": ocr_available(),
+            # A scanned PDF: its pages drawn locally and read by the same OCR.
+            "pdf_scan": ocr_available() and renderer_available(),
         },
     }
 
