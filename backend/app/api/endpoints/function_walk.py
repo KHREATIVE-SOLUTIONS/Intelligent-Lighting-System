@@ -2,14 +2,18 @@
 Fixture Function Walk Endpoints
 ===============================
 
-POST /api/rigs/{rig_id}/function-walk/start   one fixture, a list, or a group
+POST /api/rigs/{rig_id}/function-walk/start   one fixture, a list, a group or the whole rig;
+                                              fixture by fixture or step by step; or retry failed
 GET  /api/rigs/{rig_id}/function-walk         the current step (does not count as an answer)
-POST /api/rigs/{rig_id}/function-walk/mark    pass, fail or skip (+ note), then the next step
+POST /api/rigs/{rig_id}/function-walk/mark    pass, fail or skip (+ note) for every light in the
+                                              step, with named exceptions; then the next step
 POST /api/rigs/{rig_id}/function-walk/back    the step before
 POST /api/rigs/{rig_id}/function-walk/next    the next step, unanswered
 POST /api/rigs/{rig_id}/function-walk/stop    fixture back to the show (always safe)
 WS   /ws/function-walk/{rig_id}?walk_id=...   liveness: closing it stops the walk
 GET  /api/rigs/{rig_id}/function-walk/results each fixture's last saved walk
+GET  /api/rigs/{rig_id}/function-walk/summary every fixture, per step, with notes
+GET  /api/rigs/{rig_id}/function-walk/summary.csv   the same, as CSV for the venue handoff
 
 Answers are saved on the rig (`rigs.function_walks`) as they are given, with
 the patch they were about, and readiness warns about fixtures with a failed
@@ -18,10 +22,13 @@ function. See docs/FUNCTION_WALK.md and services/fixture_test/function_walk.py.
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,15 +53,31 @@ class StartWalk(BaseModel):
     fixture_id: Optional[int] = None
     fixture_ids: Optional[List[int]] = None
     group: Optional[str] = Field(default=None, max_length=100)
+    # Every fixture in the rig, in patch order.
+    whole_rig: bool = False
     # "dark": the rest of the room dark, show parked. "current": the show
     # carries on everywhere else.
     others: str = fw.OTHERS_DARK
+    # "fixture": each fixture's steps in turn. "step": each step on every
+    # fixture that has it, at once.
+    order: str = fw.ORDER_FIXTURE
+    # Walk again only the steps that failed last time, on the fixtures (of the
+    # selection, or the whole rig) that have a failure for the patch as it is.
+    retry_failed: bool = False
+
+
+class FixtureAnswer(BaseModel):
+    fixture_id: int
+    result: str
+    note: Optional[str] = Field(default=None, max_length=fw.NOTE_MAX)
 
 
 class MarkStep(BaseModel):
+    # For every fixture lit in this step, except those in ``fixtures``.
     result: str
     note: Optional[str] = Field(default=None, max_length=fw.NOTE_MAX)
     walk_id: Optional[str] = None
+    fixtures: Optional[List[FixtureAnswer]] = Field(default=None, max_length=2000)
 
 
 class Move(BaseModel):
@@ -113,9 +136,11 @@ def _payload(rig_id: int, request: Request) -> Dict[str, Any]:
     dmx = getattr(request.app.state, "dmx_controller", None)
     state = walk_runner.state(walk)
     blocked = setup_check.output_block_reason(dmx)
-    if state is not None and walk is not None and walk.holding is not None:
-        f = walk.holding
-        blocked = setup_check.output_block_reason(dmx, f.universe, f.dmx_address, f.channel_count)
+    if state is not None and walk is not None and not blocked:
+        for f in walk.holding.values():
+            blocked = setup_check.output_block_reason(dmx, f.universe, f.dmx_address, f.channel_count)
+            if blocked:
+                break
     return {"rig_id": rig_id, "walk": state, "output_blocked_reason": blocked,
             "idle_timeout_s": fw.IDLE_TIMEOUT_S}
 
@@ -127,17 +152,44 @@ def _require_walk(rig_id: int, walk_id: Optional[str]) -> fw.Walk:
     return walk
 
 
-async def save_answers(db: AsyncSession, rig_id: int, walk: fw.Walk, fixture: fw.WalkFixture,
-                       answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Keep this fixture's answers from this walk on the rig, replacing its last walk."""
+async def save_answers(db: AsyncSession, rig_id: int, walk: fw.Walk,
+                       answered: List[Tuple[fw.WalkFixture, Dict[str, Dict[str, Any]]]],
+                       ) -> List[Dict[str, Any]]:
+    """Keep each fixture's answers from this walk on the rig, replacing its last walk.
+
+    One record per fixture, stamped with the universe, address and mode it
+    was walked at, whether it was walked alone or with the rest of a group.
+    A retry's answers arrive already merged over the earlier walk's.
+    """
     rig = await _require_rig(rig_id, db)
     walks = dict(rig.function_walks) if isinstance(rig.function_walks, dict) else {}
-    record = fw.fixture_record(walk.walk_id, fixture.label, fixture.signature, answers)
-    walks[str(fixture.fixture_id)] = record
+    records = []
+    for fixture, answers in answered:
+        record = fw.fixture_record(walk.walk_id, fixture.label, fixture.signature, answers)
+        walks[str(fixture.fixture_id)] = record
+        records.append(record)
     # A new dict, so the JSON column is seen as changed.
     rig.function_walks = walks
     await db.commit()
-    return record
+    return records
+
+
+async def _rig_rows(db: AsyncSession, rig_id: int) -> List[RigFixture]:
+    """The rig's fixtures in patch order, with their modes and channels."""
+    query = (select(RigFixture).where(RigFixture.rig_id == rig_id)
+             .options(selectinload(RigFixture.mode).selectinload(FixtureMode.channels))
+             .order_by(RigFixture.universe, RigFixture.dmx_address, RigFixture.id))
+    return list((await db.execute(query)).scalars().all())
+
+
+def _failed_keys(record: Any, signature: str) -> List[str]:
+    """Step keys this saved record says failed, if it is about the patch as it is now."""
+    if not isinstance(record, dict) or record.get("signature") != signature:
+        return []
+    results = record.get("results")
+    if not isinstance(results, dict):
+        return []
+    return [k for k, v in results.items() if isinstance(v, dict) and v.get("result") == fw.RESULT_FAIL]
 
 
 # ---------------------------------------------------------------------------
@@ -148,17 +200,16 @@ async def save_answers(db: AsyncSession, rig_id: int, walk: fw.Walk, fixture: fw
 @router.post("/rigs/{rig_id}/function-walk/start")
 async def start_walk(rig_id: int, body: StartWalk, request: Request = None,
                      db: AsyncSession = Depends(get_db)):
-    """Start walking one fixture, a list of them, or a group, in patch order."""
+    """Start walking one fixture, a list of them, a group or the whole rig, in patch order."""
     if body.others not in fw.OTHERS_CHOICES:
         raise HTTPException(status_code=422, detail=f"others must be one of {list(fw.OTHERS_CHOICES)}")
-    await _require_rig(rig_id, db)
+    if body.order not in fw.ORDERS:
+        raise HTTPException(status_code=422, detail=f"order must be one of {list(fw.ORDERS)}")
+    rig = await _require_rig(rig_id, db)
     service = get_test_service(request)
     dmx = getattr(request.app.state, "dmx_controller", None)
 
-    query = (select(RigFixture).where(RigFixture.rig_id == rig_id)
-             .options(selectinload(RigFixture.mode).selectinload(FixtureMode.channels))
-             .order_by(RigFixture.universe, RigFixture.dmx_address, RigFixture.id))
-    rows = list((await db.execute(query)).scalars().all())
+    rows = await _rig_rows(db, rig_id)
     if body.fixture_id is not None:
         chosen = [rf for rf in rows if rf.id == body.fixture_id]
     elif body.fixture_ids:
@@ -166,10 +217,31 @@ async def start_walk(rig_id: int, body: StartWalk, request: Request = None,
         chosen = [rf for rf in rows if rf.id in wanted]
     elif body.group:
         chosen = [rf for rf in rows if _in_group(rf, body.group)]
+    elif body.whole_rig or body.retry_failed:
+        chosen = list(rows)
     else:
-        raise HTTPException(status_code=422, detail="Name a fixture_id, fixture_ids or a group.")
+        raise HTTPException(status_code=422, detail=(
+            "Name a fixture_id, fixture_ids, a group, or whole_rig."))
     if not chosen:
-        raise HTTPException(status_code=404, detail="No such fixture in this rig.")
+        raise HTTPException(status_code=404, detail=(
+            "No such fixture in this rig." if not (body.whole_rig or body.retry_failed)
+            else "This rig has no fixtures to walk."))
+
+    # Retry: only the fixtures with a failure that still counts, only those steps.
+    saved = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    retry_keys: Dict[int, List[str]] = {}
+    base: Optional[Dict[int, Dict[str, Dict[str, Any]]]] = None
+    if body.retry_failed:
+        for rf in chosen:
+            signature = setup_check.patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
+            keys = _failed_keys(saved.get(str(rf.id)), signature)
+            if keys:
+                retry_keys[rf.id] = keys
+        chosen = [rf for rf in chosen if rf.id in retry_keys]
+        if not chosen:
+            raise HTTPException(status_code=409, detail=(
+                "Nothing failed last time, so there is nothing to walk again."))
+        base = {rf.id: dict(saved[str(rf.id)].get("results") or {}) for rf in chosen}
 
     rig_blocked = setup_check.output_block_reason(dmx)
     if rig_blocked:
@@ -186,6 +258,12 @@ async def start_walk(rig_id: int, body: StartWalk, request: Request = None,
         channel_count = rf.mode.channel_count if rf.mode else 0
         blocked = setup_check.output_block_reason(dmx, rf.universe or 0, rf.dmx_address, channel_count)
         built = walk_fixture(rf, service, level, policy)
+        if rf.id in retry_keys:
+            keys = set(retry_keys[rf.id])
+            built.steps = [s for s in built.steps if s.key in keys]
+            if not built.steps and not blocked:
+                blocked = ("The steps that failed are no longer in this light's walk "
+                           "(the safety settings may have changed). Walk it in full instead.")
         if blocked or not built.steps:
             reason = blocked or (built.left_out[0]["reason"] if built.left_out else "Nothing to walk.")
             passed_over.append({"fixture_id": rf.id, "label": _label(rf), "reason": reason})
@@ -204,7 +282,8 @@ async def start_walk(rig_id: int, body: StartWalk, request: Request = None,
 
     try:
         await walk_runner.start(service, request.app.state, rig_id=rig_id,
-                                fixtures=fixtures, others=body.others)
+                                fixtures=fixtures, others=body.others, order=body.order,
+                                base=base)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     payload = _payload(rig_id, request)
@@ -221,19 +300,25 @@ async def current_step(rig_id: int, request: Request = None):
 @router.post("/rigs/{rig_id}/function-walk/mark")
 async def mark_step(rig_id: int, body: MarkStep, request: Request = None,
                     db: AsyncSession = Depends(get_db)):
-    if body.result not in fw.RESULTS:
-        raise HTTPException(status_code=422, detail=f"result must be one of {list(fw.RESULTS)}")
+    """Answer the step: ``result`` for every light in it, except those listed in ``fixtures``."""
+    exceptions = {a.fixture_id: (a.result, a.note) for a in (body.fixtures or [])}
+    for answer, _ in [(body.result, None), *exceptions.values()]:
+        if answer not in fw.RESULTS:
+            raise HTTPException(status_code=422, detail=f"result must be one of {list(fw.RESULTS)}")
     walk = _require_walk(rig_id, body.walk_id)
     service = get_test_service(request)
     try:
-        fixture, answers = await walk_runner.mark(service, request.app.state, walk,
-                                                  body.result, body.note)
+        answered = await walk_runner.mark(service, request.app.state, walk,
+                                          body.result, body.note, exceptions)
     except LookupError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    record = await save_answers(db, rig_id, walk, fixture, answers)
-    if body.result == fw.RESULT_FAIL:
-        logger.warning("Function walk: rig %s fixture %s failed %s", rig_id,
-                       fixture.fixture_id, record["failed"][-1:] or "")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    records = await save_answers(db, rig_id, walk, answered)
+    for (fixture, _), record in zip(answered, records):
+        if exceptions.get(fixture.fixture_id, (body.result,))[0] == fw.RESULT_FAIL:
+            logger.warning("Function walk: rig %s fixture %s failed %s", rig_id,
+                           fixture.fixture_id, record["failed"][-1:] or "")
     return _payload(rig_id, request)
 
 
@@ -287,6 +372,85 @@ async def saved_results(rig_id: int, db: AsyncSession = Depends(get_db)):
                     # Only failures that still count for the patch as it is now.
                     "failed": fw.current_failures(record, signature)})
     return {"rig_id": rig_id, "fixtures": out}
+
+
+SUMMARY_NOT_WALKED = "not walked"
+
+
+def _summary(rig: Rig, rows: List[RigFixture]) -> Dict[str, Any]:
+    """Every fixture in patch order, with each saved step's answer and note."""
+    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    totals = {r: 0 for r in fw.RESULTS}
+    fixtures = []
+    for rf in rows:
+        record = walks.get(str(rf.id))
+        signature = setup_check.patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
+        entry: Dict[str, Any] = {
+            "fixture_id": rf.id, "label": _label(rf), "universe": rf.universe or 0,
+            "dmx_address": rf.dmx_address, "mode": rf.mode.name if rf.mode else None,
+            "group": rf.group_name, "walked": False, "walked_at": None, "current": False,
+            "steps": [], "counts": {r: 0 for r in fw.RESULTS}, "failed": [],
+        }
+        if isinstance(record, dict) and isinstance(record.get("results"), dict):
+            current = record.get("signature") == signature
+            steps = []
+            for key, value in record["results"].items():
+                if not isinstance(value, dict):
+                    continue
+                result = value.get("result")
+                steps.append({"key": key, "function": value.get("function"),
+                              "title": value.get("title") or key, "result": result,
+                              "note": value.get("note")})
+                if current and result in entry["counts"]:
+                    entry["counts"][result] += 1
+                    totals[result] += 1
+            entry.update(walked=True, walked_at=record.get("walked_at"), current=current,
+                         steps=steps, failed=fw.current_failures(record, signature))
+        fixtures.append(entry)
+    return {
+        "rig_id": rig.id, "rig_name": rig.name, "fixtures": fixtures, "counts": totals,
+        "walked": sum(1 for f in fixtures if f["walked"] and f["current"]),
+        "with_failures": [f["fixture_id"] for f in fixtures if f["failed"]],
+    }
+
+
+def _cell(value: Any) -> str:
+    """A CSV cell a spreadsheet will show as text, never run as a formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def summary_csv(summary: Dict[str, Any]) -> str:
+    """One row per fixture per step, for the venue handoff."""
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow(["Fixture", "Group", "Universe", "Address", "Mode", "Walked at",
+                     "Patch unchanged since walk", "Step", "Result", "Note"])
+    for f in summary["fixtures"]:
+        head = [f["label"], f["group"], f["universe"], f["dmx_address"], f["mode"],
+                f["walked_at"], ("yes" if f["current"] else "no") if f["walked"] else ""]
+        if not f["steps"]:
+            writer.writerow([_cell(v) for v in head + ["", SUMMARY_NOT_WALKED, ""]])
+            continue
+        for step in f["steps"]:
+            writer.writerow([_cell(v) for v in head + [step["title"], step["result"], step["note"]]])
+    return out.getvalue()
+
+
+@router.get("/rigs/{rig_id}/function-walk/summary")
+async def walk_summary(rig_id: int, db: AsyncSession = Depends(get_db)):
+    """Per fixture, per step: pass, fail or skip, with notes. Fixtures never walked are listed too."""
+    rig = await _require_rig(rig_id, db)
+    return _summary(rig, await _rig_rows(db, rig_id))
+
+
+@router.get("/rigs/{rig_id}/function-walk/summary.csv")
+async def walk_summary_csv(rig_id: int, db: AsyncSession = Depends(get_db)):
+    rig = await _require_rig(rig_id, db)
+    text = summary_csv(_summary(rig, await _rig_rows(db, rig_id)))
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", rig.name or f"rig-{rig_id}").strip("-") or f"rig-{rig_id}"
+    return Response(content=text, media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="function-walk-{safe}.csv"'})
 
 
 async def release_for_socket(rig_id: int, walk_id: Optional[str], service: Any) -> bool:

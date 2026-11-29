@@ -14,6 +14,19 @@ zoom and focus. Each step holds one clear look on that fixture until the
 operator says Pass, Fail or Skip. A function the mode does not have is not a
 step at all.
 
+A group or the whole rig can also be walked step by step (``ORDER_STEP``):
+each step is lit on every fixture that has it at once, and one answer covers
+them all, with Fail or Skip for the ones named. What is lit at once and
+answered at once is a ``Stage``; fixture-by-fixture walks are stages of one.
+
+How many are lit at once is not capped. The grand master, blackout and the
+venue intensity cap scale every fixture alike, and the flash limiter holds
+the rig as a whole as well as each slot. All fixtures in a stage share one
+clock, so a pulse or sweep rises in the same frame everywhere and counts as
+one flash. The exception is a fixture's own strobe, which runs on the unit's
+clock where the limiter cannot see it: that step is lit on one fixture at a
+time (``Step.solo``).
+
 Output
 ------
 Every value is written into the universe buffers like any other writer, so it
@@ -104,6 +117,17 @@ RESULT_FAIL = "fail"
 RESULT_SKIP = "skip"
 RESULTS = (RESULT_PASS, RESULT_FAIL, RESULT_SKIP)
 NOTE_MAX = 500
+
+# How a walk of several fixtures is ordered. "fixture": every step of one
+# fixture, then the next. "step": each step on every fixture that has it at
+# once (all intensity, then each colour, ...), the operator answering for all.
+ORDER_FIXTURE = "fixture"
+ORDER_STEP = "step"
+ORDERS = (ORDER_FIXTURE, ORDER_STEP)
+
+# A held look is written again this often even when nothing changed, in case
+# another writer touched the slots.
+REFRESH_S = 1.0
 
 STATUS_RUNNING = "running"
 STATUS_COMPLETE = "complete"
@@ -271,6 +295,11 @@ class Step:
     expect: str
     values: Dict[int, int]
     motions: List[Motion] = field(default_factory=list)
+    # Lit on its own even in a step-by-step group walk. Set on the fixture's
+    # own strobe: it flashes on the unit's clock, which the flash limiter
+    # cannot see and which no two units share, so several at once could add up
+    # to more flashes a second than the limit.
+    solo: bool = False
 
     @property
     def moving(self) -> bool:
@@ -430,7 +459,7 @@ def build_steps(
                 values[_offset(strobe_source)] = byte
                 steps.append(Step("strobe", F_STROBE, "Strobe",
                                   f"The fixture's own strobe flashes slowly, about {hz:g} "
-                                  "times a second.", values))
+                                  "times a second.", values, solo=True))
             else:
                 rate = min(PULSE_MAX_HZ, limit)
                 pulse_slots = ([ch_map["dimmer"]] if has_dimmer
@@ -528,12 +557,12 @@ def current_failures(record: Any, signature: str) -> List[str]:
 
 
 class ShowOverlay:
-    """The show stays on the wire; only the walked fixture's slots are replaced.
+    """The show stays on the wire; only the walked fixtures' slots are replaced.
 
     The engine repaints whole universes, so its callback is wrapped: each
-    frame it hands over has the walked fixture's slots written in before it
+    frame it hands over has every walked fixture's slots written in before it
     reaches the buffer. On release the exact callback it had is put back, and
-    the slots the fixture had before the walk are restored (the engine
+    the slots the fixtures had before the walk are restored (the engine
     repaints them anyway when it is running).
     """
 
@@ -542,19 +571,22 @@ class ShowOverlay:
         self.dmx: Any = None
         self.previous_callback: Optional[Callable] = None
         self.active = False
-        self.target: Optional[Tuple[int, int, Dict[int, int]]] = None
+        # (universe, address) -> {offset: value} for each fixture lit now.
+        self.targets: Dict[Tuple[int, int], Dict[int, int]] = {}
         # (universe, address, count) -> the slot values before, or None if
         # the universe was created for the walk.
         self.parked: Dict[Tuple[int, int, int], Optional[List[int]]] = {}
 
     def _wrapped(self, universe: int, data: List[int]) -> Any:
-        target = self.target
-        if target is not None and universe == target[0]:
+        mine = [(address, values) for (u, address), values in list(self.targets.items())
+                if u == universe]
+        if mine:
             data = list(data)
-            base = target[1] - 1
-            for offset, value in target[2].items():
-                if 0 <= base + offset < len(data):
-                    data[base + offset] = value
+            for address, values in mine:
+                base = address - 1
+                for offset, value in values.items():
+                    if 0 <= base + offset < len(data):
+                        data[base + offset] = value
         if self.previous_callback is not None:
             return self.previous_callback(universe, data)
         return None
@@ -579,6 +611,7 @@ class ShowOverlay:
 
     def give_back(self, universe: int, address: int, count: int) -> None:
         """One fixture's slots back as they were."""
+        self.targets.pop((universe, address), None)
         key = (universe, address, count)
         if key not in self.parked:
             return
@@ -603,7 +636,7 @@ class ShowOverlay:
     def resume(self) -> None:
         if not self.active:
             return
-        self.target = None
+        self.targets = {}
         for key in list(self.parked):
             self.give_back(*key)
         if self.engine is not None:
@@ -637,52 +670,145 @@ class WalkFixture:
 
 
 @dataclass
+class Stage:
+    """What is lit at once, and answered at once: one step on one or more fixtures."""
+
+    key: str
+    function: str
+    title: str
+    expect: str
+    items: List[Tuple[WalkFixture, Step]] = field(default_factory=list)
+
+    @property
+    def fixtures(self) -> List[WalkFixture]:
+        return [f for f, _ in self.items]
+
+    @property
+    def moving(self) -> bool:
+        return any(step.moving for _, step in self.items)
+
+    def describe(self) -> Dict[str, Any]:
+        return {"key": self.key, "function": self.function, "title": self.title,
+                "expect": self.expect, "moving": self.moving}
+
+
+_FUNCTION_RANK = {name: rank for rank, name in enumerate((
+    F_INTENSITY, F_COLOUR, F_COLOUR_WHEEL, F_SHUTTER, F_STROBE, F_PAN, F_TILT, F_GOBO,
+    F_ZOOM, F_FOCUS))}
+
+
+def build_stages(fixtures: Sequence[WalkFixture], order: str) -> List[Stage]:
+    """The walk's stages, in the order they are shown.
+
+    Fixture order: each fixture's steps in turn, one fixture lit at a time.
+
+    Step order: a step is lit on every fixture that has it, together. Steps
+    are matched on key and title, so "Colour wheel: Red" on one model and
+    "Colour wheel: Blue" in the same slot on another are separate stages,
+    each with one plain instruction. Stages follow the order a single walk
+    has (intensity, colour, wheel, shutter, strobe, pan, tilt, gobo, zoom,
+    focus), then a step's place among its function's steps, then patch order.
+    A fixture that lacks a step is not lit for it. A ``solo`` step (a
+    fixture's own strobe) gets a stage per fixture.
+    """
+    if order == ORDER_FIXTURE:
+        return [Stage(s.key, s.function, s.title, s.expect, [(f, s)])
+                for f in fixtures for s in f.steps]
+    stages: Dict[Tuple[Any, ...], Stage] = {}
+    ranks: Dict[Tuple[Any, ...], Tuple[int, int, int]] = {}
+    for fixture in fixtures:
+        within: Dict[str, int] = {}
+        for step in fixture.steps:
+            place = within.get(step.function, 0)
+            within[step.function] = place + 1
+            bucket = (step.key, step.title, fixture.fixture_id if step.solo else None)
+            if bucket not in stages:
+                title = f"{step.title}: {fixture.label}" if step.solo else step.title
+                stages[bucket] = Stage(step.key, step.function, title, step.expect)
+                ranks[bucket] = (_FUNCTION_RANK.get(step.function, len(_FUNCTION_RANK)),
+                                 place, len(ranks))
+            stages[bucket].items.append((fixture, step))
+    return [stages[bucket] for bucket in sorted(stages, key=lambda b: ranks[b])]
+
+
+@dataclass
 class Walk:
     walk_id: str
     rig_id: int
     others: str
     fixtures: List[WalkFixture]
-    fixture_index: int = 0
-    step_index: int = 0
+    order: str = ORDER_FIXTURE
+    stages: List[Stage] = field(default_factory=list)
+    index: int = 0
     step_started: float = field(default_factory=time.monotonic)
     last_action: float = field(default_factory=time.monotonic)
-    # fixture id -> step key -> {function, title, result, note}
+    # fixture id -> step key -> {function, title, result, note}, answered in this walk
     answers: Dict[int, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
+    # A retry's earlier answers: what is saved is these with this walk's on top,
+    # so a step the retry did not reach keeps its earlier failure.
+    base: Dict[int, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
+    retry: bool = False
     status: str = STATUS_RUNNING
     released_reason: Optional[str] = None
     task: Optional[asyncio.Task] = None
     suspension: ShowSuspension = field(default_factory=ShowSuspension)
     overlay: ShowOverlay = field(default_factory=ShowOverlay)
     output_held: bool = False
-    holding: Optional[WalkFixture] = None
+    # fixture id -> the fixtures lit (taken over) right now
+    holding: Dict[int, WalkFixture] = field(default_factory=dict)
+    # fixture id -> the values last written, so a still look is not rewritten every tick
+    written: Dict[int, Dict[int, int]] = field(default_factory=dict)
+    refreshed_at: float = 0.0
+
+    def __post_init__(self):
+        if not self.stages:
+            self.stages = build_stages(self.fixtures, self.order)
 
     @property
-    def fixture(self) -> Optional[WalkFixture]:
-        if 0 <= self.fixture_index < len(self.fixtures):
-            return self.fixtures[self.fixture_index]
+    def stage(self) -> Optional[Stage]:
+        if 0 <= self.index < len(self.stages):
+            return self.stages[self.index]
         return None
 
     @property
-    def step(self) -> Optional[Step]:
-        fixture = self.fixture
-        if fixture is None or not 0 <= self.step_index < len(fixture.steps):
-            return None
-        return fixture.steps[self.step_index]
+    def fixture(self) -> Optional[WalkFixture]:
+        """The stage's fixture, when only one is lit."""
+        stage = self.stage
+        return stage.items[0][0] if stage is not None and len(stage.items) == 1 else None
 
-    def values_now(self, now: Optional[float] = None) -> Dict[int, int]:
-        step = self.step
-        if step is None:
-            return {}
-        now = time.monotonic() if now is None else now
-        return step.values_at(now - self.step_started)
+    @property
+    def step(self) -> Optional[Step]:
+        stage = self.stage
+        return stage.items[0][1] if stage is not None and len(stage.items) == 1 else None
+
+    @property
+    def fixture_index(self) -> int:
+        stage = self.stage
+        if stage is None:
+            return max(0, len(self.fixtures) - 1)
+        return self.fixtures.index(stage.items[0][0])
+
+    @property
+    def step_index(self) -> int:
+        stage = self.stage
+        if stage is None:
+            return 0
+        fixture, step = stage.items[0]
+        return fixture.steps.index(step)
 
     @property
     def total_steps(self) -> int:
-        return sum(len(f.steps) for f in self.fixtures)
+        """Answers this walk asks for: one per fixture per step."""
+        return sum(len(stage.items) for stage in self.stages)
 
     @property
     def position(self) -> int:
-        return sum(len(f.steps) for f in self.fixtures[:self.fixture_index]) + self.step_index
+        return sum(len(stage.items) for stage in self.stages[:self.index])
+
+    def saved_answers(self, fixture_id: int) -> Dict[str, Dict[str, Any]]:
+        merged = {key: dict(value) for key, value in self.base.get(fixture_id, {}).items()}
+        merged.update({key: dict(value) for key, value in self.answers.get(fixture_id, {}).items()})
+        return merged
 
 
 class WalkRunner:
@@ -716,18 +842,27 @@ class WalkRunner:
     # -- starting and stopping -------------------------------------------
 
     async def start(self, service: Any, app_state: Any, *, rig_id: int,
-                    fixtures: List[WalkFixture], others: str) -> Walk:
+                    fixtures: List[WalkFixture], others: str, order: str = ORDER_FIXTURE,
+                    base: Optional[Dict[int, Dict[str, Dict[str, Any]]]] = None) -> Walk:
         if others not in OTHERS_CHOICES:
             raise ValueError(f"others must be one of {OTHERS_CHOICES}")
+        if order not in ORDERS:
+            raise ValueError(f"order must be one of {ORDERS}")
         fixtures = [f for f in fixtures if f.steps]
         if not fixtures:
             raise ValueError("None of these lights has a function the walk can show.")
         await self.stop(service)
         async with self._guard():
-            walk = Walk(walk_id=uuid.uuid4().hex, rig_id=rig_id, others=others, fixtures=fixtures)
+            walk = Walk(walk_id=uuid.uuid4().hex, rig_id=rig_id, others=others,
+                        fixtures=fixtures, order=order, base=dict(base or {}),
+                        retry=base is not None)
             self.current = walk
             try:
-                await self._take(service, app_state, walk, walk.fixtures[0])
+                if others == OTHERS_DARK:
+                    # Every universe the walk will light, parked now, so the
+                    # room is dark from the first step to the last.
+                    walk.suspension.suspend(app_state, sorted({f.universe for f in fixtures}))
+                await self._take(service, app_state, walk, walk.stages[0])
                 walk.output_held = True
                 await self._write(service, walk)
             except Exception:
@@ -735,8 +870,16 @@ class WalkRunner:
                 self.current = None
                 raise
             walk.task = asyncio.create_task(self._run(service, walk))
-            service.active_tests[walk.fixtures[0].fixture_id] = walk.task
+            self._register(service, walk)
             return walk
+
+    @staticmethod
+    def _register(service: Any, walk: Walk) -> None:
+        """/test/stop on any lit fixture releases the walk."""
+        if walk.task is None:
+            return
+        for fixture_id in walk.holding:
+            service.active_tests[fixture_id] = walk.task
 
     async def stop(self, service: Any, walk_id: Optional[str] = None,
                    reason: str = "stopped") -> Optional[Walk]:
@@ -767,34 +910,49 @@ class WalkRunner:
     # -- the operator's answers ------------------------------------------
 
     async def mark(self, service: Any, app_state: Any, walk: Walk, result: str,
-                   note: Optional[str] = None) -> Tuple[WalkFixture, Dict[str, Dict[str, Any]]]:
-        """Record this step's answer and move on. Returns the fixture answered for."""
-        if result not in RESULTS:
-            raise ValueError(f"result must be one of {RESULTS}")
+                   note: Optional[str] = None,
+                   exceptions: Optional[Dict[int, Tuple[str, Optional[str]]]] = None,
+                   ) -> List[Tuple[WalkFixture, Dict[str, Dict[str, Any]]]]:
+        """Record this step's answer for every fixture lit in it, and move on.
+
+        ``result`` and ``note`` are for every fixture in the step except those
+        named in ``exceptions`` (fixture id -> (result, note)), so "Pass for
+        all but these two" is one call. Returns each fixture answered for,
+        with everything to be saved for it.
+        """
+        exceptions = dict(exceptions or {})
+        for answer, _ in [(result, None), *exceptions.values()]:
+            if answer not in RESULTS:
+                raise ValueError(f"result must be one of {RESULTS}")
         async with self._guard():
             self._require_running(walk)
-            fixture, step = walk.fixture, walk.step
-            assert fixture is not None and step is not None
-            entry: Dict[str, Any] = {"function": step.function, "title": step.title,
-                                     "result": result}
-            text = (note or "").strip()[:NOTE_MAX]
-            if text:
-                entry["note"] = text
-            walk.answers.setdefault(fixture.fixture_id, {})[step.key] = entry
+            stage = walk.stage
+            assert stage is not None
+            lit = {f.fixture_id for f in stage.fixtures}
+            stray = sorted(set(exceptions) - lit)
+            if stray:
+                raise ValueError(f"Not lit in this step: fixture {', '.join(map(str, stray))}.")
+            for fixture, step in stage.items:
+                answer, text = exceptions.get(fixture.fixture_id, (result, note))
+                entry: Dict[str, Any] = {"function": step.function, "title": step.title,
+                                         "result": answer}
+                text = (text or "").strip()[:NOTE_MAX]
+                if text:
+                    entry["note"] = text
+                walk.answers.setdefault(fixture.fixture_id, {})[step.key] = entry
+            answered = [(f, walk.saved_answers(f.fixture_id)) for f in stage.fixtures]
             await self._move(service, app_state, walk, +1)
-            return fixture, dict(walk.answers[fixture.fixture_id])
+            return answered
 
     async def move(self, service: Any, app_state: Any, walk: Walk, delta: int) -> None:
         async with self._guard():
             if walk.status == STATUS_COMPLETE and delta < 0:
-                # Back from the summary: take the light again at the last step.
+                # Back from the summary: take the lights again at the last step.
                 walk.status = STATUS_RUNNING
-                walk.fixture_index = len(walk.fixtures) - 1
-                walk.step_index = len(walk.fixtures[-1].steps)
-                await self._take(service, app_state, walk, walk.fixtures[-1])
+                walk.released_reason = None
+                walk.index = len(walk.stages)
                 walk.output_held = True
                 walk.task = asyncio.create_task(self._run(service, walk))
-                service.active_tests[walk.fixtures[-1].fixture_id] = walk.task
             self._require_running(walk)
             await self._move(service, app_state, walk, delta)
 
@@ -813,28 +971,15 @@ class WalkRunner:
 
     async def _move(self, service: Any, app_state: Any, walk: Walk, delta: int) -> None:
         walk.last_action = time.monotonic()
-        fi, si = walk.fixture_index, walk.step_index + delta
-        while True:
-            if si < 0:
-                if fi == 0:
-                    si = 0
-                    break
-                fi -= 1
-                si = len(walk.fixtures[fi].steps) - 1
-                continue
-            if si >= len(walk.fixtures[fi].steps):
-                if fi == len(walk.fixtures) - 1:
-                    walk.fixture_index, walk.step_index = fi, len(walk.fixtures[fi].steps)
-                    await self._complete(service, walk)
-                    return
-                fi += 1
-                si = 0
-                continue
-            break
-        if fi != walk.fixture_index:
-            await self._take(service, app_state, walk, walk.fixtures[fi])
-        walk.fixture_index, walk.step_index = fi, si
+        index = max(0, walk.index + delta)
+        if index >= len(walk.stages):
+            walk.index = len(walk.stages)
+            await self._complete(service, walk)
+            return
+        await self._take(service, app_state, walk, walk.stages[index])
+        walk.index = index
         walk.step_started = time.monotonic()
+        walk.written = {}
         await self._write(service, walk)
 
     async def _complete(self, service: Any, walk: Walk) -> None:
@@ -845,58 +990,80 @@ class WalkRunner:
 
     # -- output ----------------------------------------------------------
 
-    async def _take(self, service: Any, app_state: Any, walk: Walk, fixture: WalkFixture) -> None:
-        """Make ``fixture`` the one being walked, letting go of the one before."""
-        previous = walk.holding
-        if previous is not None and previous is not fixture:
-            await self._give_back(service, walk, previous)
-            if walk.task is not None and service.active_tests.get(previous.fixture_id) is walk.task:
-                service.active_tests.pop(previous.fixture_id, None)
-        # Any other test on this fixture would write over the walk.
-        if walk.task is None or service.active_tests.get(fixture.fixture_id) is not walk.task:
-            await service.stop_test(fixture.fixture_id)
-        if walk.others == OTHERS_DARK:
-            walk.suspension.suspend(app_state, [fixture.universe])
-        else:
-            walk.overlay.take(app_state, fixture.universe, fixture.dmx_address,
-                              fixture.channel_count)
-        walk.holding = fixture
-        if walk.task is not None:
-            service.active_tests[fixture.fixture_id] = walk.task
+    async def _take(self, service: Any, app_state: Any, walk: Walk, stage: Stage) -> None:
+        """Light the fixtures of ``stage``, letting go of those lit before that are not in it."""
+        wanted = {f.fixture_id: f for f in stage.fixtures}
+        for fixture_id, fixture in list(walk.holding.items()):
+            if fixture_id in wanted:
+                continue
+            await self._give_back(service, walk, fixture)
+            walk.holding.pop(fixture_id, None)
+            walk.written.pop(fixture_id, None)
+            if walk.task is not None and service.active_tests.get(fixture_id) is walk.task:
+                service.active_tests.pop(fixture_id, None)
+        new = [f for fixture_id, f in wanted.items() if fixture_id not in walk.holding]
+        for fixture in new:
+            # Any other test on this fixture would write over the walk.
+            if walk.task is None or service.active_tests.get(fixture.fixture_id) is not walk.task:
+                await service.stop_test(fixture.fixture_id)
+        if new and walk.others == OTHERS_DARK:
+            walk.suspension.suspend(app_state, sorted({f.universe for f in new}))
+        elif walk.others == OTHERS_CURRENT:
+            for fixture in new:
+                walk.overlay.take(app_state, fixture.universe, fixture.dmx_address,
+                                  fixture.channel_count)
+        for fixture in new:
+            walk.holding[fixture.fixture_id] = fixture
+        self._register(service, walk)
 
     async def _give_back(self, service: Any, walk: Walk, fixture: WalkFixture) -> None:
         if walk.others == OTHERS_DARK:
             await service._zero_fixture(fixture.universe, fixture.dmx_address, fixture.channel_count)
         else:
-            if walk.overlay.target is not None and walk.overlay.target[:2] == (
-                    fixture.universe, fixture.dmx_address):
-                walk.overlay.target = None
             walk.overlay.give_back(fixture.universe, fixture.dmx_address, fixture.channel_count)
 
     async def _write(self, service: Any, walk: Walk, now: Optional[float] = None) -> None:
-        fixture = walk.holding
-        if fixture is None or not walk.output_held:
+        """The stage's look on every lit fixture, ``now`` into the step.
+
+        Every fixture in a stage shares one clock (``step_started``), so a
+        sweep or a pulse runs in step on all of them: the flash limiter sees
+        one rig-wide rise, not one per fixture taking turns.
+        """
+        stage = walk.stage
+        if stage is None or not walk.output_held or not walk.holding:
             return
-        values = walk.values_now(now)
-        if not values:
-            return
-        if walk.others == OTHERS_CURRENT:
-            walk.overlay.target = (fixture.universe, fixture.dmx_address, values)
-        await service._set_fixture_channels(fixture.universe, fixture.dmx_address, values)
+        now = time.monotonic() if now is None else now
+        refresh = now - walk.refreshed_at >= REFRESH_S
+        for fixture, step in stage.items:
+            if fixture.fixture_id not in walk.holding:
+                continue
+            values = step.values_at(now - walk.step_started)
+            if walk.others == OTHERS_CURRENT:
+                walk.overlay.targets[(fixture.universe, fixture.dmx_address)] = values
+            if refresh or walk.written.get(fixture.fixture_id) != values:
+                await service._set_fixture_channels(fixture.universe, fixture.dmx_address, values)
+                walk.written[fixture.fixture_id] = values
+        if refresh:
+            walk.refreshed_at = now
 
     async def _release_output(self, service: Any, walk: Walk, reason: Optional[str]) -> None:
-        """Idempotent. Fixture back to the show, show back on the wire."""
+        """Idempotent. Fixtures back to the show, show back on the wire."""
         if reason is not None and walk.status == STATUS_RUNNING:
             walk.status = STATUS_RELEASED
             walk.released_reason = reason
-        if not walk.output_held and walk.holding is None:
+        if not walk.output_held and not walk.holding:
             return
         walk.output_held = False
-        fixture = walk.holding
-        walk.holding = None
+        held = list(walk.holding.values())
+        walk.holding = {}
+        walk.written = {}
         try:
-            if fixture is not None:
-                await self._give_back(service, walk, fixture)
+            for fixture in held:
+                try:
+                    await self._give_back(service, walk, fixture)
+                except Exception:  # pragma: no cover - the others must still go back
+                    logger.exception("Function walk: could not give fixture %s back",
+                                     fixture.fixture_id)
         finally:
             walk.suspension.resume()
             walk.overlay.resume()
@@ -931,35 +1098,58 @@ class WalkRunner:
     def state(self, walk: Optional[Walk]) -> Optional[Dict[str, Any]]:
         if walk is None:
             return None
-        fixture, step = walk.fixture, walk.step
+
+        def answer(fixture_id: int, key: str) -> Dict[str, Any]:
+            return walk.answers.get(fixture_id, {}).get(key, {})
+
         results = []
         for f in walk.fixtures:
-            answers = walk.answers.get(f.fixture_id, {})
             results.append({
                 **f.describe(),
-                "steps": [{**s.describe(), "result": answers.get(s.key, {}).get("result"),
-                           "note": answers.get(s.key, {}).get("note")} for s in f.steps],
+                "steps": [{**s.describe(), "result": answer(f.fixture_id, s.key).get("result"),
+                           "note": answer(f.fixture_id, s.key).get("note")} for s in f.steps],
                 "left_out": list(f.left_out),
             })
         counts = {r: 0 for r in RESULTS}
-        for answers in walk.answers.values():
-            for entry in answers.values():
-                counts[entry["result"]] += 1
+        for stage in walk.stages:
+            for f, s in stage.items:
+                result = answer(f.fixture_id, s.key).get("result")
+                if result in counts:
+                    counts[result] += 1
+
+        stage = walk.stage if walk.status != STATUS_COMPLETE else None
+        fixture, step = (walk.fixture, walk.step) if stage is not None else (None, None)
+        step_info = None
+        stage_info = None
+        if stage is not None:
+            if walk.order == ORDER_FIXTURE and fixture is not None and step is not None:
+                index, count = walk.step_index, len(fixture.steps)
+            else:
+                index, count = walk.index, len(walk.stages)
+            results_here = {answer(f.fixture_id, s.key).get("result") for f, s in stage.items}
+            step_info = {**stage.describe(), "index": index, "count": count,
+                         "result": next(iter(results_here)) if len(results_here) == 1 else None}
+            stage_info = {**stage.describe(), "index": walk.index, "count": len(walk.stages),
+                          "fixtures": [{**f.describe(), "title": s.title, "expect": s.expect,
+                                        "result": answer(f.fixture_id, s.key).get("result"),
+                                        "note": answer(f.fixture_id, s.key).get("note")}
+                                       for f, s in stage.items]}
         idle_left = max(0.0, IDLE_TIMEOUT_S - (time.monotonic() - walk.last_action))
         return {
             "walk_id": walk.walk_id,
             "rig_id": walk.rig_id,
             "others": walk.others,
+            "order": walk.order,
+            "retry": walk.retry,
             "status": walk.status,
             "released_reason": walk.released_reason,
             "holding": walk.output_held,
             "fixture_index": walk.fixture_index,
             "fixture_count": len(walk.fixtures),
-            "fixture": fixture.describe() if fixture is not None and walk.status != STATUS_COMPLETE else None,
-            "step": ({**step.describe(), "index": walk.step_index, "count": len(fixture.steps),
-                      "result": walk.answers.get(fixture.fixture_id, {}).get(step.key, {}).get("result")}
-                     if step is not None and fixture is not None and walk.status != STATUS_COMPLETE
-                     else None),
+            "fixture": fixture.describe() if fixture is not None else None,
+            "step": step_info,
+            "stage": stage_info,
+            "stage_count": len(walk.stages),
             "position": min(walk.position, walk.total_steps),
             "total_steps": walk.total_steps,
             "counts": counts,
