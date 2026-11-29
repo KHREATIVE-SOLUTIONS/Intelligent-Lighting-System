@@ -183,6 +183,21 @@ async def provision_operator(
 
 
 @pytest.fixture(autouse=True)
+def _private_artnet_target(monkeypatch, tmp_path_factory):
+    """A saved Art-Net target beats ARTNET_IP, so one test choosing a node (or
+    broadcast) would otherwise send every later lifespan test's output there
+    instead of 127.0.0.1. Each test gets its own empty folder for the file."""
+    from app.services.dmx import artnet_target
+
+    folder = tmp_path_factory.mktemp("artnet-target")
+
+    def private_path(data_dir=None):
+        return Path(data_dir if data_dir is not None else folder) / artnet_target.FILENAME
+
+    monkeypatch.setattr(artnet_target, "settings_path", private_path)
+
+
+@pytest.fixture(autouse=True)
 def _repeatable_looks(monkeypatch):
     """An engine built without a look seed chooses its looks at random, which
     is right for a venue and wrong for a test: a failure has to happen again

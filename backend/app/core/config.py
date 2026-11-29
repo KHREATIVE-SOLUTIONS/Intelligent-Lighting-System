@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     GENRE_MODEL_DEVICE: str = "cpu"
 
     # DMX/ArtNet
+    # A target saved from the dashboard (data folder, artnet_target.json) wins
+    # over ARTNET_IP until it is forgotten; see docs/ARTNET_DISCOVERY.md.
     ARTNET_IP: str = "255.255.255.255"
     ARTNET_PORT: int = 6454
     DMX_UNIVERSE: int = 0

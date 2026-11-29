@@ -1053,7 +1053,104 @@ export const dmxApi = {
   stopTestPattern: async (): Promise<void> => {
     await api.post('/dmx/test/stop');
   },
+
+  // ArtPoll the network. Waits for the scan, so the request outlives the
+  // listening time; the backend clamps timeout to 0.5-5 s.
+  discoverArtNetNodes: async (timeout = 2): Promise<ArtNetDiscoveryResult> => {
+    const response = await api.get('/dmx/artnet/discover', {
+      params: { timeout },
+      timeout: (timeout + 10) * 1000,
+    });
+    return response.data;
+  },
+
+  // The name rides along so the saved target says which box it was.
+  useArtNetNode: async (ip: string, name?: string): Promise<ArtNetUseNodeResult> => {
+    const response = await api.post('/dmx/artnet/use-node', name ? { ip, name } : { ip });
+    return response.data;
+  },
+
+  // Forget the remembered target: output goes back to ARTNET_IP or the default.
+  forgetSavedArtNetTarget: async (): Promise<ArtNetForgetResult> => {
+    const response = await api.delete('/dmx/artnet/saved-target');
+    return response.data;
+  },
 };
+
+export interface ArtNetNodePort {
+  index: number;
+  port_address: number;
+  label: string; // Net:Sub-Net:Universe
+  can_output: boolean;
+  can_input: boolean;
+  outputting: boolean;
+  protocol: string;
+  // The universe number this app uses for the port; null = out of reach.
+  app_universe: number | null;
+}
+
+export interface ArtNetNode {
+  ip: string;
+  reported_ip: string;
+  short_name: string;
+  long_name: string;
+  node_report: string;
+  firmware_text: string;
+  num_ports: number;
+  ports: ArtNetNodePort[];
+  universes_out: number[];
+  port_addresses_out: number[];
+  drives_live_universes: number[];
+  is_current_target: boolean;
+  is_local: boolean;
+  bind_index: number;
+  mac: string | null;
+  oem_hex: string;
+  esta_hex: string;
+}
+
+export interface ArtNetDiscoveryResult {
+  nodes: ArtNetNode[];
+  warnings: string[];
+  timeout: number;
+  listen_port: number;
+  current_target: string | null;
+  target_info?: ArtNetTargetInfo;
+  engine_net: number;
+  engine_subnet: number;
+}
+
+// Where Art-Net output goes and where that came from. saved: the remembered
+// target file; env: ARTNET_IP set by the operator; default: the built-in
+// broadcast; session: changed this run but not saved.
+export type ArtNetTargetSource = 'saved' | 'env' | 'default' | 'session';
+
+export interface ArtNetTargetInfo {
+  target: string | null;
+  mode: 'unicast' | 'broadcast' | null;
+  source: ArtNetTargetSource | null;
+  node_name: string | null;
+  saved: { ip: string; mode: string; node_name: string | null; saved_at: number | null } | null;
+  fallback: { ip: string; source: 'env' | 'default' };
+  warnings: string[];
+  rule: string;
+}
+
+export interface ArtNetUseNodeResult {
+  status: string;
+  target: string;
+  port: number;
+  connected: boolean;
+  output_held: boolean;
+  remembered?: boolean;
+  remember_error?: string | null;
+  target_info?: ArtNetTargetInfo;
+}
+
+export interface ArtNetForgetResult extends ArtNetTargetInfo {
+  status: 'forgotten' | 'nothing_saved';
+  output_held: boolean;
+}
 
 // Wizard API
 export const wizardApi = {
