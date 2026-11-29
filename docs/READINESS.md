@@ -36,6 +36,7 @@ printed page in a new tab. See [HANDOFF_PACK.md](HANDOFF_PACK.md).
 | Fixtures | the rig has no fixtures | never |
 | Positions | never | a fixture stands where a layout guessed and nobody confirmed it (`position_unconfirmed`), or has no position at all and sits at 0,0,0 (`unplaced`). Offers **Locate these** |
 | DMX addresses | two fixtures with known footprints share a channel, or a fixture runs past channel 512 | the only clashes involve a fixture with no DMX mode (see below). Either way, offers **Re-address** |
+| Patch read from a photo | never | a fixture's type and address were read off a photographed patch sheet and nobody has checked them (`patch_unconfirmed`). Names up to 20. Offers **Confirm all** and **Open patch editor** |
 | Fixture profiles | a fixture matched no profile, or has the import's placeholder profile | never |
 | DMX modes | a matched fixture's mode is not one of its own profile's modes (another profile's, or one that no longer exists) | a matched fixture has no DMX mode, so its footprint is guessed as 16 channels. Either way, offers **Set modes** |
 | Inside the room | never | a placed fixture is more than 0.25 m outside the scanned room's walls, floor or ceiling, or outside its outline (an L or a notch) |
@@ -58,6 +59,14 @@ does not disagree with the rest of the system:
   exists because of that guess warns ("Maybe: ...") instead of failing: a
   12-channel par imported with no mode is not really overlapping its
   neighbour 12 channels on. Pick the mode and check again.
+- **Patch read from a photo**: the `patch_unconfirmed` tag the patch-sheet
+  photo import writes ([PATCH_SHEET_IMPORT.md](PATCH_SHEET_IMPORT.md)). Check
+  each address against the paper sheet, or find the light with flash-and-tap.
+  Then confirm it from its Unconfirmed chip in the patch table, or with
+  Confirm all. Editing a fixture's universe, address or mode confirms it too.
+  It warns and never fails: the OCR is often right, and a real clash already
+  fails DMX addresses. The check also carries `fixture_names` (id and name,
+  the first 20 in patch order).
 - **Fixture profiles**: the `unmatched_type` tag and the import's placeholder
   profile. Unmatched fixtures are switched off and a console cannot patch them.
 - **DMX modes**: each matched fixture's `mode_id` against its profile's
@@ -75,7 +84,7 @@ does not disagree with the rest of the system:
 
 ## The fixes
 
-Four checks offer a button. The three that write ask first, and each answer
+Five checks offer a button. The four that write ask first, and each answer
 lists what it changed. After any of them writes, the editor reads the rig
 again and the panel checks again.
 
@@ -244,6 +253,20 @@ refused before anything is lit.
 It leaves out: a check lists at most 50 fixture ids, so on a rig with more
 the button reads **Locate the first 50**. Check again after the walk and the
 next ones are named.
+
+## Confirm all
+
+On the Patch read from a photo check. It asks first and says it cannot be
+undone, then takes `patch_unconfirmed` off **every** fixture on the rig, not
+only the 50 the check lists. Press it only once the whole photographed sheet
+has been checked. To confirm one fixture, use **Confirm** beside its
+Unconfirmed chip in the patch table; **Open patch editor** closes the panel
+and picks the named fixtures out there.
+
+`POST /api/rigs/{rig_id}/readiness/fix/confirm-patch` with `{"all": true}`,
+or `{"fixture_ids": [...]}` for some. An empty request is refused (400). It
+writes the tags only. It is not a step of Undo, and it keeps the last fix's
+Undo. See [PATCH_SHEET_IMPORT.md](PATCH_SHEET_IMPORT.md).
 
 ## What it leaves out
 

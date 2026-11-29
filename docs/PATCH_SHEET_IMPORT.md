@@ -60,6 +60,38 @@ every cell can be edited. **Import corrected table** sends the edited grid
 back as CSV with `from_photo=true`, so the fixtures stay unconfirmed. Correcting a
 cell on screen does not mean it was checked against the sheet.
 
+### Checking an unconfirmed patch
+
+Until someone checks it, each fixture from a photo shows an **Unconfirmed**
+chip in the rig editor's patch table. The count under the address bar says
+how many are left. **Readiness** warns on the **Patch read from a photo**
+check, naming up to 20 of them. That check warns but never fails. Any of
+these takes the tag off:
+
+- **Confirm** beside the chip in the patch table confirms that one fixture.
+  **Confirm all** on the readiness row asks first, then confirms every
+  fixture on the rig, including any beyond the 50 the check lists. **Open
+  patch editor** on that row picks the fixtures out in the patch table and
+  shows their universe.
+- **Editing the universe, address or mode** of a fixture in the patch editor
+  confirms that fixture, because a person set it. Saving the same values,
+  renaming it or dragging it does not.
+- **Flash-and-tap** ([FLASH_AND_TAP.md](FLASH_AND_TAP.md)): a light that was
+  flashed at its patched address and then tapped, confirmed "where the plan
+  shows it", or passed in a row check is confirmed. A light flashed at its
+  address that a person can find is patched right. **Skip** (it never lit)
+  and **Keep** (it said nothing) leave the tag on.
+
+Re-address and Set modes do **not** confirm. They do arithmetic; nobody has
+looked at the sheet. Confirm has no Undo; to take it back, add the tag again
+by hand.
+
+API: `POST /api/rigs/{rig_id}/readiness/fix/confirm-patch` with
+`{"fixture_ids": [...]}` or `{"all": true}`. An empty request is refused
+(400) rather than read as "all". Ids not on the rig are listed under
+`not_found`. Only the tags are written, and the last readiness fix's Undo is
+kept.
+
 On a phone, **Take photo** opens the camera. **Choose file** also takes
 images from the gallery. HEIC is not read: save the photo as JPEG (iPhone:
 Settings > Camera > Formats > Most Compatible), or take a screenshot of it.

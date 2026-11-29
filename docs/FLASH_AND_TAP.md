@@ -47,6 +47,12 @@ a 90 s cap per fixture, a browser heartbeat, a watchdog, one session at a time.
 | "I can't see it" | `/skip` | unchanged, plus `identify:no-response` |
 | Leave it, move on | `/advance` | unchanged |
 
+A tap, a `/confirm` and a passed row check also take off `patch_unconfirmed`
+(a patch read off a photo, [PATCH_SHEET_IMPORT.md](PATCH_SHEET_IMPORT.md)),
+but only on a light that was really flashed. It lit at its patched address
+and a person found it, so the address is right. `/skip` and `/advance` leave
+that flag on.
+
 The dialog's third button is now `/confirm`. `/advance` is still on the API and
 still confirms nothing; the dialog no longer calls it. The plan draws the
 current light's stored position as a ring, so "where the plan shows it" has
