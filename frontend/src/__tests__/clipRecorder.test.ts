@@ -1,10 +1,10 @@
-// Owner demo "Record clip": the pure parts (WebM type, file name, support
-// check) and one recording session, with a stand-in MediaRecorder and stream.
+// Owner demo "Record clip": the pure parts (MP4/WebM type, file name and
+// extension, support check, remembered format) and one recording session, with a stand-in MediaRecorder and stream.
 // Nothing here records, uploads or reaches a backend.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CANVAS_WATCH_MS, MIME_PREFERENCE, STOP_GRACE_MS, clipFileName, clipOverlayLines, formatClock,
-  pickMimeType, recordingSupport, safeFilePart, startClip,
+  CANVAS_WATCH_MS, MIME_PREFERENCE, MP4_PREFERENCE, STOP_GRACE_MS, chooseFormat, clipFileName, clipOverlayLines,
+  extensionForMime, formatClock, pickMimeType, recordingSupport, safeFilePart, startClip,
 } from '../components/demo/clipRecorder';
 import type { ClipResult, RecorderCtor } from '../components/demo/clipRecorder';
 
@@ -147,6 +147,42 @@ describe('clipFileName', () => {
     expect(clipFileName(null, when)).toBe('ils-demo-rig-20261128-1805.webm');
     expect(safeFilePart('???')).toBe('rig');
   });
+
+  it('takes the extension it is given', () => {
+    expect(clipFileName('Main Room', when, 'mp4')).toBe('ils-demo-Main-Room-20261128-1805.mp4');
+  });
+});
+
+describe('extensionForMime', () => {
+  it('reads the container from the type the recorder made, codecs and case aside', () => {
+    expect(extensionForMime('video/mp4;codecs=avc1.42E01E,mp4a.40.2')).toBe('mp4');
+    expect(extensionForMime('video/mp4')).toBe('mp4');
+    expect(extensionForMime('Video/MP4; codecs="avc1"', 'webm')).toBe('mp4');
+    expect(extensionForMime('video/webm;codecs=vp9', 'mp4')).toBe('webm');
+  });
+
+  it('falls back to the asked-for format when the type is missing or unknown', () => {
+    expect(extensionForMime('', 'mp4')).toBe('mp4');
+    expect(extensionForMime(undefined, 'mp4')).toBe('mp4');
+    expect(extensionForMime('video/x-unknown', 'webm')).toBe('webm');
+    expect(extensionForMime(null)).toBe('webm');
+  });
+});
+
+describe('chooseFormat', () => {
+  const both = { mp4: 'video/mp4', webm: 'video/webm' };
+  const webmOnly = { mp4: null, webm: 'video/webm' };
+
+  it('keeps a remembered format the browser can record', () => {
+    expect(chooseFormat('webm', both, 'mp4')).toBe('webm');
+    expect(chooseFormat('mp4', both, 'mp4')).toBe('mp4');
+  });
+
+  it('uses the preferred one for nothing remembered, junk, or a format this browser cannot record', () => {
+    expect(chooseFormat(null, both, 'mp4')).toBe('mp4');
+    expect(chooseFormat('avi', both, 'mp4')).toBe('mp4');
+    expect(chooseFormat('mp4', webmOnly, 'webm')).toBe('webm');
+  });
 });
 
 describe('recordingSupport', () => {
@@ -163,14 +199,30 @@ describe('recordingSupport', () => {
       .toEqual({ ok: false, reason: 'This browser cannot capture the 3D view' });
   });
 
-  it('says why when no WebM type is supported', () => {
+  it('says why when neither MP4 nor WebM is supported', () => {
     expect(recordingSupport({ MediaRecorder: { isTypeSupported: () => false }, canvasPrototype: proto }))
-      .toEqual({ ok: false, reason: 'This browser cannot record WebM video' });
+      .toEqual({ ok: false, reason: 'This browser cannot record MP4 or WebM video' });
   });
 
-  it('picks the type when it can record', () => {
+  it('falls back to WebM when no MP4 type is supported (Firefox)', () => {
     expect(recordingSupport({ MediaRecorder: MR, canvasPrototype: proto }))
-      .toEqual({ ok: true, mimeType: 'video/webm;codecs=vp8' });
+      .toEqual({ ok: true, formats: { mp4: null, webm: 'video/webm;codecs=vp8' }, preferred: 'webm' });
+  });
+
+  it('prefers MP4 when any MP4 type is supported (recent Chrome)', () => {
+    const chrome = { isTypeSupported: (t: string) => t.startsWith('video/webm') || t === 'video/mp4;codecs=avc1' };
+    expect(recordingSupport({ MediaRecorder: chrome, canvasPrototype: proto }))
+      .toEqual({ ok: true, formats: { mp4: 'video/mp4;codecs=avc1', webm: 'video/webm;codecs=vp9' }, preferred: 'mp4' });
+  });
+
+  it('takes H.264 + AAC first, and plain video/mp4 last (an MP4-only Safari)', () => {
+    const all = { isTypeSupported: (t: string) => t.startsWith('video/mp4') };
+    expect(recordingSupport({ MediaRecorder: all, canvasPrototype: proto }))
+      .toEqual({ ok: true, formats: { mp4: MP4_PREFERENCE[0], webm: null }, preferred: 'mp4' });
+    expect(MP4_PREFERENCE[0]).toBe('video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+    const plain = { isTypeSupported: (t: string) => t === 'video/mp4' };
+    expect(recordingSupport({ MediaRecorder: plain, canvasPrototype: proto }))
+      .toEqual({ ok: true, formats: { mp4: 'video/mp4', webm: null }, preferred: 'mp4' });
   });
 
   it('jsdom (no MediaRecorder, no captureStream) is unsupported', () => {
@@ -221,6 +273,22 @@ describe('startClip', () => {
     expect(result.hasAudio).toBe(false);
     expect(stream.tracks[0].stop).toHaveBeenCalled();
     expect(stream.tracks[0].listenerCount()).toBe(0);
+  });
+
+  it('hands over the type the recorder really made, not the one asked for', async () => {
+    class Swapping extends FakeRecorder {
+      constructor(stream: unknown) { super(stream, { mimeType: 'video/mp4;codecs=avc1' }); }
+    }
+    const { canvas } = glCanvas();
+    const onDone = vi.fn();
+    const session = startClip({
+      canvas, lengthMs: 30_000, mimeType: 'video/webm;codecs=vp9', MediaRecorder: Swapping as unknown as RecorderCtor, onDone,
+    });
+    session.stop();
+    await flush();
+    const result = onDone.mock.calls[0][0] as ClipResult;
+    expect(result.mimeType).toBe('video/mp4;codecs=avc1');
+    expect(result.blob?.type).toBe('video/mp4;codecs=avc1');
   });
 
   it('Stop ends it once, and no timer fires afterwards', async () => {

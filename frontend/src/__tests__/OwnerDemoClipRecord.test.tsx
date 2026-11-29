@@ -51,7 +51,11 @@ const streams: { source: HTMLCanvasElement; tracks: Track[] }[] = [];
 
 class FakeRecorder {
   static instances: FakeRecorder[] = [];
-  static isTypeSupported = (type: string) => type === 'video/webm;codecs=vp9';
+  /** What this "browser" can record; VP9 WebM only unless a test says otherwise. */
+  static supports: (type: string) => boolean = (type) => type === 'video/webm;codecs=vp9';
+  static isTypeSupported = (type: string) => FakeRecorder.supports(type);
+  /** When set, the recorder makes this type whatever it was asked for (browsers may). */
+  static makes: string | null = null;
   state: 'inactive' | 'recording' = 'inactive';
   mimeType: string;
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
@@ -67,10 +71,12 @@ class FakeRecorder {
     });
   });
   constructor(_stream: unknown, options?: { mimeType?: string }) {
-    this.mimeType = options?.mimeType ?? '';
+    this.mimeType = FakeRecorder.makes ?? options?.mimeType ?? '';
     FakeRecorder.instances.push(this);
   }
 }
+
+const BOTH = (type: string) => type.startsWith('video/mp4') || type.startsWith('video/webm');
 
 const proto = HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
 const originalGetContext = proto.getContext;
@@ -108,11 +114,24 @@ function renderAt(entries: string[]) {
 const settle = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const recordButton = () => screen.getByRole('button', { name: 'Record clip' }) as HTMLButtonElement;
 const timeLeft = () => screen.getByTestId('rec-time-left').textContent;
+const formatSelect = () => screen.getByLabelText('Clip format') as HTMLSelectElement;
+const formatOption = (name: string) => screen.getByRole('option', { name }) as HTMLOptionElement;
+/** Record, Stop, and return the download file name. */
+const recordOne = async () => {
+  fireEvent.click(recordButton());
+  await settle(2000);
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  await settle();
+  return screen.getByTestId('clip-download').getAttribute('download');
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   FakeRecorder.instances = [];
+  FakeRecorder.supports = (type) => type === 'video/webm;codecs=vp9';
+  FakeRecorder.makes = null;
+  localStorage.clear();
   streams.length = 0;
   objectUrls = 0;
   visualizer.renders = 0;
@@ -296,5 +315,80 @@ describe('Owner demo: Record clip', () => {
     expect(recordButton().disabled).toBe(true);
     expect(screen.getByTestId('clip-unsupported').textContent).toBe('This browser cannot capture the 3D view');
     expect(FakeRecorder.instances).toHaveLength(0);
+  });
+});
+
+describe('Owner demo: Record clip format', () => {
+  it('defaults to MP4 where the browser can record it, and saves a .mp4', async () => {
+    FakeRecorder.supports = BOTH;
+    installRecorder();
+    renderAt(['/demo']);
+    await settle();
+    expect(formatSelect().value).toBe('mp4');
+    expect(formatOption('MP4 (plays on iPhone)').disabled).toBe(false);
+    expect(formatOption('WebM').disabled).toBe(false);
+
+    const name = await recordOne();
+    expect(FakeRecorder.instances[0].mimeType).toBe('video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+    expect(name).toMatch(/^ils-demo-Main-Room-\d{8}-\d{4}\.mp4$/);
+  });
+
+  it('falls back to WebM where MP4 cannot be recorded; MP4 is greyed out with the reason and cannot be picked', async () => {
+    installRecorder(); // VP9 WebM only
+    renderAt(['/demo']);
+    await settle();
+    expect(formatSelect().value).toBe('webm');
+    const mp4 = formatOption('MP4 (plays on iPhone) - not in this browser');
+    expect(mp4.disabled).toBe(true);
+    expect(formatOption('WebM').disabled).toBe(false);
+
+    fireEvent.change(formatSelect(), { target: { value: 'mp4' } });
+    expect(formatSelect().value).toBe('webm');
+    expect(localStorage.getItem('ils.demo.clipFormat')).toBeNull();
+
+    const name = await recordOne();
+    expect(FakeRecorder.instances[0].mimeType).toBe('video/webm;codecs=vp9');
+    expect(name).toMatch(/\.webm$/);
+  });
+
+  it('remembers the chosen format across visits', async () => {
+    FakeRecorder.supports = BOTH;
+    installRecorder();
+    renderAt(['/demo']);
+    await settle();
+    fireEvent.change(formatSelect(), { target: { value: 'webm' } });
+    expect(formatSelect().value).toBe('webm');
+    expect(localStorage.getItem('ils.demo.clipFormat')).toBe('webm');
+    cleanup();
+
+    renderAt(['/demo']);
+    await settle();
+    expect(formatSelect().value).toBe('webm');
+    const name = await recordOne();
+    expect(FakeRecorder.instances[0].mimeType).toBe('video/webm;codecs=vp9');
+    expect(name).toMatch(/\.webm$/);
+  });
+
+  it('a remembered MP4 on a browser that cannot record it uses WebM', async () => {
+    localStorage.setItem('ils.demo.clipFormat', 'mp4');
+    installRecorder(); // VP9 WebM only
+    renderAt(['/demo']);
+    await settle();
+    expect(formatSelect().value).toBe('webm');
+  });
+
+  it('names the file for the type the recorder really made', async () => {
+    FakeRecorder.supports = BOTH;
+    FakeRecorder.makes = 'video/webm;codecs=vp8';
+    installRecorder();
+    renderAt(['/demo']);
+    await settle();
+    expect(formatSelect().value).toBe('mp4');
+    expect(await recordOne()).toMatch(/\.webm$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    FakeRecorder.makes = 'video/mp4';
+    fireEvent.change(formatSelect(), { target: { value: 'webm' } });
+    expect(await recordOne()).toMatch(/\.mp4$/);
   });
 });
