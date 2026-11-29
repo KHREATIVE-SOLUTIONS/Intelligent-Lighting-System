@@ -56,13 +56,81 @@ to reply to port 6454, so nodes that follow it strictly will not show up;
 nodes that reply to the sender will. Close the other program and scan again to
 see everything.
 
+## The chosen target is remembered
+
+**Use this node**, `configure-unicast` and `configure-broadcast` save the
+choice. After a restart or a power cut, output goes back to the same place
+before the first frame is sent.
+
+- **File:** `artnet_target.json` in the app's data folder, the same folder as
+  the database and `audio_capture.json` (`backend/data/` by default).
+- **What it holds:** the target IP, `unicast` or `broadcast`, the node's short
+  name when it was picked from discovery, and the save time. Nothing secret
+  is stored.
+- **How it is written:** to a temporary file in the same folder, which then
+  replaces the old one. A crash in the middle leaves the previous file whole.
+
+### Which target wins at startup
+
+Rules in order; the first that applies wins.
+
+| Source    | When                                                                              |
+|-----------|-----------------------------------------------------------------------------------|
+| `saved`   | `artnet_target.json` exists and is valid                                          |
+| `env`     | No valid saved file, and `ARTNET_IP` is set in the environment or `backend/.env`  |
+| `default` | Neither: the built-in `255.255.255.255` broadcast                                 |
+
+So setting `ARTNET_IP` only takes effect while no target is saved. To make
+`ARTNET_IP` apply again, press **Forget saved target**.
+
+A saved file that cannot be used is ignored and the next rule applies. That
+covers a file that is not JSON, is not an object, names an address that is
+not IPv4, or has a mode that does not fit its address (a unicast to an
+x.x.x.255 address, for example). The backend logs a warning and shows the
+same warning in the API and in the dialog. It never crashes over this, and it
+never sends to the bad address.
+
+Output changed through `PUT /api/dmx/config` is not saved. It reports the
+source `session`, which means a restart goes back to the saved target (or to
+env/default). A save that fails, for example on a read-only disk, still
+switches output. The response then says `"remembered": false`, the error is
+shown, and the source reads `session`.
+
+### Forget saved target
+
+The Discover nodes dialog shows where the current target came from. When a
+target is saved (or a bad file was ignored), it also shows **Forget saved
+target**. Pressing it:
+
+- deletes the file;
+- sends output straight back to `ARTNET_IP`, or to the default broadcast when
+  `ARTNET_IP` is not set;
+- keeps the rig's Net/Sub-Net and universes.
+
+The default is a broadcast to the whole network, so check the target the
+dialog shows after forgetting.
+
 ## Good to know
 
 - A node on this same computer (previs) is tagged **this computer**.
-- The chosen target lasts until the backend restarts, like the other output
-  settings. After a restart output goes back to `ARTNET_IP` from the config.
 - A fresh box that is still running the demo rig keeps output off the network
   until the venue's rig is patched and activated. Choosing a node then just
-  sets where output will go.
-- API: `GET /api/dmx/artnet/discover?timeout=2` (0.5-5 s) and
-  `POST /api/dmx/artnet/use-node` with `{"ip": "2.0.0.50"}`.
+  sets where output will go. The choice is still saved.
+- A saved directed broadcast (for example `192.168.1.255` from
+  configure-unicast) keeps its address after a restart. It is not widened to
+  `255.255.255.255`.
+- IPv6 targets given to configure-unicast are applied but not saved.
+
+## API
+
+- `GET /api/dmx/artnet/discover?timeout=2` (0.5-5 s). Includes `target_info`.
+- `POST /api/dmx/artnet/use-node` with `{"ip": "2.0.0.50", "name": "MA NODE4"}`.
+  `name` is optional. Returns `remembered`, `remember_error` and `target_info`.
+- `GET /api/dmx/artnet/target` returns `target`, `mode`, `source`
+  (`saved` | `env` | `default` | `session`), `node_name`, `saved` (the file's
+  contents, or null), `fallback` (where Forget would send output), `warnings`
+  and `rule`.
+- `DELETE /api/dmx/artnet/saved-target` forgets the saved target. Returns
+  `status` (`forgotten` or `nothing_saved`) and the new target info.
+- `GET /api/dmx/status` has `target_source`. `GET /api/dmx/previs/status`
+  has `target_info`.

@@ -16,7 +16,12 @@ import {
   TableRow,
   Typography,
 } from '@mui/material';
-import { dmxApi, type ArtNetDiscoveryResult, type ArtNetNode } from '../../services/api';
+import {
+  dmxApi,
+  type ArtNetDiscoveryResult,
+  type ArtNetNode,
+  type ArtNetTargetInfo,
+} from '../../services/api';
 
 interface Props {
   open: boolean;
@@ -36,6 +41,25 @@ function universesText(node: ArtNetNode): string {
   return node.port_addresses_out.length ? 'out of reach' : 'none';
 }
 
+// One line on where the current target came from and whether it survives a restart.
+function sourceText(info: ArtNetTargetInfo | null | undefined): string | null {
+  if (!info?.source) return null;
+  switch (info.source) {
+    case 'saved':
+      return `Saved${info.node_name ? ` (${info.node_name})` : ''}: kept after a restart.`;
+    case 'env':
+      return 'From ARTNET_IP in the config. Nothing saved.';
+    case 'default':
+      return 'The default broadcast. Nothing saved.';
+    case 'session':
+      return info.saved
+        ? `Changed for now, not saved: a restart goes back to ${info.saved.ip}.`
+        : `Changed for now, not saved: a restart goes back to ${info.fallback.ip}.`;
+    default:
+      return null;
+  }
+}
+
 function portsText(node: ArtNetNode): string {
   const outs = node.ports.filter((p) => p.can_output).length;
   const ins = node.ports.filter((p) => p.can_input).length;
@@ -53,6 +77,8 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
   const [target, setTarget] = useState<string | null>(currentTarget ?? null);
   const [applying, setApplying] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [targetInfo, setTargetInfo] = useState<ArtNetTargetInfo | null>(null);
+  const [forgetting, setForgetting] = useState(false);
 
   useEffect(() => {
     setTarget(currentTarget ?? null);
@@ -66,6 +92,7 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
       const found = await dmxApi.discoverArtNetNodes(2);
       setResult(found);
       if (found.current_target) setTarget(found.current_target);
+      if (found.target_info) setTargetInfo(found.target_info);
     } catch (e) {
       setError(errorText(e, 'The scan failed. Is the lighting box reachable?'));
     } finally {
@@ -81,13 +108,17 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
     setApplying(node.ip);
     setError(null);
     try {
-      const applied = await dmxApi.useArtNetNode(node.ip);
+      const applied = await dmxApi.useArtNetNode(node.ip, node.short_name || undefined);
       setTarget(applied.target);
+      if (applied.target_info) setTargetInfo(applied.target_info);
       setNotice(
         applied.output_held
           ? `Art-Net will go to ${applied.target} once the venue's rig is patched and activated.`
           : `Art-Net now goes to ${applied.target}.`
       );
+      if (applied.remembered === false) {
+        setError(applied.remember_error ?? 'The choice could not be saved: a restart goes back to the config.');
+      }
       onTargetChanged?.(applied.target);
     } catch (e) {
       setError(errorText(e, `Could not send Art-Net to ${node.ip}.`));
@@ -96,7 +127,30 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
     }
   };
 
+  const forgetSaved = async () => {
+    setForgetting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const after = await dmxApi.forgetSavedArtNetTarget();
+      setTargetInfo(after);
+      if (after.target) {
+        setTarget(after.target);
+        onTargetChanged?.(after.target);
+      }
+      const where = after.source === 'env' ? 'ARTNET_IP from the config' : 'the default broadcast';
+      setNotice(`Saved target forgotten. Art-Net now goes to ${after.target ?? 'unknown'} (${where}).`);
+    } catch (e) {
+      setError(errorText(e, 'Could not forget the saved target.'));
+    } finally {
+      setForgetting(false);
+    }
+  };
+
   const nodes = result?.nodes ?? [];
+  const source = sourceText(targetInfo);
+  // A file that was ignored as unreadable can be forgotten too.
+  const canForget = Boolean(targetInfo?.saved) || Boolean(targetInfo?.warnings.length);
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
@@ -107,6 +161,16 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
           Universes are this app's numbers
           {result ? ` (engine Net ${result.engine_net}, Sub-Net ${result.engine_subnet})` : ''}.
         </Typography>
+        {source && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: -1.5, mb: 2 }} data-testid="artnet-target-source">
+            {source}
+          </Typography>
+        )}
+        {targetInfo?.warnings.map((w) => (
+          <Alert severity="warning" key={`target-${w}`} sx={{ mb: 1 }} data-testid="artnet-target-warning">
+            {w}
+          </Alert>
+        ))}
 
         {scanning && (
           <Box component="div" data-testid="artnet-scanning" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 3 }}>
@@ -217,6 +281,18 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
         )}
       </DialogContent>
       <DialogActions>
+        {canForget && (
+          <Button
+            color="warning"
+            onClick={() => void forgetSaved()}
+            disabled={forgetting || applying !== null}
+            data-testid="artnet-forget-saved"
+            title={`Output goes back to ${targetInfo?.fallback.ip ?? 'the config'} now and after a restart`}
+            sx={{ mr: 'auto' }}
+          >
+            {forgetting ? 'Forgetting…' : 'Forget saved target'}
+          </Button>
+        )}
         <Button onClick={() => void scan()} disabled={scanning}>
           Scan again
         </Button>

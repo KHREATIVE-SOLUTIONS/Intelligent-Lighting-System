@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ArtNetDiscoveryDialog from '../components/dashboard/ArtNetDiscoveryDialog';
-import { dmxApi, type ArtNetDiscoveryResult, type ArtNetNode } from '../services/api';
+import {
+  dmxApi,
+  type ArtNetDiscoveryResult,
+  type ArtNetNode,
+  type ArtNetTargetInfo,
+} from '../services/api';
 
 vi.mock('../services/api', () => ({
   dmxApi: {
     discoverArtNetNodes: vi.fn(),
     useArtNetNode: vi.fn(),
+    forgetSavedArtNetTarget: vi.fn(),
   },
 }));
 
@@ -119,7 +125,7 @@ describe('ArtNetDiscoveryDialog', () => {
     const row = await screen.findByTestId('artnet-node-2.0.0.50');
     fireEvent.click(within(row).getByRole('button', { name: 'Use this node' }));
 
-    await waitFor(() => expect(api.useArtNetNode).toHaveBeenCalledWith('2.0.0.50'));
+    await waitFor(() => expect(api.useArtNetNode).toHaveBeenCalledWith('2.0.0.50', 'MA NODE4'));
     await waitFor(() => expect(within(row).getByTestId('artnet-current-chip')).toBeTruthy());
     expect(screen.getByTestId('artnet-current-target').textContent).toBe('2.0.0.50');
     expect(screen.getByText('Art-Net now goes to 2.0.0.50.')).toBeTruthy();
@@ -162,6 +168,85 @@ describe('ArtNetDiscoveryDialog', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use this node' }));
     expect(await screen.findByText('10.0.0.255 looks like a broadcast address')).toBeTruthy();
+  });
+
+  const info = (extra: Partial<ArtNetTargetInfo> = {}): ArtNetTargetInfo => ({
+    target: '2.0.0.50',
+    mode: 'unicast',
+    source: 'saved',
+    node_name: 'MA NODE4',
+    saved: { ip: '2.0.0.50', mode: 'unicast', node_name: 'MA NODE4', saved_at: 1 },
+    fallback: { ip: '127.0.0.1', source: 'env' },
+    warnings: [],
+    rule: 'saved target file, else ARTNET_IP, else the default',
+    ...extra,
+  });
+
+  it('says a saved target is kept after a restart, and Forget sends output back to the config', async () => {
+    api.discoverArtNetNodes.mockResolvedValue(
+      found([MA, ODE], { current_target: '2.0.0.50', target_info: info() })
+    );
+    api.forgetSavedArtNetTarget.mockResolvedValue({
+      ...info({ target: '127.0.0.1', source: 'env', node_name: null, saved: null }),
+      status: 'forgotten',
+      output_held: false,
+    });
+    const onTargetChanged = vi.fn();
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} currentTarget="2.0.0.50" onTargetChanged={onTargetChanged} />);
+
+    const source = await screen.findByTestId('artnet-target-source');
+    expect(source.textContent).toContain('Saved (MA NODE4)');
+    expect(source.textContent).toContain('kept after a restart');
+
+    fireEvent.click(screen.getByTestId('artnet-forget-saved'));
+
+    await waitFor(() => expect(api.forgetSavedArtNetTarget).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Saved target forgotten\. Art-Net now goes to 127\.0\.0\.1/)).toBeTruthy();
+    expect(screen.getByTestId('artnet-current-target').textContent).toBe('127.0.0.1');
+    expect(screen.getByTestId('artnet-target-source').textContent).toContain('From ARTNET_IP');
+    expect(screen.queryByTestId('artnet-forget-saved')).toBeNull();
+    expect(onTargetChanged).toHaveBeenCalledWith('127.0.0.1');
+  });
+
+  it('hides Forget when nothing is saved', async () => {
+    api.discoverArtNetNodes.mockResolvedValue(
+      found([MA], { target_info: info({ target: '255.255.255.255', source: 'default', node_name: null, saved: null }) })
+    );
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} />);
+
+    expect((await screen.findByTestId('artnet-target-source')).textContent).toContain('default broadcast');
+    expect(screen.queryByTestId('artnet-forget-saved')).toBeNull();
+  });
+
+  it('shows an ignored saved file and lets it be forgotten', async () => {
+    api.discoverArtNetNodes.mockResolvedValue(
+      found([], {
+        target_info: info({
+          target: '127.0.0.1', source: 'env', node_name: null, saved: null,
+          warnings: ['Ignored the saved Art-Net target in artnet_target.json: not a JSON object'],
+        }),
+      })
+    );
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} />);
+
+    expect((await screen.findByTestId('artnet-target-warning')).textContent).toContain('Ignored the saved Art-Net target');
+    expect(screen.getByTestId('artnet-forget-saved')).toBeTruthy();
+  });
+
+  it('warns when the chosen node could not be saved', async () => {
+    api.discoverArtNetNodes.mockResolvedValue(found([MA]));
+    api.useArtNetNode.mockResolvedValue({
+      status: 'configured', target: '2.0.0.50', port: 6454, connected: true, output_held: false,
+      remembered: false, remember_error: 'Could not save the Art-Net target: read-only disk',
+    });
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use this node' }));
+    expect(await screen.findByText('Could not save the Art-Net target: read-only disk')).toBeTruthy();
   });
 
   it('does not scan while closed', () => {

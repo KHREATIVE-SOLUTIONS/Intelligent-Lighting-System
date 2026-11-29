@@ -240,6 +240,17 @@ async def lifespan(app: FastAPI):
         # Initialize DMX controller
         print(" Creating DMX controller...")
         app.state.dmx_controller = DMXController()
+        # The operator's remembered output target, applied before the first
+        # frame leaves. Its own guard: a bad file must never cost the output.
+        try:
+            from app.services.dmx import artnet_target
+
+            app.state.artnet_target_memory = artnet_target.TargetMemory.from_disk()
+            artnet_target.apply_at_startup(
+                app.state.dmx_controller, app.state.artnet_target_memory,
+            )
+        except Exception as e:
+            print(f"Warning: Could not load the saved Art-Net target: {e}")
         await app.state.dmx_controller.connect()
     except Exception as e:
         print(f"Warning: Could not connect DMX controller: {e}")

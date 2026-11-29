@@ -18,7 +18,7 @@ from app.schemas.dmx import (
     DMXFixtureState, DMXSceneState,
     DMXCueCommand, DMXBlackoutCommand,
 )
-from app.services.dmx import artnet_discovery
+from app.services.dmx import artnet_discovery, artnet_target
 
 router = APIRouter()
 
@@ -88,6 +88,7 @@ async def discover_artnet_nodes(
         "listen_port": result.listen_port,
         "polled": result.polled,
         "current_target": current_target,
+        "target_info": _target_info(request),
         "engine_net": net,
         "engine_subnet": subnet,
         "universe_numbering": (
@@ -99,21 +100,34 @@ async def discover_artnet_nodes(
 
 class UseNodeRequest(BaseModel):
     ip: str
+    # The node's short name from discovery, kept with the saved target so the
+    # operator can tell which box it was. Optional; never trusted as anything
+    # but a label.
+    name: Optional[str] = None
 
 
 def _unicast_ipv4(value: str) -> str:
     """The IP as a unicast IPv4 string, or a 400 that says why not."""
-    try:
-        addr = ipaddress.IPv4Address(value.strip())
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"Not an IPv4 address: {value!r}")
-    if addr.is_unspecified or addr.is_multicast or addr.is_reserved or str(addr) == "255.255.255.255":
-        raise HTTPException(status_code=400, detail=f"{addr} is not a unicast address")
-    # The controller treats any x.x.x.255 as a broadcast, so it would not be
-    # a single node's output any more.
-    if str(addr).endswith(".255"):
-        raise HTTPException(status_code=400, detail=f"{addr} looks like a broadcast address")
-    return str(addr)
+    problem = artnet_target.unicast_error(value)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    return str(ipaddress.IPv4Address(value.strip()))
+
+
+def _target_memory(request: Request) -> artnet_target.TargetMemory:
+    return artnet_target.memory_for(request.app.state)
+
+
+def _remember(request: Request, ip: str, mode: str, node_name: Optional[str] = None) -> dict:
+    """Save the target just applied and say whether a restart will keep it."""
+    memory = _target_memory(request)
+    ok, error = memory.remember(ip, mode, node_name)
+    return {"remembered": ok, "remember_error": error}
+
+
+def _target_info(request: Request) -> dict:
+    controller = getattr(request.app.state, 'dmx_controller', None)
+    return _target_memory(request).describe(controller)
 
 
 @router.post("/artnet/use-node")
@@ -121,8 +135,8 @@ async def use_artnet_node(body: UseNodeRequest, request: Request):
     """Send Art-Net to one discovered node, through the existing unicast path.
 
     Keeps the configured universes and the rig's Net/Sub-Net. There is no
-    universe offset setting in this app, so none is taken. The target lives
-    in memory like the other DMX settings: a restart goes back to ARTNET_IP.
+    universe offset setting in this app, so none is taken. The choice is
+    saved and survives a restart; ``remembered`` says whether the save worked.
     """
     controller = getattr(request.app.state, 'dmx_controller', None)
     if controller is None:
@@ -130,6 +144,7 @@ async def use_artnet_node(body: UseNodeRequest, request: Request):
 
     ip = _unicast_ipv4(body.ip)
     config = await _apply_unicast_target(controller, ip, list(controller.config.universes or [0]))
+    remembered = _remember(request, ip, "unicast", body.name)
     transmit = controller.get_transmit_status()
     return {
         "status": "configured",
@@ -139,6 +154,48 @@ async def use_artnet_node(body: UseNodeRequest, request: Request):
         "connected": transmit["connected"],
         "output_held": bool(getattr(request.app.state, 'dmx_output_held', False)),
         "config": config.model_dump(),
+        **remembered,
+        "target_info": _target_info(request),
+    }
+
+
+@router.get("/artnet/target")
+async def get_artnet_target(request: Request):
+    """Where Art-Net goes now and where that came from.
+
+    ``source`` is ``saved`` (the remembered target), ``env`` (ARTNET_IP set by
+    the operator), ``default`` (built-in broadcast) or ``session`` (changed
+    this run through a path that does not save, such as PUT /config, or a save
+    that failed). ``warnings`` carries a saved file that was ignored.
+    """
+    return _target_info(request)
+
+
+@router.delete("/artnet/saved-target")
+async def forget_saved_artnet_target(request: Request):
+    """Forget the saved target and send output back to ARTNET_IP or the default.
+
+    Removes the file even when it was unreadable. Keeps the rig's Net/Sub-Net
+    and universes. Safe to call when nothing is saved.
+    """
+    memory = _target_memory(request)
+    existed = memory.forget()
+    controller = getattr(request.app.state, 'dmx_controller', None)
+    if controller is not None:
+        ip, _source = memory.fallback()
+        await controller.update_config(ArtNetConfig(
+            ip_address=ip,
+            port=controller.config.port,
+            broadcast=False,
+            net=controller.config.net,
+            subnet=controller.config.subnet,
+            universes=list(controller.config.universes or [0]),
+        ))
+    info = _target_info(request)
+    return {
+        "status": "forgotten" if existed else "nothing_saved",
+        "output_held": bool(getattr(request.app.state, 'dmx_output_held', False)),
+        **info,
     }
 
 
@@ -177,6 +234,7 @@ async def get_dmx_status(request: Request):
         "fps": controller.current_fps,
         "packets_sent": controller.packets_sent,
         **controller.get_transmit_status(),
+        "target_source": _target_memory(request).source_of(controller.target_ip),
     }
 
 
@@ -571,12 +629,16 @@ async def configure_for_broadcast(
     )
 
     await request.app.state.dmx_controller.update_config(config)
+    # Saved too: otherwise a restart would bring back the node chosen before.
+    remembered = _remember(request, artnet_target.BROADCAST_ADDRESS, "broadcast")
 
     return {
         "status": "configured",
         "mode": "broadcast",
         "message": "Art-Net is now broadcasting. Your previs software should receive data.",
         "config": config.model_dump(),
+        **remembered,
+        "target_info": _target_info(request),
         "next_steps": [
             "Open DMX Control 3 or your previs software",
             "Configure Art-Net Input on port 6454",
@@ -626,12 +688,27 @@ async def configure_for_unicast(
         request.app.state.dmx_controller, target_ip, universes or [0],
     )
 
+    # Remembered when it is a target a restart can safely send to again: one
+    # IPv4 node, or an x.x.x.255 that the controller sends as a broadcast.
+    # Anything else (IPv6) still applies now but is reported as not saved.
+    if artnet_target.unicast_error(target_ip) is None:
+        remembered = _remember(request, target_ip, "unicast")
+    elif artnet_target.broadcast_error(target_ip) is None:
+        remembered = _remember(request, target_ip, "broadcast")
+    else:
+        remembered = {
+            "remembered": False,
+            "remember_error": f"{target_ip} is not saved: only IPv4 targets are remembered",
+        }
+
     return {
         "status": "configured",
         "mode": "unicast",
         "target": target_ip,
         "message": f"Art-Net is now sending to {target_ip}",
-        "config": config.model_dump()
+        "config": config.model_dump(),
+        **remembered,
+        "target_info": _target_info(request),
     }
 
 
@@ -698,6 +775,7 @@ async def get_previs_status(request: Request):
         "ready_for_previs": transmit["transmitting"],
         "mode": "broadcast" if transmit["broadcast"] else "unicast",
         "target": transmit["target_ip"],
+        "target_info": _target_info(request),
         "port": transmit["port"],
         "universes": config.universes,
         "current_fps": controller.current_fps,
