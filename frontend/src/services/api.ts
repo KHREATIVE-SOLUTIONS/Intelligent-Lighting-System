@@ -959,7 +959,29 @@ export interface AudioCaptureStatus {
   remembered_hostapi?: string | null;
 }
 
-export type BeatSourceMode = 'audio' | 'prodjlink' | 'auto';
+export type BeatSourceMode = 'audio' | 'prodjlink' | 'midiclock' | 'auto';
+
+export interface MidiClockStatus {
+  // mido and python-rtmidi are installed on the box.
+  available: boolean;
+  ports: string[];
+  ports_error: string | null;
+  port: string | null;
+  listening: boolean;
+  connected: boolean;
+  error: string | null;
+  // Ticks arrived in the last second.
+  ticking: boolean;
+  // Ticking and not held by a Stop message.
+  running: boolean;
+  transport: 'playing' | 'stopped' | 'free';
+  active: boolean;
+  bpm: number | null;
+  beat_in_bar: number | null;
+  phase_locked: boolean;
+  messages: number;
+  ignored: number;
+}
 
 export interface ProDJLinkDevice {
   device: number;
@@ -977,9 +999,9 @@ export interface BeatSourceStatus {
   error: string | null;
   status_error: string | null;
   // Which source supplied the last analysis block: Auto shows the live one.
-  in_use: 'audio' | 'prodjlink';
-  // The engine's beat clock is phase-locked to the booth's beats right now
-  // (never on Audio, and not while capture is stopped).
+  in_use: 'audio' | 'prodjlink' | 'midiclock';
+  // The engine's beat clock is phase-locked to the booth's beats (Pro DJ
+  // Link or MIDI clock) right now (never on Audio, nor with capture stopped).
   phase_locked: boolean;
   receive_only: boolean;
   link: {
@@ -993,6 +1015,9 @@ export interface BeatSourceStatus {
     packets: number;
     ignored: number;
   } | null;
+  // Older backends do not send these.
+  midi_clock_port?: string | null;
+  midi_clock?: MidiClockStatus | null;
 }
 
 export const beatSourceApi = {
@@ -1001,10 +1026,16 @@ export const beatSourceApi = {
     return response.data;
   },
 
-  set: async (beatSource: BeatSourceMode, bind?: string): Promise<BeatSourceStatus> => {
+  // `midiPort` undefined keeps the saved MIDI clock port; '' clears it.
+  set: async (
+    beatSource: BeatSourceMode,
+    bind?: string,
+    midiPort?: string
+  ): Promise<BeatSourceStatus> => {
     const response = await api.post('/audio/beat-source', {
       beat_source: beatSource,
       ...(bind ? { prodjlink_bind: bind } : {}),
+      ...(midiPort !== undefined ? { midi_clock_port: midiPort } : {}),
     });
     return response.data;
   },
