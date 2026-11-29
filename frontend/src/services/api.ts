@@ -959,7 +959,7 @@ export interface AudioCaptureStatus {
   remembered_hostapi?: string | null;
 }
 
-export type BeatSourceMode = 'audio' | 'prodjlink' | 'midiclock' | 'auto';
+export type BeatSourceMode = 'audio' | 'prodjlink' | 'midiclock' | 'tap' | 'auto';
 
 export interface MidiClockStatus {
   // mido and python-rtmidi are installed on the box.
@@ -999,7 +999,7 @@ export interface BeatSourceStatus {
   error: string | null;
   status_error: string | null;
   // Which source supplied the last analysis block: Auto shows the live one.
-  in_use: 'audio' | 'prodjlink' | 'midiclock';
+  in_use: 'audio' | 'prodjlink' | 'midiclock' | 'tap';
   // The engine's beat clock is phase-locked to the booth's beats (Pro DJ
   // Link or MIDI clock) right now (never on Audio, nor with capture stopped).
   phase_locked: boolean;
@@ -1018,9 +1018,67 @@ export interface BeatSourceStatus {
   // Older backends do not send these.
   midi_clock_port?: string | null;
   midi_clock?: MidiClockStatus | null;
+  tap?: TapTempoStatus | null;
+  // The engine clock's beat offset (ms, positive = earlier) set by nudging
+  // on Audio, Pro DJ Link or MIDI clock. On Tap, nudge moves the tap grid.
+  nudge_ms?: number;
 }
 
+export interface TapTempoStatus {
+  // A tapped tempo is free-running (until Clear, a new series or a restart
+  // without a saved tempo).
+  running: boolean;
+  bpm: number | null;
+  // Taps in the current series.
+  taps: number;
+  beat_in_bar: number | null;
+  last_tap?: { accepted: boolean; reason: string | null };
+}
+
+// One id per page load: the backend measures this page's clock offset.
+const TAP_CLIENT_ID = `page-${Math.random().toString(36).slice(2, 10)}`;
+
 export const beatSourceApi = {
+  // `tappedAtMs` is performance.now() at the keydown or pointerdown, so the
+  // request's network delay does not move the tap.
+  tap: async (tappedAtMs: number): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source/tap', {
+      tapped_at_ms: tappedAtMs,
+      sent_at_ms: performance.now(),
+      client_id: TAP_CLIENT_ID,
+    });
+    return response.data;
+  },
+
+  // `reset` puts the engine clock's offset back to zero.
+  nudge: async (
+    direction: 'earlier' | 'later',
+    ms?: number,
+    reset?: boolean
+  ): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source/nudge', {
+      direction,
+      ...(ms !== undefined ? { ms } : {}),
+      ...(reset ? { reset: true } : {}),
+    });
+    return response.data;
+  },
+
+  resync: async (): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source/resync');
+    return response.data;
+  },
+
+  tempo: async (action: 'half' | 'double'): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source/tempo', { action });
+    return response.data;
+  },
+
+  clearTap: async (): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source/clear');
+    return response.data;
+  },
+
   get: async (): Promise<BeatSourceStatus> => {
     const response = await api.get('/audio/beat-source');
     return response.data;

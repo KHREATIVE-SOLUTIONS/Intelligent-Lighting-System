@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
+  Button,
+  ButtonGroup,
   Chip,
   FormControl,
   InputLabel,
@@ -16,8 +18,19 @@ const MODE_LABELS: Record<BeatSourceMode, string> = {
   audio: 'Audio',
   prodjlink: 'Pro DJ Link',
   midiclock: 'MIDI clock',
+  tap: 'Tap',
   auto: 'Auto',
 };
+
+// The T key taps unless the operator is typing somewhere.
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  // MUI menus and selects use the letter keys to jump between options.
+  return !!target.closest('[role="listbox"], [role="combobox"], [role="menu"]');
+}
 
 // The port picker's value for "no MIDI input chosen".
 const NO_PORT = '';
@@ -120,6 +133,51 @@ export default function BeatSourceControl() {
     }
   };
 
+  // Nudge, resync, half/double and clear: pressed in quick runs, so they do
+  // not lock the controls while a request is out.
+  const quick = async (call: () => Promise<BeatSourceStatus>, failed: string) => {
+    generation.current += 1;
+    try {
+      setStatus(await call());
+      setError('');
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setError(typeof detail === 'string' ? detail : failed);
+    }
+  };
+
+  // Taps go one at a time, in order. Each is stamped when it happened, so
+  // waiting in this queue (or on the network) does not move it.
+  const tapQueue = useRef<Promise<void>>(Promise.resolve());
+  const tap = useCallback((stampMs: number) => {
+    generation.current += 1;
+    tapQueue.current = tapQueue.current.then(async () => {
+      try {
+        const next = await beatSourceApi.tap(stampMs);
+        generation.current += 1;
+        setStatus(next);
+        setError('');
+      } catch (e: any) {
+        const detail = e?.response?.data?.detail;
+        setError(typeof detail === 'string' ? detail : 'Could not send the tap.');
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'tap') return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 't' && e.key !== 'T') return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      const stamp = performance.now();
+      e.preventDefault();
+      tap(stamp);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, tap]);
+
   const choose = (next: BeatSourceMode) =>
     send(() => beatSourceApi.set(next), 'Could not change the beat source.');
 
@@ -140,10 +198,15 @@ export default function BeatSourceControl() {
   const portOptions = midiPort && !midiPorts.includes(midiPort) ? [midiPort, ...midiPorts] : midiPorts;
   // The clock's tempo is shown even while it is stopped (ticks keep coming).
   const midiShown = usesMidi && !linkLive && (mode === 'midiclock' || !!midiPort);
-  const bpm = linkLive ? link?.bpm : midiShown ? midi?.bpm : null;
+  const tapState = status?.tap ?? null;
+  const isTap = mode === 'tap';
+  const tapLive = isTap && !!tapState?.running;
+  const bpm = isTap ? tapState?.bpm : linkLive ? link?.bpm : midiShown ? midi?.bpm : null;
+  const nudgeMs = status?.nudge_ms ?? 0;
 
   let label: string;
-  if (linkLive) label = 'Following Pro DJ Link';
+  if (isTap) label = tapLive ? 'Following tap tempo' : 'Tap the beat: audio until then';
+  else if (linkLive) label = 'Following Pro DJ Link';
   else if (midiLive) label = 'Following MIDI clock';
   else if (mode === 'auto') label = 'Following audio';
   else if (mode === 'prodjlink') label = 'Waiting for players';
@@ -195,28 +258,117 @@ export default function BeatSourceControl() {
             <Chip
               size="small"
               variant="outlined"
-              color={live ? 'success' : 'default'}
+              color={live || tapLive ? 'success' : 'default'}
               label={label}
             />
             {bpm != null && <Chip size="small" label={`${bpm.toFixed(1)} BPM`} />}
-            {live && status?.phase_locked && (
+            {(live || tapLive) && status?.phase_locked && (
               <Chip
                 size="small"
                 color="success"
                 label="Phase locked"
                 title={
-                  linkLive
-                    ? 'Effects land on the CDJ beat, not the beat heard in the audio'
-                    : 'Effects land on the MIDI clock beat, not the beat heard in the audio'
+                  tapLive
+                    ? 'Effects land on the tapped beat, not the beat heard in the audio'
+                    : linkLive
+                      ? 'Effects land on the CDJ beat, not the beat heard in the audio'
+                      : 'Effects land on the MIDI clock beat, not the beat heard in the audio'
                 }
               />
             )}
             <BarDots
               beat={
-                linkLive ? link?.beat_in_bar ?? null : midiLive ? midi?.beat_in_bar ?? null : null
+                tapLive
+                  ? tapState?.beat_in_bar ?? null
+                  : linkLive
+                    ? link?.beat_in_bar ?? null
+                    : midiLive
+                      ? midi?.beat_in_bar ?? null
+                      : null
               }
             />
           </>
+        )}
+      </Box>
+
+      {isTap && (
+        <Box component="div" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <Button
+            variant="contained"
+            size="large"
+            data-testid="tap-button"
+            title="Tap the beat (or press T)"
+            sx={{ minWidth: 112, minHeight: 56, fontSize: '1.25rem', fontWeight: 700 }}
+            onPointerDown={() => tap(performance.now())}
+            onKeyDown={(e) => {
+              // A focused button tapped from the keyboard; T is the window's.
+              if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+                e.preventDefault();
+                tap(performance.now());
+              }
+            }}
+          >
+            TAP
+          </Button>
+          <ButtonGroup size="small" variant="outlined" disabled={!tapLive}>
+            <Button
+              onClick={() => quick(() => beatSourceApi.tempo('half'), 'Could not halve the tempo.')}
+            >
+              ÷2
+            </Button>
+            <Button
+              onClick={() =>
+                quick(() => beatSourceApi.tempo('double'), 'Could not double the tempo.')
+              }
+            >
+              ×2
+            </Button>
+          </ButtonGroup>
+          <Button
+            size="small"
+            disabled={!tapState?.running && !tapState?.taps}
+            onClick={() => quick(() => beatSourceApi.clearTap(), 'Could not clear the tempo.')}
+          >
+            Clear
+          </Button>
+          <Typography variant="caption" color="text.secondary">
+            {tapState?.taps ? `${tapState.taps} tap${tapState.taps === 1 ? '' : 's'}` : 'Press T to tap'}
+          </Typography>
+        </Box>
+      )}
+
+      <Box component="div" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+        <ButtonGroup size="small" variant="outlined" disabled={isTap && !tapLive}>
+          <Button
+            title="Move the beat 10 ms earlier"
+            onClick={() => quick(() => beatSourceApi.nudge('earlier'), 'Could not nudge the beat.')}
+          >
+            ◀ Earlier
+          </Button>
+          <Button
+            title="Move the beat 10 ms later"
+            onClick={() => quick(() => beatSourceApi.nudge('later'), 'Could not nudge the beat.')}
+          >
+            Later ▶
+          </Button>
+          <Button
+            title="Make the next beat beat 1"
+            onClick={() => quick(() => beatSourceApi.resync(), 'Could not resync the downbeat.')}
+          >
+            Resync 1
+          </Button>
+        </ButtonGroup>
+        {!isTap && nudgeMs !== 0 && (
+          <Chip
+            size="small"
+            variant="outlined"
+            data-testid="nudge-offset"
+            label={`Beat ${nudgeMs > 0 ? '+' : ''}${nudgeMs.toFixed(0)} ms`}
+            title="Offset on the beat clock (positive: earlier). Click to reset."
+            onClick={() =>
+              quick(() => beatSourceApi.nudge('earlier', undefined, true), 'Could not reset.')
+            }
+          />
         )}
       </Box>
 
@@ -231,7 +383,7 @@ export default function BeatSourceControl() {
           {describeMidi(status)}
         </Typography>
       )}
-      {mode !== 'audio' && (
+      {(usesLink || usesMidi) && (
         <Typography variant="caption" color="text.secondary">
           Listens only: it never sends anything to the DJ network or over MIDI. Energy and
           intensity still come from the audio input.

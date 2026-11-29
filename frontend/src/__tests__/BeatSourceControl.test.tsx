@@ -7,6 +7,11 @@ vi.mock('../services/api', () => ({
   beatSourceApi: {
     get: vi.fn(),
     set: vi.fn(),
+    tap: vi.fn(),
+    nudge: vi.fn(),
+    resync: vi.fn(),
+    tempo: vi.fn(),
+    clearTap: vi.fn(),
   },
 }));
 
@@ -311,5 +316,138 @@ describe('describeLink', () => {
     expect(describeLink({ ...audioOnly, beat_source: 'auto' })).toBe(
       'No players heard: beats from the audio input'
     );
+  });
+});
+
+const tapping: BeatSourceStatus = {
+  ...audioOnly,
+  beat_source: 'tap',
+  in_use: 'tap',
+  phase_locked: true,
+  tap: { running: true, bpm: 128.0, taps: 8, beat_in_bar: 2 },
+  nudge_ms: 0,
+};
+
+const tapUntapped: BeatSourceStatus = {
+  ...tapping,
+  in_use: 'audio',
+  phase_locked: false,
+  tap: { running: false, bpm: null, taps: 0, beat_in_bar: null },
+};
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+describe('Tap tempo', () => {
+  it('shows the tapped tempo, beat and phase lock', async () => {
+    api.get.mockResolvedValue(tapping);
+    render(<BeatSourceControl />);
+    expect(await screen.findByText('128.0 BPM')).toBeTruthy();
+    expect(screen.getByText('Following tap tempo')).toBeTruthy();
+    expect(screen.getByText('Phase locked')).toBeTruthy();
+    expect(screen.getByTestId('bar-dot-2').getAttribute('data-on')).toBe('true');
+    expect(screen.queryByText(/never sends anything/i)).toBeNull();
+  });
+
+  it('sends a tap stamped at the pointerdown moment', async () => {
+    api.get.mockResolvedValue(tapUntapped);
+    api.tap.mockResolvedValue(tapping);
+    const now = vi.spyOn(performance, 'now').mockReturnValue(4321.5);
+    render(<BeatSourceControl />);
+    const button = await screen.findByTestId('tap-button');
+    fireEvent.pointerDown(button);
+    now.mockReturnValue(9999); // the send comes later: it must not be the stamp
+    await waitFor(() => expect(api.tap).toHaveBeenCalledWith(4321.5));
+    // The click that follows a pointerdown is not a second tap.
+    fireEvent.click(button);
+    await settle();
+    expect(api.tap).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('128.0 BPM')).toBeTruthy();
+    now.mockRestore();
+  });
+
+  it('taps on the T key with the keydown stamp, in order', async () => {
+    api.get.mockResolvedValue(tapUntapped);
+    api.tap.mockResolvedValue(tapping);
+    const now = vi.spyOn(performance, 'now');
+    render(<BeatSourceControl />);
+    await screen.findByTestId('tap-button');
+    now.mockReturnValue(1000);
+    fireEvent.keyDown(document.body, { key: 't' });
+    now.mockReturnValue(1468.75);
+    fireEvent.keyDown(document.body, { key: 'T' });
+    await waitFor(() => expect(api.tap).toHaveBeenCalledTimes(2));
+    expect(api.tap.mock.calls.map((c) => c[0])).toEqual([1000, 1468.75]);
+    // Held down (auto-repeat) or with a modifier: not a tap.
+    fireEvent.keyDown(document.body, { key: 't', repeat: true });
+    fireEvent.keyDown(document.body, { key: 't', ctrlKey: true });
+    await settle();
+    expect(api.tap).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+  });
+
+  it('ignores the T key while typing in a text input', async () => {
+    api.get.mockResolvedValue(tapUntapped);
+    render(
+      <>
+        <input aria-label="Scene name" />
+        <BeatSourceControl />
+      </>
+    );
+    await screen.findByTestId('tap-button');
+    const input = screen.getByLabelText('Scene name');
+    input.focus();
+    fireEvent.keyDown(input, { key: 't' });
+    await settle();
+    expect(api.tap).not.toHaveBeenCalled();
+  });
+
+  it('does not listen for T off Tap', async () => {
+    api.get.mockResolvedValue(audioOnly);
+    render(<BeatSourceControl />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    fireEvent.keyDown(document.body, { key: 't' });
+    await settle();
+    expect(api.tap).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('tap-button')).toBeNull();
+  });
+
+  it('half, double, nudge, resync and clear call the API', async () => {
+    api.get.mockResolvedValue(tapping);
+    for (const fn of [api.tempo, api.nudge, api.resync, api.clearTap]) fn.mockResolvedValue(tapping);
+    render(<BeatSourceControl />);
+    await screen.findByText('128.0 BPM');
+    fireEvent.click(screen.getByRole('button', { name: '÷2' }));
+    await waitFor(() => expect(api.tempo).toHaveBeenCalledWith('half'));
+    fireEvent.click(screen.getByRole('button', { name: '×2' }));
+    await waitFor(() => expect(api.tempo).toHaveBeenCalledWith('double'));
+    fireEvent.click(screen.getByRole('button', { name: /Earlier/ }));
+    await waitFor(() => expect(api.nudge).toHaveBeenCalledWith('earlier'));
+    fireEvent.click(screen.getByRole('button', { name: /Later/ }));
+    await waitFor(() => expect(api.nudge).toHaveBeenCalledWith('later'));
+    fireEvent.click(screen.getByRole('button', { name: /Resync/ }));
+    await waitFor(() => expect(api.resync).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(api.clearTap).toHaveBeenCalled());
+  });
+
+  it('nudges the engine clock on Audio and shows the offset', async () => {
+    api.get.mockResolvedValue(audioOnly);
+    api.nudge.mockResolvedValue({ ...audioOnly, nudge_ms: 20 });
+    render(<BeatSourceControl />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /Earlier/ }));
+    await waitFor(() => expect(api.nudge).toHaveBeenCalledWith('earlier'));
+    expect((await screen.findByTestId('nudge-offset')).textContent).toBe('Beat +20 ms');
+  });
+
+  it('shows a refused action', async () => {
+    api.get.mockResolvedValue(tapping);
+    api.tempo.mockRejectedValue({
+      response: { data: { detail: '256.0 BPM is outside 60-190 BPM' } },
+    });
+    render(<BeatSourceControl />);
+    await screen.findByText('128.0 BPM');
+    fireEvent.click(screen.getByRole('button', { name: '×2' }));
+    expect(await screen.findByText('256.0 BPM is outside 60-190 BPM')).toBeTruthy();
   });
 });
