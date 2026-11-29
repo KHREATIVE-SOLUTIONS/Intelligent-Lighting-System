@@ -185,6 +185,7 @@ class _Device:
     beat_in_bar: int
     next_beat_ms: Optional[int]
     master_t: Optional[float] = None  # when a status packet last said "master"
+    pitch: float = 1.0
 
 
 @dataclass
@@ -266,6 +267,7 @@ class ProDJLinkSource:
             dev = _Device(
                 device=beat.device, name=beat.name, last_beat_t=now,
                 bpm=beat.bpm, beat_in_bar=beat.beat_in_bar, next_beat_ms=beat.next_beat_ms,
+                pitch=beat.pitch,
             )
             self._devices[beat.device] = dev
         else:
@@ -274,6 +276,7 @@ class ProDJLinkSource:
             dev.bpm = beat.bpm
             dev.beat_in_bar = beat.beat_in_bar
             dev.next_beat_ms = beat.next_beat_ms
+            dev.pitch = beat.pitch
 
         self._drop_stale(now)
         self._choose(now)
@@ -352,15 +355,27 @@ class ProDJLinkSource:
 
     def _period_target(self, dev: _Device) -> Optional[float]:
         """Seconds to the next beat, from the deck's own next-beat timing when
-        it agrees with BPM x pitch, else from BPM x pitch."""
+        it agrees with BPM x pitch, else from BPM x pitch.
+
+        Whether the next-beat field is at the playing speed or at normal
+        speed (pitch 0 %) has not been checked against hardware, so both
+        readings are tried and the one nearer BPM x pitch is used. Without
+        that, a pitch fader a couple of percent off zero would make the grid
+        land late or re-anchor every few beats."""
         from_bpm = 60.0 / dev.bpm if dev.bpm else None
-        nxt = dev.next_beat_ms / 1000.0 if dev.next_beat_ms else None
-        if nxt is not None and not (0.2 <= nxt <= 2.0):
-            nxt = None
+        raw = dev.next_beat_ms / 1000.0 if dev.next_beat_ms else None
+        readings = []
+        if raw is not None:
+            readings.append(raw)
+            if dev.pitch and 0.1 < dev.pitch < 3.0:
+                readings.append(raw / dev.pitch)
+        readings = [r for r in readings if 0.2 <= r <= 2.0]
         if from_bpm is None:
-            return nxt
-        if nxt is not None and abs(nxt / from_bpm - 1.0) <= _NEXT_BEAT_AGREE:
-            return nxt
+            return readings[0] if readings else None
+        if readings:
+            nxt = min(readings, key=lambda r: abs(r / from_bpm - 1.0))
+            if abs(nxt / from_bpm - 1.0) <= _NEXT_BEAT_AGREE:
+                return nxt
         return from_bpm
 
     def _update_grid(self, dev: _Device, count: int, now: float, tempo_jump: bool) -> None:

@@ -20,9 +20,10 @@ from app.services.effects.effects_engine import EffectsConfig, EffectsEngine
 P128 = 60.0 / 128.0
 
 
-def beat_packet(device=2, bpm=128.0, beat=1, next_beat_ms=None, name="CDJ-3000"):
+def beat_packet(device=2, bpm=128.0, beat=1, next_beat_ms=None, name="CDJ-3000", pitch=1.0):
+    """`bpm` is the track's tempo; it plays at `bpm * pitch`."""
     if next_beat_ms is None:
-        next_beat_ms = int(round(60000.0 / bpm))
+        next_beat_ms = int(round(60000.0 / (bpm * pitch)))
     data = bytearray(0x60)
     data[0:10] = MAGIC
     data[0x0A] = 0x28
@@ -31,7 +32,7 @@ def beat_packet(device=2, bpm=128.0, beat=1, next_beat_ms=None, name="CDJ-3000")
     for off in range(0x24, 0x3C, 4):
         struct.pack_into(">I", data, off, next_beat_ms)
     data[0x3C:0x54] = b"\xff" * 24
-    struct.pack_into(">I", data, 0x54, PITCH_NORMAL)
+    struct.pack_into(">I", data, 0x54, int(round(pitch * PITCH_NORMAL)))
     struct.pack_into(">H", data, 0x5A, int(round(bpm * 100)))
     data[0x5C] = beat
     return bytes(data)
@@ -84,6 +85,26 @@ def test_next_beat_timing_sets_the_period_when_it_agrees():
     for k in range(4):  # a field that disagrees with BPM x pitch is not used
         odd.ingest(beat_packet(bpm=128.0, beat=k + 1, next_beat_ms=900), 1.0 + k * P128)
     assert odd.snapshot(2.5).phase_period == pytest.approx(P128, rel=1e-3)
+
+
+@pytest.mark.parametrize("next_beat_ms", [469, 455], ids=["at-normal-speed", "at-playing-speed"])
+def test_a_pitched_deck_holds_its_grid_whichever_way_next_beat_is_counted(next_beat_ms):
+    # 128 BPM track at +3 %: 131.84 BPM. The next-beat field may be counted at
+    # normal speed (469 ms) or at the playing speed (455 ms); the hardware
+    # reading is unconfirmed, so both must give the true grid.
+    pitch = 1.03
+    period = 60.0 / (128.0 * pitch)
+    src = ProDJLinkSource()
+    for k in range(24):
+        src.ingest(
+            beat_packet(bpm=128.0, pitch=pitch, beat=k % 4 + 1, next_beat_ms=next_beat_ms),
+            3.0 + k * period,
+        )
+    now = 3.0 + 23 * period + 0.1
+    snap = src.snapshot(now)
+    assert snap.phase_locked and snap.phase_epoch == 0  # never re-anchored
+    assert snap.phase_period == pytest.approx(period, rel=1.5e-3)
+    assert snap.phase_position == pytest.approx(23 + 0.1 / period, abs=0.01)
 
 
 def test_network_jitter_is_smoothed_not_followed():
@@ -186,6 +207,12 @@ def test_prodjlink_hands_over_a_phase_and_the_status_says_so():
     assert status["phase_locked"] is True and status["link"]["phase_locked"] is True
     # No block for a while (capture stopped): nothing is steering any more.
     assert beat_source_status(state, now=now + 1.0)["phase_locked"] is False
+    # An engine that did not take the grid (outside its tempo range) is not
+    # locked, whatever the network says.
+    state.effects_engine = types.SimpleNamespace(clock_following_link=False)
+    assert beat_source_status(state, now=now)["phase_locked"] is False
+    state.effects_engine = types.SimpleNamespace(clock_following_link=True)
+    assert beat_source_status(state, now=now)["phase_locked"] is True
     # Back to audio: never locked.
     sel.set_mode(AUDIO)
     assert beat_source_status(state, now=now)["phase_locked"] is False
@@ -280,8 +307,11 @@ def test_engine_moves_onto_the_booth_from_an_audio_lock_without_a_jump():
     assert max(rig.steps) < nominal * 1.6  # slewed, never a jump
 
 
-def test_engine_hands_back_to_audio_smoothly():
-    rig = Rig(audio_offset=0.0)
+@pytest.mark.parametrize("audio_lag_beats", [0.0, 0.15], ids=["audio-agrees", "audio-lags"])
+def test_engine_hands_back_to_audio_smoothly(audio_lag_beats):
+    # With the audio's onsets behind the booth, the audio loop has to pull
+    # the phase back after the handover: still slewed, never backwards.
+    rig = Rig(audio_offset=audio_lag_beats * P128)
     booth = grid(offset=0.0)
     rig.run(6.0, booth)
     e = rig.engine

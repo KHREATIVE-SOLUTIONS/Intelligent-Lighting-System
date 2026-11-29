@@ -48,6 +48,7 @@ def test_defaults_to_audio_and_not_listening(tmp_path, monkeypatch):
     assert body["listening"] is False
     assert body["receive_only"] is True
     assert body["prodjlink_bind"] == "0.0.0.0"
+    assert body["phase_locked"] is False
 
 
 def test_choosing_auto_listens_and_is_remembered(tmp_path, monkeypatch):
@@ -58,6 +59,7 @@ def test_choosing_auto_listens_and_is_remembered(tmp_path, monkeypatch):
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["beat_source"] == "auto" and body["listening"] is True
+    assert body["phase_locked"] is False  # nothing heard, nothing steered yet
     assert FakeListener.instances[-1].bind == "192.168.1.20"
     assert capture_settings.load_beat_source() == {
         "beat_source": "auto", "prodjlink_bind": "192.168.1.20",
@@ -68,6 +70,31 @@ def test_choosing_auto_listens_and_is_remembered(tmp_path, monkeypatch):
     assert body["listening"] is False
     assert not FakeListener.instances[-1].running
     assert app.state.beat_selector.mode == "audio"
+
+
+def test_get_reports_phase_locked_while_the_booth_steers(tmp_path, monkeypatch):
+    import time
+    import struct
+
+    from app.services.audio.prodjlink import MAGIC, PITCH_NORMAL
+
+    app, client = _client(tmp_path, monkeypatch)
+    client.post("/api/audio/beat-source", json={"beat_source": "prodjlink"})
+    sel = app.state.beat_selector
+    now = time.monotonic()
+    for k in range(4):  # four booth beats, the last one just now
+        data = bytearray(0x60)
+        data[0:10] = MAGIC
+        data[0x0A] = 0x28
+        data[0x21] = 2
+        struct.pack_into(">I", data, 0x24, 469)
+        struct.pack_into(">I", data, 0x54, PITCH_NORMAL)
+        struct.pack_into(">H", data, 0x5A, 12800)
+        data[0x5C] = k + 1
+        sel.source.ingest(bytes(data), now - (3 - k) * 0.46875)
+    assert sel.select({}, time.monotonic()).phase_ref is not None  # one analysis block
+    body = client.get("/api/audio/beat-source").json()
+    assert body["phase_locked"] is True and body["link"]["phase_locked"] is True
 
 
 def test_bad_choices_are_refused(tmp_path, monkeypatch):

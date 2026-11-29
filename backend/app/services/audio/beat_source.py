@@ -5,12 +5,15 @@ Beat Source Selection
 Where the engine's beat, BPM and downbeat come from: the audio analyser
 (default), a Pro DJ Link booth network, or Auto (the booth while it is
 sending beats, the audio otherwise). Only the beat fields switch. Energy,
-bands, mood and the onset envelope the musical clock phase-locks to always
-come from the audio, because the booth network does not carry the sound.
+bands, mood and onsets always come from the audio, because the booth network
+does not carry the sound.
 
 `BeatSelector.select` is called once per audio analysis block with that
-block's beat result and returns the four fields `EffectsEngine.update_audio`
-takes, so the engine never knows which source is live.
+block's beat result and returns the beat fields `EffectsEngine.update_audio`
+takes. While the booth is in use and its beat grid is locked, that includes
+a `PhaseRef`, and the engine's musical clock phase-locks to the CDJ beat
+instead of the audio's onsets. Otherwise (and always on Audio) it is None
+and the clock locks to the audio as before.
 """
 
 from __future__ import annotations
@@ -194,6 +197,11 @@ def beat_source_status(state, now: Optional[float] = None) -> dict:
     now = time.monotonic() if now is None else now
     selector = getattr(state, "beat_selector", None)
     listener = getattr(state, "prodjlink_listener", None)
+    phase_locked = bool(selector is not None and selector.phase_locked(now))
+    # And the engine took it: it refuses a grid outside its tempo range.
+    following = getattr(getattr(state, "effects_engine", None), "clock_following_link", None)
+    if isinstance(following, bool):
+        phase_locked = phase_locked and following
     return {
         "beat_source": selector.mode if selector is not None else DEFAULT_MODE,
         "prodjlink_bind": listener.bind if listener is not None else None,
@@ -201,7 +209,7 @@ def beat_source_status(state, now: Optional[float] = None) -> dict:
         "error": listener.error if listener is not None else None,
         "status_error": listener.status_error if listener is not None else None,
         "in_use": selector.last_source if selector is not None else AUDIO,
-        "phase_locked": bool(selector is not None and selector.phase_locked(now)),
+        "phase_locked": phase_locked,
         "receive_only": True,
         "link": selector.source.status(now) if selector is not None else None,
     }

@@ -40,7 +40,10 @@ players' beat, without the audio detector's latency.
 - **The beat grid.** Each beat packet from the followed deck is timed when
   it arrives. The deck's next-beat timing gives the beat length (when it
   agrees with BPM x pitch within 4 %, else BPM x pitch is used). Together
-  they make a grid: where each beat falls, and where beat one is.
+  they make a grid: where each beat falls, and where beat one is. Whether
+  that field counts at the playing speed or at normal speed (pitch 0 %) is
+  not confirmed on hardware, so both readings are tried and the one nearer
+  BPM x pitch wins. A deck on +3 % holds its grid either way (tested).
 - **Jitter is smoothed.** A beat landing within 35 ms of where the grid said
   is network or scheduler jitter. The grid moves 30 % of the way towards it,
   so a few ms of jitter does not reach the lights. A dropped packet is
@@ -68,7 +71,8 @@ players' beat, without the audio detector's latency.
 The control shows a green **Phase locked** marker while the clock is being
 steered. `GET /api/audio/beat-source` reports it as `phase_locked`. It is true
 only when an analysis block handed the engine the booth's phase in the last
-0.5 s: never on Audio, and not while capture is stopped. `link.phase_locked`
+0.5 s and the engine took it: never on Audio, not while capture is stopped,
+and not for a tempo outside the clock's 60-190 BPM. `link.phase_locked`
 is the network side alone (the followed deck is beating on its grid).
 
 ## Choosing the source
