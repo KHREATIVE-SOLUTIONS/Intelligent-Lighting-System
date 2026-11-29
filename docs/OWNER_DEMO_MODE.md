@@ -107,15 +107,17 @@ demo view and send them the file.
 
 1. Switch **Play demo track** on (or have live music coming in), so the beams
    are lit. Leave **Camera tour** on for a moving camera.
-2. Pick the length under the overlay: **15 s**, **30 s** (the default) or **60 s**.
+2. Pick the length under the overlay: **15 s**, **30 s** (the default) or **60 s**,
+   and the format next to it: **MP4 (plays on iPhone)** or **WebM** (see
+   "Format" below). The format you pick is remembered in this browser.
 3. Leave **Show overlay in clip** ticked to have the rig and venue name, the
    section, the BPM and the look written into the top left of the clip.
    Untick it for the bare 3D view.
 4. Press **Record clip**. A red **REC** dot shows the time left. It stops by
    itself at the chosen length; **Stop** or **Esc** ends it early.
 5. Press **Download clip** to save it. The file is named
-   `ils-demo-<rig name>-<YYYYMMDD-HHMM>.webm` (letters, digits, `-` and `_`
-   only, local time). **Discard** throws it away. Recording again replaces it.
+   `ils-demo-<rig name>-<YYYYMMDD-HHMM>.mp4` or `.webm` (letters, digits,
+   `-` and `_` only, local time). **Discard** throws it away. Recording again replaces it.
 
 What to know:
 
@@ -124,10 +126,23 @@ What to know:
   "Video only - the demo track plays on the PC". Add music in a video editor
   if the owner should hear it. (The recorder can mix in a sound track the
   browser plays itself; nothing on this page does yet.)
-- **Format.** WebM, 30 frames a second, VP9 where the browser has it, else
-  VP8, else whatever WebM it offers. Chrome, Edge and Firefox play it; on a
-  Mac or iPhone Safari may not, so send an MP4 made from it if the owner
-  uses one.
+- **Format.** 30 frames a second, in one of two formats:
+  - **MP4 (plays on iPhone)**: H.264 (with AAC when there is sound), which
+    plays on every iPhone, iPad and Mac as well as Windows and Android. It
+    is the default wherever the browser can record it: recent Chrome and Edge
+    (version 126 and later) and Safari on a Mac. The recorder asks for
+    `video/mp4;codecs=avc1.42E01E,mp4a.40.2`, then `video/mp4;codecs=avc1`,
+    then plain `video/mp4`.
+  - **WebM**: VP9 where the browser has it, else VP8, else whatever WebM it
+    offers. Chrome, Edge and Firefox play it; **Safari on a Mac or iPhone may
+    not**, so do not send a WebM to an owner on Apple devices. Firefox records
+    WebM only, so there the format is WebM and MP4 is greyed out.
+
+  A format this browser cannot record is greyed out in the list with
+  "not in this browser". A remembered format the browser cannot record
+  falls back to the default. The file extension follows the type the
+  browser really recorded, which it may change from the one asked for, so a
+  `.mp4` file is always MP4 inside and a `.webm` always WebM.
 - **Nothing is uploaded.** The clip stays in this browser tab until you
   download it. No backend call is made, and no light output is touched.
 - **When it stops.** At the chosen length, on Stop, on Esc (Esc while
@@ -144,14 +159,15 @@ What to know:
   1920 px wide. The buttons and the REC dot are not in the clip. If the
   browser has no 2D canvas, the clip is the bare 3D view and the REC line
   says "Overlay not in clip".
-- **Disabled.** A browser with no MediaRecorder, no canvas capture or no
-  WebM recording shows the control greyed out with the reason under it.
+- **Disabled.** A browser with no MediaRecorder, no canvas capture or
+  neither MP4 nor WebM recording shows the control greyed out with the
+  reason under it.
 - **Performance.** The REC countdown ticks in its own small component; the
   page re-renders only when recording starts and stops, and the memoized 3D
   view not at all (a test counts visualizer renders across REC ticks).
 
-The logic is in `frontend/src/components/demo/clipRecorder.ts` (WebM type,
-file name, support check and one recording session with every way it can
+The logic is in `frontend/src/components/demo/clipRecorder.ts` (MP4 and
+WebM types, file name and extension, support check and one recording session with every way it can
 end), `useClipRecorder.ts` (React state) and `ClipRecorderControl.tsx`,
 tested in `src/__tests__/clipRecorder.test.ts` and
 `src/__tests__/OwnerDemoClipRecord.test.tsx` with stand-in recorders.
