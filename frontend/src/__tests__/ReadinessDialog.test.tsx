@@ -13,6 +13,8 @@ import type {
 
 vi.mock('../services/api', () => ({
   readinessApi: { get: vi.fn(), autoGroups: vi.fn(), readdress: vi.fn(), setModes: vi.fn(), undoFix: vi.fn() },
+  // The handoff pack's walk line is tested in HandoffPackButton.test.tsx.
+  functionWalkApi: { summary: vi.fn(() => Promise.reject(new Error('not needed here'))) },
 }));
 
 const api = vi.mocked(readinessApi);

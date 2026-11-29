@@ -57,6 +57,8 @@ interface ReadinessDialogProps {
   onLocate?: (ids: number[]) => void;
   /** A fix wrote to the rig: the editor should read it again. */
   onChanged?: () => void;
+  /** Opens the function walk from the handoff pack's walk summary. A link to the builder is offered when this is left out. */
+  onOpenWalk?: () => void;
 }
 
 /**
@@ -70,7 +72,7 @@ interface ReadinessDialogProps {
  * fixtures to the flash-and-tap walkthrough.
  */
 export default function ReadinessDialog({
-  open, rigId, rigName, onClose, onSelectFixtures, onLocate, onChanged,
+  open, rigId, rigName, onClose, onSelectFixtures, onLocate, onChanged, onOpenWalk,
 }: ReadinessDialogProps) {
   const [report, setReport] = useState<ReadinessReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -472,7 +474,7 @@ export default function ReadinessDialog({
         )}
         {/* Never waits on the report: a rig whose checks cannot be read can still be handed off. */}
         <Box sx={{ mt: 2 }}>
-          <HandoffPackButton rigId={rigId} failCount={report?.counts.fail} />
+          <HandoffPackButton rigId={rigId} failCount={report?.counts.fail} onOpenWalk={onOpenWalk} />
         </Box>
       </DialogContent>
       <DialogActions>

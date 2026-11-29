@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import HandoffPackButton from '../components/rig/HandoffPackButton';
 import ReadinessDialog from '../components/rig/ReadinessDialog';
-import { readinessApi } from '../services/api';
+import { functionWalkApi, readinessApi } from '../services/api';
 import { saveBlob } from '../utils/download';
+import { functionWalkPath, NO_WALK_LINE, walkNeedsAttention, walkSummaryLine } from '../utils/functionWalk';
+import type { WalkSummary } from '../utils/functionWalk';
 import { handoffPackPath, handoffWarning, patchSheetPath } from '../utils/readiness';
 import type { ReadinessReport } from '../utils/readiness';
 
@@ -16,10 +18,24 @@ vi.mock('../services/api', () => ({
     get: vi.fn(), autoGroups: vi.fn(), readdress: vi.fn(), setModes: vi.fn(), undoFix: vi.fn(), handoffPack: vi.fn(),
     patchSheet: vi.fn(),
   },
+  functionWalkApi: { summary: vi.fn() },
 }));
 vi.mock('../utils/download', () => ({ saveBlob: vi.fn() }));
 
 const api = vi.mocked(readinessApi);
+const walkApi = vi.mocked(functionWalkApi);
+
+type Light = WalkSummary['fixtures'][number];
+const light = (id: number, over: Partial<Light> = {}): Light => ({
+  fixture_id: id, label: `Spot ${id}`, universe: 0, dmx_address: id * 10, mode: '10ch', group: null,
+  walked: false, walked_at: null, current: false, steps: [], counts: { pass: 0, fail: 0, skip: 0 }, failed: [],
+  ...over,
+});
+const summaryOf = (fixtures: Light[], line?: string): WalkSummary => ({
+  rig_id: 7, rig_name: 'Club', counts: { pass: 0, fail: 0, skip: 0 }, walked: 0, with_failures: [], fixtures,
+  ...(line ? { line } : {}),
+});
+const NEVER = summaryOf([light(1), light(2)], 'No function walk was done on this rig.');
 const save = vi.mocked(saveBlob);
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
@@ -38,8 +54,76 @@ const FAILING: ReadinessReport = {
 beforeEach(() => {
   vi.clearAllMocks();
   api.handoffPack.mockResolvedValue({ blob: new Blob(['zip']), filename: 'Club_handoff_pack.zip' });
+  walkApi.summary.mockResolvedValue(NEVER);
 });
 afterEach(cleanup);
+
+describe('the function walk line (backlog #38)', () => {
+  it('works the line out when the backend gives none, and flags failures and stale walks', () => {
+    const passed = light(1, { walked: true, current: true, outcome: 'pass' });
+    const failed = light(2, { walked: true, current: true, outcome: 'fail', failed: ['Colour: Red'] });
+    const stale = light(3, { walked: true, current: false, outcome: 'pass' });
+    expect(walkSummaryLine(summaryOf([light(1)]))).toBe(NO_WALK_LINE);
+    expect(walkSummaryLine(summaryOf([passed, light(4)]))).toBe('Walked 1 of 2, 0 failed, 1 not walked.');
+    expect(walkSummaryLine(summaryOf([passed, failed, stale, light(4)]))).toBe(
+      'Walked 2 of 4, 1 failed, 1 not walked, 1 stale (re-patched since the walk, walk again).');
+    expect(walkSummaryLine(summaryOf([passed], 'From the backend.'))).toBe('From the backend.');
+    expect(walkNeedsAttention(summaryOf([passed, light(4)]))).toBe(false);
+    expect(walkNeedsAttention(summaryOf([passed, failed]))).toBe(true);
+    expect(walkNeedsAttention(summaryOf([stale]))).toBe(true);
+    expect(functionWalkPath(7)).toBe('/rigs/7/builder?walk=rig');
+  });
+
+  it('says plainly when no walk was done, with a link that opens the walk', async () => {
+    render(<HandoffPackButton rigId={7} />);
+    await flush();
+
+    expect(walkApi.summary).toHaveBeenCalledWith(7);
+    expect(screen.getByTestId('handoff-walk-summary').textContent).toBe(
+      'Function walk: No function walk was done on this rig.');
+    const open = screen.getByRole('link', { name: /open function walk/i });
+    expect(open.getAttribute('href')).toBe('/rigs/7/builder?walk=rig');
+  });
+
+  it('shows the summary line and opens the walk with the callback when one is given', async () => {
+    walkApi.summary.mockResolvedValue(summaryOf(
+      [light(1, { walked: true, current: true, outcome: 'fail', failed: ['Tilt'] }), light(2)],
+      'Walked 1 of 2, 1 failed, 1 not walked.'));
+    const onOpenWalk = vi.fn();
+    render(<HandoffPackButton rigId={7} onOpenWalk={onOpenWalk} />);
+    await flush();
+
+    expect(screen.getByTestId('handoff-walk-summary').textContent).toContain('Walked 1 of 2, 1 failed, 1 not walked.');
+    expect(screen.queryByRole('link', { name: /open function walk/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /open function walk/i }));
+    expect(onOpenWalk).toHaveBeenCalledTimes(1);
+    // Opening the walk downloads nothing and lights nothing from here.
+    expect(api.handoffPack).not.toHaveBeenCalled();
+  });
+
+  it('leaves the line out when the summary does not load, and the pack still downloads', async () => {
+    walkApi.summary.mockRejectedValue(new Error('down'));
+    render(<HandoffPackButton rigId={7} />);
+    await flush();
+
+    expect(screen.queryByTestId('handoff-walk-summary')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /download handoff pack/i }));
+    await flush();
+    expect(api.handoffPack).toHaveBeenCalledWith(7);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('is in the Readiness dialog, passing its open-walk callback through', async () => {
+    api.get.mockRejectedValue(new Error('down'));
+    const onOpenWalk = vi.fn();
+    render(<ReadinessDialog open rigId={7} rigName="Club" onClose={() => {}} onOpenWalk={onOpenWalk} />);
+    await flush();
+
+    expect(screen.getByTestId('handoff-walk-summary').textContent).toContain('No function walk was done');
+    fireEvent.click(screen.getByRole('button', { name: /open function walk/i }));
+    expect(onOpenWalk).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('handoffWarning', () => {
   it('is null with no fail and names the count otherwise', () => {

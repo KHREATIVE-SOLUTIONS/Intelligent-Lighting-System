@@ -125,8 +125,44 @@ export interface WalkSummary {
     steps: Array<{ key: string; function: string | null; title: string; result: WalkResult | null; note: string | null }>;
     counts: Record<WalkResult, number>;
     failed: string[];
+    /** pass, fail, skipped (every step skipped) or not walked. Stale walks keep their outcome. */
+    outcome?: 'pass' | 'fail' | 'skipped' | 'not walked';
+    /** Walked before the light was re-patched: shown, but not counted. */
+    stale?: boolean;
   }>;
+  /** Lights in the rig. */
+  total?: number;
+  /** Lights whose walk, for the patch as it is now, failed a step. */
+  failed_fixtures?: number;
+  not_walked?: number;
+  stale?: number;
+  /** "Walked X of Y, N failed, M not walked", or that no walk was done. */
+  line?: string;
 }
+
+export const NO_WALK_LINE = 'No function walk was done on this rig.';
+
+/** The walk summary line the handoff pack carries, worked out here if the backend gave none. */
+export function walkSummaryLine(summary: WalkSummary): string {
+  if (summary.line) return summary.line;
+  const fixtures = summary.fixtures ?? [];
+  if (!fixtures.some((f) => f.walked)) return NO_WALK_LINE;
+  const walked = fixtures.filter((f) => f.walked && f.current);
+  const failed = walked.filter((f) => f.failed.length > 0).length;
+  const notWalked = fixtures.filter((f) => !f.walked).length;
+  const stale = fixtures.filter((f) => f.walked && !f.current).length;
+  return `Walked ${walked.length} of ${fixtures.length}, ${failed} failed, ${notWalked} not walked`
+    + (stale ? `, ${stale} stale (re-patched since the walk, walk again)` : '') + '.';
+}
+
+/** Whether the walk summary has something to look at before handing over: a failure or a stale walk. */
+export function walkNeedsAttention(summary: WalkSummary): boolean {
+  const fixtures = summary.fixtures ?? [];
+  return fixtures.some((f) => f.walked && (!f.current || f.failed.length > 0));
+}
+
+/** The rig builder, opening the whole-rig function walk (the setup checklist links the same way). */
+export const functionWalkPath = (rigId: number) => `/rigs/${rigId}/builder?walk=rig`;
 
 /** True when the walk shows one step on several lights at once. */
 export const isStepWalk = (walk: WalkState | null): boolean => walk?.order === 'step';

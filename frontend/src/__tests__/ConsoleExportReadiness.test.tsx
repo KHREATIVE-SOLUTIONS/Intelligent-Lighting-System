@@ -10,6 +10,8 @@ import type { ReadinessReport } from '../utils/readiness';
 vi.mock('../services/api', () => ({
   consoleExportApi: { summary: vi.fn(), download: vi.fn() },
   readinessApi: { get: vi.fn(), autoGroups: vi.fn(), readdress: vi.fn() },
+  // The handoff pack's walk line is tested in HandoffPackButton.test.tsx.
+  functionWalkApi: { summary: vi.fn(() => Promise.reject(new Error('not needed here'))) },
 }));
 // The Focus presets panel sits under the pack for a database rig; it is tested in FocusPresetsPanel.test.tsx.
 vi.mock('../services/focusPresetsApi', () => ({

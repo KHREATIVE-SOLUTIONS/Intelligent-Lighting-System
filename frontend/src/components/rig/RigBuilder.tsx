@@ -1205,6 +1205,10 @@ export default function RigBuilder() {
           setIdentifyOpen(true);
         }}
         onChanged={() => { void fetchRig(); }}
+        onOpenWalk={() => {
+          setReadinessOpen(false);
+          walkRig();
+        }}
       />
 
       {/* A scan that is applied moves fixtures and stores a room on the server:
