@@ -26,6 +26,51 @@ time, and you say whether the light did what the panel says it should.
 5. At the end, a summary lists every step's answer and names the functions that failed.
    **Stop** ends the walk at any point and shows what was answered so far.
 
+## Walking a group or the whole rig
+
+At a new venue you want to check forty units, not one. Above the DMX Patch table there are
+**Walk group** and **Walk whole rig** buttons. The setup checklist's Function walk entry has
+the same two buttons, and they open the Rig Builder with the walk ready to start.
+
+1. For a group, pick the group. Then choose **how to walk them**:
+   - **All together, step by step** (the default here). Each step is lit on every light that
+     has it, at once: all of them at full, all at low, then each colour, each wheel slot, the
+     shutter, the strobe, pan, tilt, each gobo, zoom and focus. Lights go in patch order.
+   - **One light at a time**: every step of the first light, then the next, as above.
+2. In a step-by-step walk, the panel lists the lights lit for this step. A light whose mode
+   does not have the step is not lit for it and not listed (a dimmer-only par sits out the
+   colour steps; washes sit out the pan sweep). Steps are matched by name too: "Colour wheel:
+   Red" on one model and "Colour wheel: Blue" on another are separate steps, each with one
+   plain instruction.
+3. Watch the rig. **Tick each light that did not do it**, then press **Save: N failed, the rest
+   passed**, or **Pass all** if nothing is ticked. A note typed with lights ticked goes with
+   those lights. **Skip step** skips it for every light.
+4. At the end, a table lists each light with its passes, failures and skips, and what failed,
+   with notes. Two buttons sit under it:
+   - **Retry failed** walks again only the lights that failed, and only the steps they failed,
+     in the same order as before. A light that passed is left out. A step the retry did not
+     reach (because you pressed Stop) keeps its earlier failure.
+   - **Download CSV**: the whole rig's results for the venue handoff (see below).
+
+The Walk button on a single light still opens that light's walk. "Every light in &lt;group&gt;"
+there defaults to one light at a time, and you can switch it to step by step.
+
+### How many lights are lit at once
+
+There is no cap. Every light still goes through the output stage. The grand master and
+blackout apply to all of them alike, and none goes brighter than the venue's audience
+intensity cap. The output stage has no power or load budget that a cap would protect, so
+the venue's own circuits are the only limit on brightness. The flash limiter holds the rig as
+a whole, as well as each slot and each fixture. All lights in a step share one clock, so a
+sweep or the slow pulse rises in the same frame everywhere, and the room sees one flash per
+pulse, not one per light.
+
+The exception is a fixture's **own strobe** (a constant byte, flashing on the unit's internal
+clock). The limiter cannot see it, and no two units keep the same time, so twenty of them
+at 1 Hz could flash the room far faster than the limit. That step is therefore lit **on one
+fixture at a time**, even in a step-by-step walk ("Strobe: Wash 3"). The slow software pulse
+used for unrated strobes runs on all of them together, because the limiter can see it.
+
 ## The steps
 
 Steps come from the fixture profile and the **patched mode**. A function the mode does not
@@ -71,7 +116,8 @@ The walk lets go of the fixture, and the show gets it back, when:
 - you press **Stop** or close the panel, or the walk reaches its end;
 - the browser tab goes away (pagehide), or the panel's websocket (`/ws/function-walk/{rig}`)
   closes because the connection dropped;
-- the old `/test/stop` route is called for that fixture;
+- the old `/test/stop` route is called for that fixture (in a group step, for any light that
+  is lit; every light the walk holds goes back);
 - **two minutes pass with no answer**. Only Pass, Fail, Skip, Back and Next count as answers.
   The panel's background status reads do not, so a tab left open does not hold a light.
 
@@ -85,6 +131,21 @@ Each answer is saved straight away on the rig (`rigs.function_walks`, migration 
 record per fixture: when it was walked, each step's result and note, and the universe,
 address and mode the walk was about. A new walk of the fixture replaces its last one.
 Re-addressing the fixture or changing its mode retires the record: it no longer counts.
+A group walk saves one record per light, with the same stamp, so readiness reads it the same
+way. A retry's answers are laid over the earlier ones, so the record is still the whole walk.
+
+## The handoff summary and CSV
+
+`GET /rigs/{rig}/function-walk/summary` lists every light in the rig in patch order. For each
+one it gives the mode, when it was walked, and whether the patch is unchanged since then. It
+gives every saved step's result and note, the counts, and the failures that still count.
+Lights never walked are listed as well.
+
+**Download CSV** (`/summary.csv`) has one row per light per step, with these columns:
+Fixture, Group, Universe, Address, Mode, Walked at, Patch unchanged since walk, Step, Result,
+Note. A light never walked gets one row that reads "not walked". A cell that starts with `=`,
+`+`, `-` or `@` gets a leading `'`, so a spreadsheet shows a note as text and never runs it as
+a formula. The file is fetched with the operator's token, like every walk route.
 
 Readiness has a **Function walk** check. It warns, naming the fixtures and the functions
 that failed for the patch as it is now, and suggests checking that the DMX mode set on each
@@ -97,12 +158,14 @@ All routes are under `/api` and need an operator token.
 
 | Method | Path | |
 | --- | --- | --- |
-| POST | `/rigs/{rig}/function-walk/start` | `{fixture_id}` or `{fixture_ids}` or `{group}`, plus `others: "dark" \| "current"` |
-| GET | `/rigs/{rig}/function-walk` | the current step, progress and results so far (not an answer) |
-| POST | `/rigs/{rig}/function-walk/mark` | `{result: "pass" \| "fail" \| "skip", note?, walk_id?}`, then the next step |
+| POST | `/rigs/{rig}/function-walk/start` | `{fixture_id}` or `{fixture_ids}` or `{group}` or `{whole_rig: true}`, plus `others: "dark" \| "current"`, `order: "fixture" (default) \| "step"`, `retry_failed?: true` (only failed steps of fixtures with a failure that still counts, within the selection or the whole rig) |
+| GET | `/rigs/{rig}/function-walk` | the current step, progress and results so far (not an answer); a step walk adds `stage` with the lit fixtures |
+| POST | `/rigs/{rig}/function-walk/mark` | `{result: "pass" \| "fail" \| "skip", note?, walk_id?, fixtures?: [{fixture_id, result, note?}]}`: `result` for every light in the step except those listed; a listed light not lit in the step is refused (422) |
 | POST | `/rigs/{rig}/function-walk/back`, `/next` | move without answering |
 | POST | `/rigs/{rig}/function-walk/stop` | always safe; returns the stopped walk's summary |
 | GET | `/rigs/{rig}/function-walk/results` | each fixture's last saved walk, and whether it still counts |
+| GET | `/rigs/{rig}/function-walk/summary` | every fixture in patch order, per step, with notes |
+| GET | `/rigs/{rig}/function-walk/summary.csv` | the same as CSV, one row per fixture per step |
 | WS | `/ws/function-walk/{rig}?walk_id=&token=` | liveness: closing it stops the walk |
 
 Code: `backend/app/services/fixture_test/function_walk.py` (steps, runner, release),
