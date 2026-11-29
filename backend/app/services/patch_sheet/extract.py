@@ -11,10 +11,11 @@ PDF: pypdf (or the older PyPDF2), then pdfminer.six, whichever imports.
 Layout-preserving extraction is asked for where the library offers it, because
 the table reader needs the gaps between columns.
 
-Photo: an OCR engine is a function from image bytes to text. The default is
-pytesseract over a local Tesseract, when both the Python module and the
-tesseract program are present. set_ocr_engine swaps in another local engine
-without touching the import code.
+Photo: RapidOCR when it is installed (see ocr.py: it gives boxes, and the
+table is rebuilt from where they sit). Otherwise an OCR engine is a function
+from image bytes to text: pytesseract over a local Tesseract, when both the
+Python module and the tesseract program are present. set_ocr_engine plugs in
+another local text engine, which then comes first.
 """
 
 import io
@@ -34,8 +35,9 @@ NO_PDF_TEXT = (
     "import a photo of the page on a machine with local OCR set up."
 )
 NO_OCR = (
-    "Photos cannot be read on this machine: no local OCR engine is set up (pytesseract "
-    "with the Tesseract program). Export the patch as CSV or XLSX, or type the table "
+    "Photos cannot be read on this machine: no local OCR engine is set up. Install the "
+    "free local engine with: pip install -r requirements-ocr.txt (in backend/), then "
+    "restart the server. Until then, export the patch as CSV or XLSX, or type the table "
     "into a .txt file and import that."
 )
 
@@ -127,12 +129,21 @@ def set_ocr_engine(engine: Optional[OcrEngine]) -> None:
     _ocr_engine = engine
 
 
+def plugged_ocr_engine() -> Optional[OcrEngine]:
+    return _ocr_engine
+
+
 def ocr_available() -> bool:
-    return _ocr_engine is not None or _tesseract_available()
+    from .ocr import rapidocr_available
+
+    return _ocr_engine is not None or rapidocr_available() or _tesseract_available()
 
 
 def image_text(content: bytes) -> str:
-    """The text read off a photo. Raises VenueImportError when no engine is set up."""
+    """The text read off a photo by a text engine (a plugged-in one, then Tesseract).
+
+    Raises VenueImportError when neither is set up.
+    """
     engine = _ocr_engine or (_tesseract if _tesseract_available() else None)
     if engine is None:
         raise VenueImportError(NO_OCR)

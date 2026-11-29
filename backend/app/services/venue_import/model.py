@@ -66,6 +66,9 @@ class ImportedFixture:
     # The embedded GDTF this fixture names, for MVR.
     gdtf_spec: str = ""
     notes: List[str] = field(default_factory=list)
+    # False when the patch itself (type, address) was read by OCR and nobody has
+    # checked it against the sheet yet.
+    patch_confirmed: bool = True
 
     @property
     def unplaced(self) -> bool:
@@ -91,6 +94,9 @@ class ParsedVenue:
     # What the reader took as given, and what went wrong reading.
     assumptions: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    # A photo read by OCR: the rebuilt cell grid with per-cell confidence and the
+    # cells to check, for the preview to show and correct. None for anything else.
+    ocr: Optional[Dict[str, Any]] = None
 
 
 def split_absolute_address(absolute: int) -> Optional[Tuple[int, int]]:

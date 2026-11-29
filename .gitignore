@@ -25,6 +25,8 @@ venv/
 ENV/
 env/
 .venv/
+# Optional OCR engine installed with pip --target for local tests
+.ocr-libs/
 
 # IDE
 .idea/

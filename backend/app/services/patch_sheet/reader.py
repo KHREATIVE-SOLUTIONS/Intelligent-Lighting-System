@@ -34,7 +34,8 @@ from app.services.venue_import.csv_patch import (
 )
 from app.services.venue_import.model import ParsedVenue, VenueImportError
 
-from .extract import image_text, pdf_text
+from .extract import image_text, pdf_text, plugged_ocr_engine
+from .ocr import ENGINE_NAME, LOW_CONFIDENCE, OcrTable, doubtful_cells, rapidocr_available, read_photo_table
 from .text_table import read_text_table, skipped_warning
 from .xlsx import Sheet, read_xlsx
 
@@ -142,6 +143,54 @@ def _from_text(text: str, filename: str, kind: str, universe_base: str, up_axis:
     return parsed
 
 
+OCR_WARNING = (
+    "This patch was read off a photo by OCR. Check every address against the sheet "
+    "before the rig is used: a misread digit patches a fixture on the wrong channels."
+)
+OCR_NOTE = "read off a photo by OCR: check its type and address against the sheet"
+
+
+def mark_read_by_ocr(parsed: ParsedVenue) -> None:
+    """Every fixture unconfirmed, and the warning said once. Also used when the
+    preview's corrected table comes back as CSV: correcting it is not checking it."""
+    for fixture in parsed.fixtures:
+        fixture.patch_confirmed = False
+        if OCR_NOTE not in fixture.notes:
+            fixture.notes.append(OCR_NOTE)
+    if OCR_WARNING not in parsed.warnings:
+        parsed.warnings.append(OCR_WARNING)
+
+
+def _from_photo_table(table: OcrTable, filename: str, universe_base: str, up_axis: str) -> ParsedVenue:
+    if table.header_index is None:
+        raise VenueImportError(
+            "Text was read off the photo but no line of column names (such as Name, Type, "
+            "Universe, Address) was found in it. Take the photo again with the header row "
+            "in frame, flat, well lit and straight on."
+        )
+    parsed = parse_patch_rows(table.texts(), filename, format="image", universe_base=universe_base, up_axis=up_axis)
+    doubtful = doubtful_cells(table)
+    for cell in doubtful[:MAX_CELLS_LISTED]:
+        parsed.warnings.append(
+            f"Photo row {cell['row'] - table.header_index}, {cell['header']}: "
+            f"'{cell['text']}' {cell['reason']}. Check it against the sheet."
+        )
+    if len(doubtful) > MAX_CELLS_LISTED:
+        parsed.warnings.append(f"{len(doubtful) - MAX_CELLS_LISTED} more cells off the photo need checking.")
+    parsed.assumptions.append(
+        "The table was rebuilt from the photo by lining each piece of text up under its column heading."
+    )
+    parsed.ocr = {
+        "engine": ENGINE_NAME,
+        "threshold": LOW_CONFIDENCE,
+        "header_index": table.header_index,
+        "rows": [[cell.as_dict() for cell in row] for row in table.rows[table.header_index:]],
+        # Row numbers here count from the header row, which is row 0 of "rows".
+        "doubtful": [dict(cell, row=cell["row"] - table.header_index) for cell in doubtful],
+    }
+    return parsed
+
+
 def read_patch_sheet(
     filename: str,
     content: bytes,
@@ -171,11 +220,11 @@ def read_patch_sheet(
         return parsed
 
     if kind == "image":
-        parsed = _from_text(image_text(content), filename, "image", universe_base, up_axis)
-        parsed.warnings.append(
-            "This patch was read off a photo by OCR. Check every address against the sheet "
-            "before the rig is used: a misread digit patches a fixture on the wrong channels."
-        )
+        if plugged_ocr_engine() is None and rapidocr_available():
+            parsed = _from_photo_table(read_photo_table(content), filename, universe_base, up_axis)
+        else:
+            parsed = _from_text(image_text(content), filename, "image", universe_base, up_axis)
+        mark_read_by_ocr(parsed)
         return parsed
 
     if kind == "csv":

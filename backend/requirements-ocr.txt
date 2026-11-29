@@ -1,0 +1,10 @@
+# Optional: read photos of printed patch sheets (POST /api/import/patch-sheet).
+# Free and fully local: the OCR models ship inside the wheel, nothing is downloaded
+# at run time and no account or network service is used. Without this, a photo is
+# refused with an install hint and every other import still works.
+#
+#   pip install -r requirements-ocr.txt
+#
+# Pulls onnxruntime (~15 MB), shapely and pyclipper; numpy, opencv-python, Pillow
+# and PyYAML come from requirements.txt already.
+rapidocr-onnxruntime>=1.4,<2
