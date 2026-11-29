@@ -202,11 +202,13 @@ export default function AddressFindDialog({
   const stop = async () => {
     setBusy(true);
     try {
-      take(await functionWalkApi.stopAddressFind(rigId));
+      // The answer has no find once it is stopped: keep the one shown, marked let go.
+      await functionWalkApi.stopAddressFind(rigId);
     } catch {
       // The socket closing and the idle timeout are the guarantee.
     } finally {
       setFind((f) => (f ? { ...f, holding: false, status: 'released', released_reason: f.released_reason ?? 'stopped' } : f));
+      setBlocked(null);
       setBusy(false);
     }
   };
@@ -308,9 +310,11 @@ export default function AddressFindDialog({
               </Typography>
               <Chip size="small" color={c.likely ? 'warning' : 'default'} label={ADDRESS_KIND_LABEL[c.kind]} />
             </Stack>
-            <Typography variant="caption" color="text.secondary">
-              Lit now: {c.footprint}
-            </Typography>
+            {holding && (
+              <Typography variant="caption" color="text.secondary" data-testid="address-find-lit-now">
+                Lit now: {c.footprint}
+              </Typography>
+            )}
             <Typography variant="body2" sx={{ mt: 0.5 }} data-testid="address-find-reason">
               {c.reason}
             </Typography>

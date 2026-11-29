@@ -229,6 +229,10 @@ describe('AddressFindDialog', () => {
     await flush();
     expect(api.stopAddressFind).toHaveBeenCalledWith(3);
     expect(screen.getByRole('button', { name: 'Start again' })).toBeTruthy();
+    // The stop answer has no find: the last address stays on screen, marked let go.
+    expect(screen.getByTestId('address-find-released').textContent).toMatch(/stopped/);
+    expect(screen.getByTestId('address-find-address').textContent).toBe('1.002');
+    expect(screen.queryByTestId('address-find-lit-now')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
     fireEvent.click(screen.getByTestId('address-find-start'));
