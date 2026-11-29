@@ -5,6 +5,8 @@ Many DJ mixers (Pioneer DJM, Allen & Heath Xone, Rane), DJ software
 USB MIDI. The lights can follow that tempo and beat when there is no Pro DJ
 Link network (see [PRO_DJ_LINK.md](PRO_DJ_LINK.md)).
 
+No MIDI clock and no booth link? Tap the tempo, or nudge and resync the beat: see [TAP_TEMPO.md](TAP_TEMPO.md).
+
 ## It only listens
 
 - It opens one MIDI **input** port and reads clock messages from it.
