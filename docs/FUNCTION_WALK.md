@@ -206,6 +206,71 @@ confirm.
    dialog is closed too. Re-walk walks it again in full; from then on its answers, and any
    new failure, count as usual. Undo makes the earlier walk count again.
 
+## Find address
+
+At a new venue a unit often sits at a different start address than the patch says, so it
+stays dark through the walk. Next to **Check DMX mode**, on a failed step and on the summary,
+the panel offers **Find address** for the light. Nothing is lit until you press **Light the
+first address**, and nothing in the patch changes until you confirm.
+
+1. **The candidates.** Every start address where the light's channels (its present mode's
+   footprint) fit without overlapping any other patched fixture and without passing channel
+   512, most likely first. Each one comes with one plain reason:
+   - **Off by one**: one above, then one below, the patched address;
+   - **Digits swapped**: the patched address with its three digits in another order
+     (123 to 132, 021 to 012), nearest first;
+   - **Next to its twin**: straight after, or straight before, the light of the same type
+     patched just before or just after it (a unit set as if it were its neighbour);
+   - **Round number**: 1 (where units come from the factory), 101, 201 ... 501, then 100,
+     200 ... 500;
+   - **Other universe**: if you typed another universe, the patched address there first,
+     then the same guesses there;
+   - then every other free address, in order (the fixture's own universe, then the other).
+
+   The address it already has is not a candidate on its own universe (the walk tried it).
+   The light's own channels do not count as taken, so one above is still a candidate. The
+   list uses the same overlap rule as the readiness addresses check and as the change
+   itself, so a candidate is never refused for a collision. A light with no DMX mode cannot
+   be looked for (how many channels it takes is unknown): set its mode first.
+2. **Stepping.** The room goes dark (the show parked, as the walk does in dark mode) and the
+   candidate's channels hold one steady look: the walk's **Intensity: full** (dimmer at the
+   venue limit, white where it can be, shutter open, strobe at rest, pan and tilt at
+   centre). Nothing moves, pulses or steps by itself; **Next** and **Back** are the only
+   changes, and the old candidate goes dark before the new one lights. Every value goes
+   through the output stage, so the grand master, blackout and the flash limiter apply:
+   however fast Next is pressed, no slot flashes faster than the flash limit. The dialog
+   shows the address ("1.002"), the channels lit ("1.002-008"), why it is a candidate, and
+   how far down the list it is.
+3. **That one lit** lets go of the light at once and answers a dry run: the address now and
+   after, each footprint, and any collision. A light whose address is locked is refused
+   here, with the reason; unlock it in the patch first.
+4. **Change address** writes `universe` and `dmx_address` only, through the same write as
+   readiness **Re-address** (`write_addresses`), and keeps one step of undo with a token.
+   It is refused on a collision, on a locked address, and while a walk with the light has
+   not been stopped (the dialog stops it first). No DMX is sent: the patch moves to where the
+   unit already answers, so nothing changes on the unit.
+5. **Undo** puts back exactly the address the change replaced, with the same rules as Check
+   DMX mode: refused, with nothing put back, if the light was re-patched since (universe,
+   address or mode) or another fix replaced the undo. A Check DMX mode token does not undo
+   an address change, nor the other way round. Readiness **Undo** takes it back too, as it
+   does for Re-address.
+6. The light's earlier walk no longer counts (its patch changed), so the panel keeps a row
+   for it ("now patched at 1.002") with **Undo** and **Re-walk this fixture**.
+
+**Release.** As the walk: **Stop**, **That one lit**, closing the dialog, the dialog's socket
+closing, `/test/stop` on the light, another test taking the lights (a walk, a setup check,
+the walkthrough), and two minutes with no Next, Back or answer all let go of the light and
+give the show back. Reading where it is does not count as an answer. Start refuses, as the
+walk does, while blackout is on or the grand master or venue limit is at zero.
+
+**What it cannot see.** A candidate that does not line up with the lost unit's start puts
+some of the look's bytes on the unit's other channels. The look's only high bytes are
+dimmer, colour and shutter-open, so a unit whose strobe sits where the look has one could
+strobe on its own clock, which no limiter can see. You are there watching it; press Next or
+Stop. A light sitting on top of another patched fixture's channels is not found (those
+addresses are not tried): re-address the other fixture first, or check its address on the
+unit.
+
 ## API
 
 All routes are under `/api` and need an operator token.
@@ -223,14 +288,24 @@ All routes are under `/api` and need an operator token.
 | GET | `/rigs/{rig}/function-walk/mode-check/{fixture}` | Check DMX mode: `current`, `failed`, `next_fixture`, `candidates` (each `name`, `channel_count`, `likelihood`, `reason`, `evidence`, `collides`, `collisions`, `footprint`), `message`; reads only |
 | POST | `/rigs/{rig}/function-walk/mode-check/{fixture}/apply?dry_run=` | `{mode_id}`: `before`, `after` (mode and footprint), `collisions`, `refused`, `walk_goes_stale`, `undo: {token}`. Dry run writes nothing; otherwise 409 on a collision or a running walk with the light, 422 for a mode not of its profile or the current one |
 | POST | `/rigs/{rig}/function-walk/mode-check/undo` | `{undo_token}`: puts the mode back; 409 with nothing changed if the token is no longer the rig's undo or the light was re-patched since |
+| POST | `/rigs/{rig}/function-walk/address-find/start` | `{fixture_id, other_universe?}` (universe counted from 0): Find address; lights the first candidate, the room dark. 409 on blackout, a zero master or venue limit, a light with no mode, or no free address |
+| GET | `/rigs/{rig}/function-walk/address-find` | `find`: `find_id`, `status`, `released_reason`, `holding`, `patched`, `index`, `count`, `likely_count`, `candidate` (`universe`, `dmx_address`, `address_label`, `footprint`, `kind`, `likely`, `reason`), `chosen`, `idle_seconds_left`; plus `output_blocked_reason`. Not an answer |
+| POST | `/rigs/{rig}/function-walk/address-find/next`, `/back` | `{find_id?}`: the next or previous candidate (stays at the ends); 409 once let go |
+| POST | `/rigs/{rig}/function-walk/address-find/stop` | always safe; `stopped` |
+| POST | `/rigs/{rig}/function-walk/address-find/lit` | `{find_id?}`: "That one lit"; lets go and answers `plan` (a dry run, as below) |
+| POST | `/rigs/{rig}/function-walk/address-find/{fixture}/apply?dry_run=` | `{universe, dmx_address}`: `before`, `after` (address and footprint), `collisions`, `refused`, `locked`, `walk_goes_stale`, `undo: {token}`. Dry run writes nothing; otherwise 409 on a collision, a locked address or a walk with the light not stopped, 422 for the address it already has |
+| POST | `/rigs/{rig}/function-walk/address-find/undo` | `{undo_token}`: puts the address back; 409 with nothing changed if the token is no longer the rig's undo (or is a mode change's) or the light was re-patched since |
 | WS | `/ws/function-walk/{rig}?walk_id=&token=` | liveness: closing it stops the walk |
+| WS | `/ws/function-walk/{rig}/address-find?find_id=&token=` | liveness: closing it lets go of the Find address light (only the session it names) |
 
 Code: `backend/app/services/fixture_test/function_walk.py` (steps, runner, release),
 `backend/app/services/fixture_test/walk_report.py` (the summary, CSV and handoff words),
 `backend/app/services/fixture_test/walk_mode_fix.py` (Check DMX mode ranking and plan),
-`frontend/src/components/rig/ModeCheckDialog.tsx`,
+`backend/app/services/fixture_test/walk_address_find.py` (Find address candidates, plan and hold),
+`frontend/src/components/rig/ModeCheckDialog.tsx`, `frontend/src/components/rig/AddressFindDialog.tsx`,
 `backend/app/api/endpoints/function_walk.py`, `backend/app/services/rig/readiness.py`
 (`check_function_walk`), `frontend/src/components/rig/FunctionWalkPanel.tsx`.
 Tests: `backend/tests/integration/test_function_walk.py`,
 `backend/tests/integration/test_walk_mode_fix.py`,
-`frontend/src/__tests__/functionWalkPanel.test.tsx`.
+`backend/tests/integration/test_walk_address_find.py`,
+`frontend/src/__tests__/functionWalkPanel.test.tsx`, `frontend/src/__tests__/AddressFindDialog.test.tsx`.
