@@ -7,8 +7,8 @@ in the session that wrote them (no `node_modules` in the worktree); run
 
 ## The problem it solves
 
-`POST /api/import/patch-sheet` turns a bare patch list into a rig with a 3D
-layout generated on a stage template. Every one of those positions is a guess:
+`POST /api/import/patch-sheet` ([PATCH_SHEET_IMPORT.md](PATCH_SHEET_IMPORT.md))
+turns a bare patch list into a rig with a 3D layout generated on a stage template. Every one of those positions is a guess:
 the fixture carries the tags `position_source:template` and
 `position_unconfirmed`, and the preview reports `position_confirmed: false`.
 
