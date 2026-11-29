@@ -13,9 +13,13 @@ whether that walk still counts. A walk taken at another address or mode is
 stale: the same rule readiness uses (`setup_check.patch_signature`). A stale
 walk is shown, marked, and never counted as walked or failed.
 
-Outcome per fixture: "fail" if any step failed, else "pass" if any step passed
-(skipped steps alongside are counted and named), else "skipped" (every step
-skipped), or "not walked" when no walk is saved for it.
+Outcome per fixture: "no response" if the light was marked as not responding
+at all (wrong address, no DMX, no power), else "fail" if any step failed, else
+"pass" if any step passed (skipped steps alongside are counted and named), else
+"skipped" (every step skipped), or "not walked" when no walk is saved for it.
+No response is its own outcome, counted on its own and never as a fail: no
+function was seen to be wrong, the light was not seen at all. A record saved
+before no response existed simply has no such step.
 
 Universes in the summary are the rig's own (counted from 0), as the walk route
 gives them; the handoff pack adds 1, as the rest of the pack does.
@@ -26,7 +30,15 @@ import io
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
-from app.services.fixture_test.function_walk import RESULT_FAIL, RESULT_PASS, RESULT_SKIP, RESULTS, current_failures
+from app.services.fixture_test.function_walk import (
+    RESULT_FAIL,
+    RESULT_NO_RESPONSE,
+    RESULT_PASS,
+    RESULT_SKIP,
+    RESULTS,
+    current_failures,
+    no_response_step,
+)
 from app.services.fixture_test.setup_check import patch_signature
 
 SUMMARY_NOT_WALKED = "not walked"
@@ -34,7 +46,15 @@ SUMMARY_NOT_WALKED = "not walked"
 OUTCOME_PASS = "pass"
 OUTCOME_FAIL = "fail"
 OUTCOME_SKIPPED = "skipped"
+OUTCOME_NO_RESPONSE = "no response"
 OUTCOME_NOT_WALKED = SUMMARY_NOT_WALKED
+
+# How a step's answer reads in the CSVs: "no response" in words, like the outcome.
+RESULT_WORDS = {RESULT_NO_RESPONSE: OUTCOME_NO_RESPONSE}
+
+
+def result_words(result: Any) -> Any:
+    return RESULT_WORDS.get(result, result)
 
 NO_WALK_LINE = "No function walk was done on this rig."
 
@@ -61,6 +81,8 @@ def taken_on(signature: Any) -> Optional[Dict[str, int]]:
 
 def outcome(steps: Sequence[Dict[str, Any]]) -> str:
     results = {s.get("result") for s in steps}
+    if RESULT_NO_RESPONSE in results:
+        return OUTCOME_NO_RESPONSE
     if RESULT_FAIL in results:
         return OUTCOME_FAIL
     if RESULT_PASS in results:
@@ -94,7 +116,7 @@ def walk_summary(rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, s
             "group": rf.group_name, "walked": False, "walked_at": None, "current": False,
             "steps": [], "counts": {r: 0 for r in RESULTS}, "failed": [],
             "outcome": OUTCOME_NOT_WALKED, "stale": False, "taken_on": None,
-            "failed_steps": [], "skipped_steps": 0,
+            "failed_steps": [], "skipped_steps": 0, "no_response": None,
         }
         if isinstance(record, dict) and isinstance(record.get("results"), dict):
             current = record.get("signature") == signature
@@ -119,15 +141,20 @@ def walk_summary(rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, s
                 # What the walk said, current or not: a stale failure is still shown, marked stale.
                 failed_steps=[{"title": s["title"], "note": s["note"]} for s in steps if s["result"] == RESULT_FAIL],
                 skipped_steps=sum(1 for s in steps if s["result"] == RESULT_SKIP),
+                # The step it was marked on and the note ({key, title, note}), current or not.
+                no_response=no_response_step(record["results"]),
             )
         fixtures.append(entry)
     current_walks = [f for f in fixtures if f["walked"] and f["current"]]
+    gone = [f["fixture_id"] for f in current_walks if f["outcome"] == OUTCOME_NO_RESPONSE]
     return {
         "rig_id": rig.id, "rig_name": rig.name, "fixtures": fixtures, "counts": totals,
         "walked": len(current_walks),
         "with_failures": [f["fixture_id"] for f in fixtures if f["failed"]],
         "total": len(fixtures),
         "failed_fixtures": sum(1 for f in current_walks if f["outcome"] == OUTCOME_FAIL),
+        "no_response": len(gone),
+        "no_response_fixtures": gone,
         "not_walked": sum(1 for f in fixtures if not f["walked"]),
         "stale": sum(1 for f in fixtures if f["stale"]),
         "line": summary_line(fixtures),
@@ -135,14 +162,20 @@ def walk_summary(rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, s
 
 
 def summary_line(fixtures: Sequence[Dict[str, Any]]) -> str:
-    """"Walked X of Y, N failed, M not walked", and how many are stale; or that no walk was done."""
+    """"Walked X of Y, N failed, M no response, K not walked", and how many are stale; or that no walk was done.
+
+    X, N and M count only walks that still count. A light that did not respond
+    was walked (someone looked for it), so it is in X, and in M, never in N.
+    """
     if not any(f["walked"] for f in fixtures):
         return NO_WALK_LINE
     walked = [f for f in fixtures if f["walked"] and f["current"]]
     failed = sum(1 for f in walked if f["outcome"] == OUTCOME_FAIL)
+    gone = sum(1 for f in walked if f["outcome"] == OUTCOME_NO_RESPONSE)
     not_walked = sum(1 for f in fixtures if not f["walked"])
     stale = sum(1 for f in fixtures if f["stale"])
-    line = f"Walked {len(walked)} of {len(fixtures)}, {failed} failed, {not_walked} not walked"
+    line = (f"Walked {len(walked)} of {len(fixtures)}, {failed} failed, {gone} no response, "
+            f"{not_walked} not walked")
     if stale:
         line += f", {stale} stale (re-patched since the walk, walk again)"
     return line + "."
@@ -167,7 +200,7 @@ def summary_csv(summary: Dict[str, Any]) -> str:
             writer.writerow([_cell(v) for v in head + ["", SUMMARY_NOT_WALKED, ""]])
             continue
         for step in f["steps"]:
-            writer.writerow([_cell(v) for v in head + [step["title"], step["result"], step["note"]]])
+            writer.writerow([_cell(v) for v in head + [step["title"], result_words(step["result"]), step["note"]]])
     return out.getvalue()
 
 
@@ -182,7 +215,12 @@ def one_line(text: Any) -> str:
 
 
 def outcome_words(f: Dict[str, Any]) -> str:
-    """PASS, FAIL: what failed (with notes), SKIPPED or NOT WALKED."""
+    """PASS, FAIL: what failed (with notes), NO RESPONSE (with the note), SKIPPED or NOT WALKED."""
+    if f["outcome"] == OUTCOME_NO_RESPONSE:
+        gone = f.get("no_response") or {}
+        note = one_line(gone.get("note"))
+        return ("NO RESPONSE: the light did not respond at all; find its address, then check its DMX mode"
+                + (f" ({note})" if note else ""))
     if f["outcome"] == OUTCOME_FAIL:
         failed = ", ".join(
             one_line(s["title"]) + (f" ({one_line(s['note'])})" if one_line(s["note"]) else "")

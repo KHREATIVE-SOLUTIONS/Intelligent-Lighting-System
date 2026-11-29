@@ -51,7 +51,7 @@ def test_the_summary_line_counts_walked_failed_not_walked_and_stale():
              "3": _record(c, "fail", signature="u0a99m7")}
     summary = wr.walk_summary(_rig(walks), [d, c, b, a])
 
-    assert summary["line"] == "Walked 2 of 4, 1 failed, 1 not walked, 1 stale (re-patched since the walk, walk again)."
+    assert summary["line"] == "Walked 2 of 4, 1 failed, 0 no response, 1 not walked, 1 stale (re-patched since the walk, walk again)."
     assert (summary["walked"], summary["failed_fixtures"], summary["not_walked"], summary["stale"]) == (2, 1, 1, 1)
     # Patch order, whatever order the rows came in.
     assert [f["fixture_id"] for f in summary["fixtures"]] == [1, 2, 3, 4]
@@ -74,6 +74,30 @@ def test_a_stale_walk_in_another_mode_is_named_by_the_lookup_or_by_its_id():
 
     assert wr.taken_on_words(named) == "universe 1 address 1, mode 16ch"
     assert wr.taken_on_words(unnamed) == "universe 1 address 1, mode id 12 (not in the library now)"
+
+
+def test_no_response_is_its_own_outcome_and_wins_over_a_fail():
+    assert wr.outcome([{"result": "pass"}, {"result": "fail"}, {"result": "no_response"}]) == wr.OUTCOME_NO_RESPONSE
+    a, b = _rf(1, 1), _rf(2, 11)
+    walks = {"1": _record(a, "fail", "no_response"), "2": _record(b, "fail")}
+    summary = wr.walk_summary(_rig(walks), [a, b])
+    assert summary["line"] == "Walked 2 of 2, 1 failed, 1 no response, 0 not walked."
+    gone = summary["fixtures"][0]
+    assert gone["outcome"] == wr.OUTCOME_NO_RESPONSE and gone["failed"] == []
+    assert wr.outcome_words(gone).startswith("NO RESPONSE: the light did not respond at all")
+    assert walks["1"]["no_response"] is True and walks["1"]["failed"] == []
+
+
+def test_a_record_saved_before_no_response_existed_still_reads():
+    a = _rf(1, 1)
+    # The shape saved before backlog #43: no "no_response" key anywhere.
+    old = {"walk_id": "w", "walked_at": "2026-11-01T10:00:00+00:00", "label": "Light 1",
+           "signature": patch_signature(0, 1, 7), "failed": ["Colour: Red"],
+           "results": {"colour_red": {"function": "colour", "title": "Colour: Red", "result": "fail"}}}
+    summary = wr.walk_summary(_rig({"1": old}), [a])
+    f = summary["fixtures"][0]
+    assert f["outcome"] == wr.OUTCOME_FAIL and f["no_response"] is None and f["failed"] == ["Colour: Red"]
+    assert summary["no_response"] == 0 and summary["line"] == "Walked 1 of 1, 1 failed, 0 no response, 0 not walked."
 
 
 def test_outcome_words_flatten_notes_and_count_skips():

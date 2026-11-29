@@ -256,8 +256,8 @@ class TestTheFunctionWalk:
 
         zf, ids, readme, md, rows, html = await self.files(client, rig.id)
 
-        line = "Walked 3 of 3, 0 failed, 0 not walked."
-        assert f"FUNCTION WALK\n  {line}\n" in readme and "Failed or stale" not in readme
+        line = "Walked 3 of 3, 0 failed, 0 no response, 0 not walked."
+        assert f"FUNCTION WALK\n  {line}\n" in readme and "Failed, no response or stale" not in readme
         assert f"**{line}**" in md
         assert f"- {ids['Spot B']} Spot B: PASS. Walked on universe 1 address 11, mode 10ch at " in md
         assert "STALE: " not in md
@@ -281,9 +281,9 @@ class TestTheFunctionWalk:
 
         zf, ids, readme, md, rows, html = await self.files(client, rig.id)
 
-        line = "Walked 2 of 3, 1 failed, 1 not walked."
+        line = "Walked 2 of 3, 1 failed, 0 no response, 1 not walked."
         a = f"{ids['Spot A']} Spot A: FAIL: Colour: Red (came up green <b>), Tilt. Walked on universe 1 address 1"
-        assert f"  {line}\n  Failed or stale:\n  - {a}" in readme
+        assert f"  {line}\n  Failed, no response or stale:\n  - {a}" in readme
         assert f"- {a}" in md
         assert f"- {ids['Spot B']} Spot B: PASS (1 step(s) skipped)." in md
         assert f"- {ids['Spot C']} Spot C: NOT WALKED" in md
@@ -308,7 +308,7 @@ class TestTheFunctionWalk:
 
         zf, ids, readme, md, rows, html = await self.files(client, rig.id)
 
-        line = "Walked 1 of 3, 0 failed, 1 not walked, 1 stale (re-patched since the walk, walk again)."
+        line = "Walked 1 of 3, 0 failed, 0 no response, 1 not walked, 1 stale (re-patched since the walk, walk again)."
         assert f"**{line}**" in md and f"  {line}\n" in readme
         stale = (f"{ids['Spot B']} Spot B: FAIL: Colour: Red (came up green). Walked on universe 1 address 11, "
                  "mode 10ch at ")
@@ -321,6 +321,47 @@ class TestTheFunctionWalk:
         # The same rule as readiness: the stale failure is not a warning there.
         check = next(c for c in report["checks"] if c["id"] == "function_walk")
         assert check["status"] == "ok" and "1 fixture" in check["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_light_that_did_not_respond_is_its_own_status_everywhere(self, client: AsyncClient, db_session):
+        gone = _answers(("intensity_full", "Intensity: full", "no_response", "no DMX light on the unit"))
+        failed = _answers(("colour_red", "Colour: Red", "fail", None))
+        # A record saved before no response existed: no "no_response" key, no such step. It still loads.
+        rig, made = await self.rig(db_session, {0: gone, 1: failed, 2: PASSED})
+        old = {k: dict(v) for k, v in rig.function_walks.items()}
+        for record in old.values():
+            record.pop("no_response", None)
+        rig.function_walks = old
+        await db_session.flush()
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        line = "Walked 3 of 3, 1 failed, 1 no response, 0 not walked."
+        assert f"  {line}\n  Failed, no response or stale:\n" in readme and f"**{line}**" in md
+        a = (f"{ids['Spot A']} Spot A: NO RESPONSE: the light did not respond at all; find its address, "
+             "then check its DMX mode (no DMX light on the unit). Walked on universe 1 address 1")
+        assert f"  - {a}" in readme and f"- {a}" in md
+        assert f"- {ids['Spot B']} Spot B: FAIL: Colour: Red." in md
+        a_rows = [r for r in rows if r["name"] == "Spot A"]
+        assert [(r["result"], r["step"], r["step_result"], r["note"]) for r in a_rows] == [
+            ("no response", "Intensity: full", "no response", "no DMX light on the unit")]
+        assert 'data-walk-outcome="no response" data-walk-stale="no"' in html
+        assert 'class="walk-no-response"' in html and '<span class="mark">NO RESPONSE' in html
+        check = next(c for c in (await client.get(f"/api/rigs/{rig.id}/readiness")).json()["checks"]
+                     if c["id"] == "function_walk")
+        assert check["status"] == "warn" and set(check["fixture_ids"]) == {made[0].id, made[1].id}
+        assert "did not respond at all" in check["message"] and "Spot A" in check["message"]
+        assert "failed a function" in check["message"] and "Find address" in check["message"]
+
+        # Re-patched since: no longer counted, marked STALE, readiness OK for it.
+        made[0].dmx_address = 301
+        await db_session.flush()
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+        assert "Walked 2 of 3, 1 failed, 0 no response, 0 not walked, 1 stale" in md
+        assert 'data-walk-outcome="no response" data-walk-stale="yes"' in html
+        check = next(c for c in (await client.get(f"/api/rigs/{rig.id}/readiness")).json()["checks"]
+                     if c["id"] == "function_walk")
+        assert check["fixture_ids"] == [made[1].id] and "did not respond" not in check["message"]
 
     @pytest.mark.asyncio
     async def test_a_stale_walk_in_another_mode_names_that_mode(self, client: AsyncClient, db_session):

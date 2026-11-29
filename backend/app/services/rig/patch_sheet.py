@@ -196,7 +196,7 @@ def _walk_html(
         number = numbers.get(f["fixture_id"], f"row {f['fixture_id']}")
         state = "stale" if f["stale"] else f["outcome"].replace(" ", "-")
         result = e(walk_report.outcome_words(f))
-        if f["outcome"] == walk_report.OUTCOME_FAIL or f["stale"]:
+        if f["outcome"] in (walk_report.OUTCOME_FAIL, walk_report.OUTCOME_NO_RESPONSE) or f["stale"]:
             result = f'<span class="mark">{result}</span>'
         walked_on = e(walk_report.taken_on_words(f)) if f["walked"] else ""
         if f["stale"]:

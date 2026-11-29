@@ -16,11 +16,12 @@ memory (nothing is written to disk, nothing is sent anywhere):
   script carries the focus presets as Position presets
 - function-walk.md, function-walk.csv   each fixture's last function walk
   (services/fixture_test/walk_report.py): pass, fail with what failed and the
-  notes, skipped or not walked; the patch it was walked on; when; STALE where the
-  fixture was re-patched since (the rule readiness uses). The patch sheet has
-  the same section. A rig never walked says so in one line.
+  notes, no response (the light did not respond at all), skipped or not walked;
+  the patch it was walked on; when; STALE where the fixture was re-patched since
+  (the rule readiness uses). The patch sheet has the same section. A rig never
+  walked says so in one line.
 - README.txt      what each file is, which positions are guessed, any Fail check,
-  the function walk summary line with any failed or stale fixture,
+  the function walk summary line with any failed, no response or stale fixture,
   and any file that is missing because its writer failed
 
 A writer that fails (the patch sheet included) leaves its file out; the pack is still built and both
@@ -159,9 +160,10 @@ def readme_txt(
         lines.append(f"  {walk['line']}")
         numbers = {_key_id(f.key): f.number for f in export.fixtures}
         flagged = [line for f, line in zip(walk["fixtures"], walk_lines(walk, numbers))
-                   if f["walked"] and (f["stale"] or f["outcome"] == walk_report.OUTCOME_FAIL)]
+                   if f["walked"] and (f["stale"] or f["outcome"] in (walk_report.OUTCOME_FAIL,
+                                                                      walk_report.OUTCOME_NO_RESPONSE))]
         if flagged:
-            lines.append("  Failed or stale:")
+            lines.append("  Failed, no response or stale:")
             lines += [f"  - {line}" for line in flagged]
         if any(f["walked"] for f in walk["fixtures"]):
             lines.append("  Every fixture in function-walk.md; every step and note in function-walk.csv.")
@@ -238,7 +240,8 @@ def walk_csv(walk: Dict[str, Any], numbers: Dict[Optional[int], int]) -> str:
         steps = f["steps"] or [{"title": "", "note": None,
                                 "result": f["outcome"] if f["walked"] else walk_report.SUMMARY_NOT_WALKED}]
         for step in steps:
-            writer.writerow([cell(v) for v in head + [step["title"], step["result"], step["note"], f["fixture_id"]]])
+            writer.writerow([cell(v) for v in head + [step["title"], walk_report.result_words(step["result"]),
+                                                      step["note"], f["fixture_id"]]])
     return out.getvalue()
 
 
@@ -300,7 +303,7 @@ def build_handoff_pack(
     else:
         for name, what, write in (
             (WALK_MD, "Function walk: the summary line, then each fixture's last walk (pass, fail with what "
-                      "failed and the notes, skipped, or not walked), the universe, address and mode it was "
+                      "failed and the notes, no response, skipped, or not walked), the universe, address and mode it was "
                       "walked on, when, and STALE where the fixture was re-patched since. See docs/FUNCTION_WALK.md.",
              lambda: walk_md(walk, numbers, read_at)),
             (WALK_CSV, "Function walk, one row per fixture per step: console fixture id, result, stale, the "

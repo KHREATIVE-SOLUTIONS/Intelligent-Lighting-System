@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
-from app.services.fixture_test.function_walk import current_failures
+from app.services.fixture_test.function_walk import current_failures, current_no_response
 from app.services.fixture_test.setup_check import patch_signature
 from app.services.rig.patching_service import (
     MAX_DMX_CHANNELS, NO_MODE_CHANNELS, PatchingService, PatchPlanError, fixture_rows, plan_addresses,
@@ -342,27 +342,39 @@ def check_function_walk(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
     """
     walks = getattr(rig, "function_walks", None)
     walks = walks if isinstance(walks, dict) else {}
-    walked, failing = 0, []
+    walked, failing, silent = 0, [], []
     for rf in rows:
         record = walks.get(str(rf.id))
         signature = patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
         if not isinstance(record, dict) or record.get("signature") != signature:
             continue
         walked += 1
+        if current_no_response(record, signature) is not None:
+            # Its own status: the light was not seen at all, which is not a failed function.
+            silent.append(rf)
+            continue
         failed = current_failures(record, signature)
         if failed:
             failing.append((rf, failed))
     title = "Function walk"
-    if failing:
-        shown = "; ".join(
-            f"{_label(rf)}: {', '.join(failed[:3])}{' and more' if len(failed) > 3 else ''}"
-            for rf, failed in failing[:3]
-        ) + (f"; and {len(failing) - 3} more" if len(failing) > 3 else "")
+    if failing or silent:
+        sentences = []
+        if failing:
+            shown = "; ".join(
+                f"{_label(rf)}: {', '.join(failed[:3])}{' and more' if len(failed) > 3 else ''}"
+                for rf, failed in failing[:3]
+            ) + (f"; and {len(failing) - 3} more" if len(failing) > 3 else "")
+            sentences.append(
+                f"{_fixtures(len(failing))} failed a function in the last function walk ({shown}). "
+                "Check that the DMX mode set on each unit matches the mode in the patch, then walk it again.")
+        if silent:
+            sentences.append(
+                f"{_fixtures(len(silent))} did not respond at all in the last function walk ({_named(silent)}): "
+                "no response. Find its address first (Find address in the walk), check its DMX cable and "
+                "power, then its DMX mode, then walk it again.")
         return _check(
-            "function_walk", title, WARN,
-            f"{_fixtures(len(failing))} failed a function in the last function walk ({shown}). "
-            "Check that the DMX mode set on each unit matches the mode in the patch, then walk it again.",
-            (rf.id for rf, _ in failing),
+            "function_walk", title, WARN, " ".join(sentences),
+            [rf.id for rf, _ in failing] + [rf.id for rf in silent],
         )
     if walked:
         return _check("function_walk", title, OK,
