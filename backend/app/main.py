@@ -607,6 +607,7 @@ async def lifespan(app: FastAPI):
                                     track_id=(result.get("track") or {}).get("id"),
                                     track_transition=(result.get("track") or {}).get("transition"),
                                     ml_data=ml_data,
+                                    beat_phase_ref=beats.phase_ref,
                                 )
                         except Exception as e:
                             print(f"Audio pipeline update error: {e}")

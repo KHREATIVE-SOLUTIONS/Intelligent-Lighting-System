@@ -29,6 +29,9 @@ DEFAULT_MODE = AUDIO
 DEFAULT_BIND = "0.0.0.0"
 # About two analysis blocks: a beat this recent is still "this block's" beat.
 _FRESH_BEAT_S = 0.1
+# Analysis blocks arrive about 21 times a second; a phase reference handed to
+# the engine within this long means the clock is still being steered.
+_PHASE_REF_RECENT_S = 0.5
 
 
 def normalise_mode(value) -> str:
@@ -43,6 +46,22 @@ def listener_wanted(mode: str) -> bool:
     return normalise_mode(mode) in (PRODJLINK, AUTO)
 
 
+@dataclass(frozen=True)
+class PhaseRef:
+    """Where the booth's beat grid is at the moment of the block.
+
+    `position` is the running beat count with its fraction (whole numbers on
+    the beat, a multiple of 4 on beat one), `period` seconds per beat.
+    `at` is the `time.monotonic()` reading `position` is for, so the engine
+    can compare it with its own clock at the same instant.
+    `EffectsEngine.update_audio(beat_phase_ref=...)` steers its clock to it.
+    """
+
+    position: float
+    period: float
+    at: Optional[float] = None
+
+
 @dataclass
 class BeatFields:
     is_beat: bool
@@ -50,6 +69,9 @@ class BeatFields:
     bpm: float
     tempo_confidence: Optional[float]
     source: str  # which one actually supplied this block: "audio" or "prodjlink"
+    # Set only while the booth is in use and its grid is locked; None hands
+    # the clock's phase to the audio, exactly as with no booth at all.
+    phase_ref: Optional[PhaseRef] = None
 
 
 class BeatSelector:
@@ -66,10 +88,24 @@ class BeatSelector:
         self.mode = normalise_mode(mode)
         self._seen_count: Optional[int] = None
         self.last_source = AUDIO
+        # When a block last handed the engine a phase reference. The status
+        # reports "phase locked" from this, not from the network alone: with
+        # capture stopped nothing reaches the engine, so nothing is locked.
+        self._phase_ref_t: Optional[float] = None
 
     def set_mode(self, mode: str) -> str:
         self.mode = normalise_mode(mode)
+        if self.mode == AUDIO:
+            self._phase_ref_t = None
         return self.mode
+
+    def phase_locked(self, now: float) -> bool:
+        """The engine's clock is being steered by the booth right now."""
+        return (
+            self.mode != AUDIO
+            and self._phase_ref_t is not None
+            and 0.0 <= now - self._phase_ref_t <= _PHASE_REF_RECENT_S
+        )
 
     def _from_audio(self, audio_beat: dict) -> BeatFields:
         beat = audio_beat or {}
@@ -88,6 +124,7 @@ class BeatSelector:
 
         snap = self.source.snapshot(now)
         if not snap.active:
+            self._phase_ref_t = None
             if self.mode == AUTO:
                 self.last_source = AUDIO
                 return self._from_audio(audio_beat)
@@ -95,6 +132,15 @@ class BeatSelector:
             # the engine already has (update_audio keeps it for a bpm of 0).
             self.last_source = PRODJLINK
             return BeatFields(False, max(snap.beat_count, 0), 0.0, None, PRODJLINK)
+
+        phase_ref = None
+        if snap.phase_locked and snap.phase_position is not None and snap.phase_period:
+            phase_ref = PhaseRef(
+                position=snap.phase_position, period=snap.phase_period, at=now
+            )
+            self._phase_ref_t = now
+        else:
+            self._phase_ref_t = None
 
         if self._seen_count is None:
             # First block on the booth: only a beat that just landed counts,
@@ -112,6 +158,7 @@ class BeatSelector:
             # confidence tells the clock (it picks the metrical level from it).
             tempo_confidence=1.0,
             source=PRODJLINK,
+            phase_ref=phase_ref,
         )
 
 
@@ -154,6 +201,7 @@ def beat_source_status(state, now: Optional[float] = None) -> dict:
         "error": listener.error if listener is not None else None,
         "status_error": listener.status_error if listener is not None else None,
         "in_use": selector.last_source if selector is not None else AUDIO,
+        "phase_locked": bool(selector is not None and selector.phase_locked(now)),
         "receive_only": True,
         "link": selector.source.status(now) if selector is not None else None,
     }

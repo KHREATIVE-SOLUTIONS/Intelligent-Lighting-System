@@ -507,6 +507,10 @@ class EffectsEngine:
         self._reported_tempo_confidence: Optional[float] = None
         self._clock_bar_moved_at = -1.0e9
         self._clock_last_beat_number: Optional[int] = None
+        # Steered by an external beat grid (the Pro DJ Link booth) instead of
+        # the audio's onsets; see `_beat_clock_follow`.
+        self._clock_following = False
+        self._clock_link_prev: Optional[float] = None
 
         # Song change detection for color palette locking
         self._silence_start_time: Optional[float] = None
@@ -2272,7 +2276,97 @@ class EffectsEngine:
         self._clock_challenge = 0.0
         self._clock_prev_loudness = 0.0
 
-    def _beat_clock_observe(self, energy: float, bpm: float, is_beat: bool, beat_number: int):
+    @property
+    def clock_following_link(self) -> bool:
+        """The musical clock's phase comes from an external beat grid."""
+        return bool(self._clock_following)
+
+    def _beat_clock_ref(self, ref, now: float) -> Optional[Tuple[float, float]]:
+        """(position at engine time `now`, period) from a phase reference, or
+        None if it is unusable."""
+        if ref is None:
+            return None
+        try:
+            position = float(ref.position)
+            period = float(ref.period)
+            at = getattr(ref, "at", None)
+            at = float(at) if at is not None else None
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not (math.isfinite(position) and abs(position) < 1.0e9):
+            return None
+        if not (60.0 / _CLOCK_MAX_BPM <= period <= 60.0 / _CLOCK_MIN_BPM):
+            return None
+        if at is not None and math.isfinite(at):
+            # `at` and `last_update` are readings of one monotonic clock, and
+            # `_clock_beats` is the clock at `last_update`. Comparing there
+            # leaves out the engine's own read of the clock, which on Windows
+            # ticks in about 16 ms steps.
+            lag = float(self.last_update) - at
+            if -1.0 < lag < 1.0:
+                return position + (lag + (now - float(self.time))) / period, period
+        return position, period
+
+    def _beat_clock_follow(self, position: float, period: float, now: float):
+        """Steer the clock to an external beat grid (the booth's CDJ beats).
+
+        The booth knows tempo and phase exactly, so the period is taken as it
+        is and the phase error is measured fresh every block. The correction
+        goes through `_clock_pending` like every other phase move, so it is
+        slewed and the clock never runs backwards: no jump, no double beat.
+        Which beat is one moves only on the booth's next downbeat.
+        """
+        self._clock_period = period
+        here = self._clock_beats + (now - float(self.time)) / period
+        delta = (position - here + 0.5) % 1.0 - 0.5
+        snapped = not self._clock_locked
+        if snapped:
+            # Nothing on stage follows a clock that has no lock yet.
+            self._clock_beats += delta
+            self._clock_pending = 0.0
+        else:
+            # Absolute measurement: replace what is queued, do not add to it.
+            self._clock_pending = delta
+        self._clock_locked = True
+        self._clock_following = True
+        self._clock_challenge = 0.0
+
+        # Where the clock will be once the queued correction is absorbed: the
+        # bar line is set against that, not against the half-corrected phase.
+        landed = here + (delta if snapped else self._clock_pending)
+        offset = int(round(landed - position)) % 4
+        # The booth's grid crossed beat one since the last block. A grid that
+        # jumped (a new deck) is not a downbeat; the next real one is.
+        prev = self._clock_link_prev
+        downbeat = (
+            prev is not None
+            and 0.0 < position - prev < 1.0
+            and math.floor(position / 4.0) > math.floor(prev / 4.0)
+        )
+        if offset != self._clock_bar_offset and (snapped or downbeat):
+            self._clock_bar_offset = offset
+            self._clock_bar_moved_at = self._clock_beats * 0.25
+        self._clock_link_prev = position
+
+    def _beat_clock_release(self):
+        """Hand the clock back to the audio with nothing moving.
+
+        The clock keeps its lock, tempo and phase, and the audio loop carries
+        on from there. The bar line the booth set is seeded into the audio's
+        votes and held for a phrase, so the analyser's count has to clearly
+        disagree for some bars before it can move it.
+        """
+        self._clock_following = False
+        self._clock_link_prev = None
+        self._clock_challenge = 0.0
+        self._clock_bar_votes = [0.0, 0.0, 0.0, 0.0]
+        self._clock_bar_votes[self._clock_bar_offset] = 4.0
+        self._clock_bar_moved_at = self._clock_beats * 0.25
+        self._clock_last_beat_number = None
+
+    def _beat_clock_observe(
+        self, energy: float, bpm: float, is_beat: bool, beat_number: int, phase_ref=None
+    ):
         """Fold one analysis block into the musical clock.
 
         The engine never sees audio, only one loudness value per analysis block
@@ -2280,10 +2374,16 @@ class EffectsEngine:
         difference of block loudness is an onset envelope, and a complex comb
         over it recovers tempo and phase to a few milliseconds — much finer than
         the block grid the analyser's own beat events are quantised to.
+
+        With `phase_ref` (an external beat grid) the comb still listens, so
+        the audio can take over without starting again, but the grid steers.
         """
         now = float(self.time) + (time.monotonic() - float(self.last_update))
         if not (float(self.time) - 1.0 < now < float(self.time) + 1.0):
             now = float(self.time)
+        ref = self._beat_clock_ref(phase_ref, now)
+        if ref is None and self._clock_following:
+            self._beat_clock_release()
 
         last = self._clock_last_audio_t
         self._clock_last_audio_t = now
@@ -2334,6 +2434,9 @@ class EffectsEngine:
             self._clock_evidence = max(0.0, self._clock_evidence - hop)
 
         self._clock_conf = abs(self._clock_zp) / max(1e-9, self._clock_zp_norm)
+        if ref is not None:
+            self._beat_clock_follow(ref[0], ref[1], now)
+            return
         self._beat_clock_align_bar(is_beat, beat_number)
 
         if self._clock_comb_norm < 1e-6 or self._clock_evidence < 0.2:
@@ -2727,6 +2830,7 @@ class EffectsEngine:
         tempo_confidence: Optional[float] = None,
         track_id: Optional[int] = None,
         track_transition: Optional[float] = None,
+        beat_phase_ref=None,
     ):
         """
         Update audio state from audio analyzer.
@@ -2758,6 +2862,10 @@ class EffectsEngine:
                 silence needed; see `_detect_song_change`.
             track_transition: 0..1, how far a DJ blend into a new record has
                 got. While it is above zero the colour holds.
+            beat_phase_ref: An external beat grid to phase-lock the musical
+                clock to (`beat_source.PhaseRef`: `position` in beats at this
+                moment, 4 per bar with beat one on a multiple of 4, and
+                `period` in seconds), or None to lock to the audio as always.
         """
         # A tempo of 0, negative or NaN (silence, a detector that has not locked)
         # divided by zero in the decision engine's cooldowns and dropped frames.
@@ -2864,7 +2972,7 @@ class EffectsEngine:
         # Phase-lock the musical clock to this block. Wrapped because it runs on
         # the audio callback: a bad frame of analysis must not stop the show.
         try:
-            self._beat_clock_observe(energy, bpm, is_beat, beat_number)
+            self._beat_clock_observe(energy, bpm, is_beat, beat_number, beat_phase_ref)
         except Exception:
             pass
         self._sync_section_manager_tempo(bpm)

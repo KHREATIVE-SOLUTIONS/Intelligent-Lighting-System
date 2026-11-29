@@ -85,6 +85,18 @@ _DUPLICATE_S = 0.08
 _BPM_SNAP_RATIO = 0.03
 _BPM_SMOOTHING = 0.35
 
+# Phase lock. Each followed beat's arrival time is compared with where the
+# beat grid said it would land. A miss this small is network and scheduler
+# jitter: the grid moves a share of the way towards it, so a few ms of jitter
+# never reaches the lights. A bigger miss is the DJ (a jog nudge, a hot cue, a
+# new master deck) and the grid re-anchors on that beat at once.
+_PHASE_JITTER_S = 0.035
+_PHASE_SMOOTHING = 0.3
+# The deck's own next-beat timing is used for the grid period when it agrees
+# with BPM x pitch this closely; otherwise (a beat grid oddity, a stale field)
+# BPM x pitch is.
+_NEXT_BEAT_AGREE = 0.04
+
 
 @dataclass(frozen=True)
 class BeatPacket:
@@ -185,6 +197,13 @@ class LinkSnapshot:
     beat_in_bar: Optional[int]
     beat_count: int  # monotonic; count % 4 == beat_in_bar - 1
     last_beat_t: Optional[float]
+    # The booth's beat grid, when it is good enough to steer the engine's
+    # clock: `phase_position` is the running count at `now` with its fraction
+    # (count % 4 == 0 on beat one), `phase_period` seconds per beat.
+    phase_locked: bool = False
+    phase_position: Optional[float] = None
+    phase_period: Optional[float] = None
+    phase_epoch: int = 0  # bumped by every re-anchor (new deck, tempo, jump)
 
 
 @dataclass
@@ -199,6 +218,13 @@ class ProDJLinkSource:
     _last_beat_t: Optional[float] = None
     _packets: int = 0
     _ignored: int = 0
+    # Beat grid: beat `_grid_n` of the running count fell at `_grid_t`, and
+    # beats are `_grid_period` apart. Only ever from the followed deck.
+    _grid_device: Optional[int] = None
+    _grid_t: Optional[float] = None
+    _grid_n: int = 0
+    _grid_period: float = 0.5
+    _epoch: int = 0
 
     # --- intake -----------------------------------------------------------
 
@@ -315,11 +341,61 @@ class ProDJLinkSource:
         nxt += (residue - nxt) % 4
         self._beat_count = nxt
         self._last_beat_t = now
+        tempo_jump = False
         if dev.bpm is not None and dev.bpm > 0:
             if self._bpm is None or abs(dev.bpm / self._bpm - 1.0) > _BPM_SNAP_RATIO:
+                tempo_jump = self._bpm is not None
                 self._bpm = dev.bpm
             else:
                 self._bpm += (dev.bpm - self._bpm) * _BPM_SMOOTHING
+        self._update_grid(dev, nxt, now, tempo_jump)
+
+    def _period_target(self, dev: _Device) -> Optional[float]:
+        """Seconds to the next beat, from the deck's own next-beat timing when
+        it agrees with BPM x pitch, else from BPM x pitch."""
+        from_bpm = 60.0 / dev.bpm if dev.bpm else None
+        nxt = dev.next_beat_ms / 1000.0 if dev.next_beat_ms else None
+        if nxt is not None and not (0.2 <= nxt <= 2.0):
+            nxt = None
+        if from_bpm is None:
+            return nxt
+        if nxt is not None and abs(nxt / from_bpm - 1.0) <= _NEXT_BEAT_AGREE:
+            return nxt
+        return from_bpm
+
+    def _update_grid(self, dev: _Device, count: int, now: float, tempo_jump: bool) -> None:
+        """Fold one followed beat's arrival into the beat grid."""
+        target = self._period_target(dev)
+        if target is None:
+            return  # no track loaded: no tempo to build a grid from
+        fresh_grid = (
+            self._grid_t is None
+            or self._grid_device != dev.device
+            or tempo_jump
+            or abs(target / self._grid_period - 1.0) > _BPM_SNAP_RATIO
+            # The deck stopped and started again: the old grid means nothing.
+            or now - self._grid_t > _HANDOVER_BEATS * self._grid_period
+        )
+        if not fresh_grid:
+            period = self._grid_period
+            predicted = self._grid_t + (count - self._grid_n) * period
+            # Against the nearest grid beat, so a dropped packet or a bar
+            # count that moved is not a timing miss.
+            miss = now - predicted
+            miss = ((miss / period + 0.5) % 1.0 - 0.5) * period
+            if abs(miss) <= _PHASE_JITTER_S:
+                self._grid_t = (now - miss) + miss * _PHASE_SMOOTHING
+                self._grid_n = count
+                self._grid_period = period + (target - period) * _BPM_SMOOTHING
+                return
+        # A new deck, a real tempo change, or the beat landed somewhere the
+        # grid did not expect: take this beat as the grid at once.
+        if self._grid_t is not None:
+            self._epoch += 1
+        self._grid_device = dev.device
+        self._grid_t = now
+        self._grid_n = count
+        self._grid_period = target
 
     # --- readout ----------------------------------------------------------
 
@@ -328,6 +404,19 @@ class ProDJLinkSource:
         self._choose(now)
         dev = self._devices.get(self._followed) if self._followed is not None else None
         active = dev is not None and self._fresh(dev, now) and self._beat_count >= 0
+        # Locked while the followed deck keeps beating on its grid. A deck
+        # that let about two of its beats go by has stopped: the phase goes
+        # back to the audio then, well before the 2 s stale drop. Judged here
+        # because a stopped deck sends nothing that could trigger it.
+        locked = (
+            active
+            and self._grid_t is not None
+            and self._grid_device == dev.device
+            and now - dev.last_beat_t <= _HANDOVER_BEATS * self._grid_period
+        )
+        position = (
+            self._grid_n + (now - self._grid_t) / self._grid_period if locked else None
+        )
         return LinkSnapshot(
             active=active,
             device=dev.device if active else None,
@@ -335,6 +424,10 @@ class ProDJLinkSource:
             beat_in_bar=dev.beat_in_bar if active else None,
             beat_count=self._beat_count,
             last_beat_t=self._last_beat_t,
+            phase_locked=bool(locked),
+            phase_position=position,
+            phase_period=self._grid_period if locked else None,
+            phase_epoch=self._epoch,
         )
 
     def status(self, now: float) -> dict:
@@ -347,6 +440,7 @@ class ProDJLinkSource:
             "master": master.device if master is not None else None,
             "bpm": round(snap.bpm, 2) if snap.bpm is not None else None,
             "beat_in_bar": snap.beat_in_bar,
+            "phase_locked": snap.phase_locked,
             "devices": [
                 {
                     "device": d.device,
