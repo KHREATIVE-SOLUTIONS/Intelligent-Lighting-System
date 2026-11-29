@@ -117,7 +117,8 @@ The walk lets go of the fixture, and the show gets it back, when:
 - the browser tab goes away (pagehide), or the panel's websocket (`/ws/function-walk/{rig}`)
   closes because the connection dropped;
 - the old `/test/stop` route is called for that fixture (in a group step, for any light that
-  is lit; every light the walk holds goes back);
+  is lit; every light the walk holds goes back), even straight after Start or after Back from
+  the summary: the walk's task has begun before either call returns, so its release always runs;
 - **two minutes pass with no answer**. Only Pass, Fail, Skip, Back and Next count as answers.
   The panel's background status reads do not, so a tab left open does not hold a light.
 

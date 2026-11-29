@@ -1068,3 +1068,64 @@ async def test_the_summary_and_csv_list_every_fixture_step_and_note(
     assert par_rows[1][9] == "'=HYPERLINK(1)"
     assert rows[-1][0] == "Spot" and rows[-1][7:] == ["", "not walked", ""]
     assert len(rows) == 1 + 3 + 3 + 2 + 1
+
+
+# ---------------------------------------------------------------------------
+# A stop straight after the task is made still lets go (backlog #41)
+# ---------------------------------------------------------------------------
+#
+# Called on the runner itself, with no HTTP round trip in between: a request
+# gives the event loop plenty of turns, which would hide a task cancelled
+# before it ever ran (its ``finally``, the release, never runs).
+
+
+def _walk_fixtures():
+    steps, _ = steps_for(DIMMER_ONLY)
+    return [fw.WalkFixture(fixture_id=fid, label=f"Par {fid}", universe=0, dmx_address=address,
+                           channel_count=1, signature="par", steps=steps)
+            for fid, address in ((1, 1), (2, 21))]
+
+
+def _runner_app_state(controller):
+    from types import SimpleNamespace
+    return SimpleNamespace(dmx_controller=controller, effects_engine=None)
+
+
+def _assert_let_go(controller, service, walk):
+    assert not walk.output_held and walk.holding == {}
+    assert service.active_tests == {}
+    assert _slots(controller, 1, 1) == [0] and _slots(controller, 21, 1) == [0]
+    wire = _settle(controller)
+    assert wire[0] == 0 and wire[20] == 0
+
+
+async def _start_runner(controller):
+    service = FixtureTestService(controller)
+    app_state = _runner_app_state(controller)
+    walk = await walk_runner.start(service, app_state, rig_id=1, fixtures=_walk_fixtures(),
+                                   others=fw.OTHERS_DARK, order=fw.ORDER_STEP)
+    return service, app_state, walk
+
+
+async def test_test_stop_straight_after_start_lets_go(dmx_state):
+    service, _, walk = await _start_runner(dmx_state)
+    assert walk.output_held and service.active_tests == {1: walk.task, 2: walk.task}
+    assert max(_slots(dmx_state, 1, 1)) > 0
+    # The same path /test/stop takes: pop the task and cancel it, nothing else.
+    await service.stop_test(1)
+    _assert_let_go(dmx_state, service, walk)
+    assert walk.status == "released"
+
+
+async def test_test_stop_straight_after_back_from_the_summary_lets_go(dmx_state):
+    service, app_state, walk = await _start_runner(dmx_state)
+    while walk.status != "complete":
+        await walk_runner.move(service, app_state, walk, +1)
+    assert not walk.output_held and service.active_tests == {}
+    await walk_runner.move(service, app_state, walk, -1)
+    # Back took the lights again, and /test/stop on either one finds the new task.
+    assert walk.output_held and walk.task is not None and not walk.task.done()
+    assert service.active_tests == {1: walk.task, 2: walk.task}
+    await service.stop_test(2)
+    _assert_let_go(dmx_state, service, walk)
+    assert walk.status == "released"

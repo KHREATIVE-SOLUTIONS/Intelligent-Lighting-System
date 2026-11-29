@@ -871,7 +871,12 @@ class WalkRunner:
                 raise
             walk.task = asyncio.create_task(self._run(service, walk))
             self._register(service, walk)
-            return walk
+        # Let the task begin: a task cancelled before its first step never runs
+        # its body, so its ``finally`` (the release /test/stop relies on) would
+        # not run and the light would stay on. One yield is the whole fix: once
+        # the body is parked in its sleep, any cancel lands inside the ``try``.
+        await asyncio.sleep(0)
+        return walk
 
     @staticmethod
     def _register(service: Any, walk: Walk) -> None:
@@ -945,6 +950,7 @@ class WalkRunner:
             return answered
 
     async def move(self, service: Any, app_state: Any, walk: Walk, delta: int) -> None:
+        restarted = False
         async with self._guard():
             if walk.status == STATUS_COMPLETE and delta < 0:
                 # Back from the summary: take the lights again at the last step.
@@ -953,8 +959,14 @@ class WalkRunner:
                 walk.index = len(walk.stages)
                 walk.output_held = True
                 walk.task = asyncio.create_task(self._run(service, walk))
+                restarted = True
             self._require_running(walk)
+            # _take registers the new task for every fixture it lights.
             await self._move(service, app_state, walk, delta)
+        if restarted:
+            # As in start(): let the new task begin so a /test/stop straight
+            # after still runs its releasing ``finally``.
+            await asyncio.sleep(0)
 
     def _require_running(self, walk: Walk) -> None:
         if self.current is not walk or walk.status != STATUS_RUNNING or not walk.output_held:
