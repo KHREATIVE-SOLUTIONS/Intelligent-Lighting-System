@@ -4,6 +4,7 @@ import { Box, Button, Checkbox, FormControlLabel, Typography, Paper, Snackbar, A
 import axios from 'axios';
 import { rigsApi, fixturesApi, roomScanApi, setupChecksApi } from '../../services/api';
 import FixtureSetupChecks from './FixtureSetupChecks';
+import FunctionWalkPanel, { type FunctionWalkTarget } from './FunctionWalkPanel';
 import type { SetupCheckFixture, SetupCheckListing } from '../../utils/fixtureSetupChecks';
 import { useRigEditorStore, computeTrussLines } from '../../stores/rigEditorStore';
 import type { FixturePositionSnapshot } from '../../stores/rigEditorStore';
@@ -97,6 +98,7 @@ export default function RigBuilder() {
   const [layChoice, setLayChoice] = useState<LayChoice>(DEFAULT_LAY_CHOICE);
   const [setupChecks, setSetupChecks] = useState<SetupCheckListing | null>(null);
   const [checkFixtureId, setCheckFixtureId] = useState<number | null>(null);
+  const [walkTarget, setWalkTarget] = useState<FunctionWalkTarget | null>(null);
 
   const {
     viewMode, snapMode, gridSize, selectedFixtureIds,
@@ -1110,6 +1112,15 @@ export default function RigBuilder() {
             onUniverseChange={setPatchUniverse}
             setupChecks={setupChecks?.fixtures}
             onCheckFixture={(fixtureId) => { void handleCheckFixture(fixtureId); }}
+            onWalkFixture={(fixtureId) => {
+              const f = rig.fixtures.find((x) => x.id === fixtureId);
+              if (!f) return;
+              setWalkTarget({
+                fixtureId,
+                label: f.name || f.fixture?.model || `Fixture ${f.id}`,
+                groupName: f.group_name ?? null,
+              });
+            }}
           />
         </Paper>
       </Box>
@@ -1128,6 +1139,14 @@ export default function RigBuilder() {
           void fetchSetupChecks();
         }}
         onRecorded={handleCheckRecorded}
+      />
+
+      <FunctionWalkPanel
+        rigId={rig.id}
+        target={walkTarget}
+        onClose={() => setWalkTarget(null)}
+        // A walk ends any setup-check hold; pick up the state afterwards.
+        onFinished={() => { void fetchSetupChecks(); }}
       />
 
       <IdentifyWalkthrough

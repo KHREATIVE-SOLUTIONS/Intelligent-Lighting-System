@@ -59,6 +59,7 @@ import type {
   SetupCheckName,
   SetupCheckState,
 } from '../utils/fixtureSetupChecks';
+import type { WalkOthers, WalkPayload, WalkResult, WalkTarget } from '../utils/functionWalk';
 
 const API_BASE_URL = '/api';
 
@@ -746,6 +747,67 @@ export const setupChecksApi = {
     } catch {
       // The box's timeout is the guarantee; this is only the fast path.
     }
+  },
+};
+
+// Fixture function walk: step one fixture (or a group) through every function
+// its patched mode has. See docs/FUNCTION_WALK.md.
+const walkPath = (rigId: number) => `/rigs/${rigId}/function-walk`;
+
+export const functionWalkApi = {
+  start: async (rigId: number, target: WalkTarget, others: WalkOthers): Promise<WalkPayload> => {
+    const body = 'fixtureId' in target ? { fixture_id: target.fixtureId, others } : { group: target.group, others };
+    const response = await api.post(`${walkPath(rigId)}/start`, body);
+    return response.data;
+  },
+
+  /** Reading the step does not keep the walk alive; only answers do. */
+  current: async (rigId: number): Promise<WalkPayload> => {
+    const response = await api.get(walkPath(rigId));
+    return response.data;
+  },
+
+  mark: async (rigId: number, walkId: string, result: WalkResult, note?: string): Promise<WalkPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/mark`, { walk_id: walkId, result, note: note || null });
+    return response.data;
+  },
+
+  back: async (rigId: number, walkId: string): Promise<WalkPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/back`, { walk_id: walkId });
+    return response.data;
+  },
+
+  next: async (rigId: number, walkId: string): Promise<WalkPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/next`, { walk_id: walkId });
+    return response.data;
+  },
+
+  stop: async (rigId: number): Promise<WalkPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/stop`);
+    return response.data;
+  },
+
+  /** Stop from a tab that is going away (a normal request would be abandoned). */
+  stopOnUnload: (rigId: number): void => {
+    const token = useAuthStore.getState().token;
+    try {
+      void fetch(`${API_BASE_URL}${walkPath(rigId)}/stop`, {
+        method: 'POST',
+        keepalive: true,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+    } catch {
+      // The socket closing and the idle timeout are the guarantee.
+    }
+  },
+
+  /** Liveness: while this socket is open the walk may hold the light; closing it stops the walk. */
+  socketUrl: (rigId: number, walkId: string): string => {
+    const token = useAuthStore.getState().token ?? '';
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${scheme}//${window.location.host}/ws/function-walk/${rigId}?walk_id=${encodeURIComponent(
+      walkId
+    )}&token=${encodeURIComponent(token)}`;
   },
 };
 

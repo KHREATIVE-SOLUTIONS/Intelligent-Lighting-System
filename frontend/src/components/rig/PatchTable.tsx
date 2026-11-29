@@ -21,6 +21,7 @@ import {
   RadioButtonUnchecked as UncheckedIcon,
   Adjust as PartialIcon,
   Block as BlockedIcon,
+  DirectionsWalk as WalkIcon,
 } from '@mui/icons-material';
 import type { RigFixture, PatchConflict } from '../../types';
 import {
@@ -39,6 +40,8 @@ interface PatchTableProps {
   setupChecks?: SetupCheckFixture[];
   /** Open the setup checks for one fixture. The column is hidden without it. */
   onCheckFixture?: (fixtureId: number) => void;
+  /** Start a function walk on one fixture. The button is hidden without it. */
+  onWalkFixture?: (fixtureId: number) => void;
 }
 
 const CHECK_ICONS: Record<CheckSummaryState, JSX.Element> = {
@@ -56,6 +59,7 @@ export default function PatchTable({
   onUniverseChange,
   setupChecks,
   onCheckFixture,
+  onWalkFixture,
 }: PatchTableProps) {
   const checksById = useMemo(
     () => new Map((setupChecks ?? []).map((f) => [f.fixture_id, f])),
@@ -182,6 +186,7 @@ export default function PatchTable({
               <TableCell>Name</TableCell>
               <TableCell>Ch</TableCell>
               {onCheckFixture && <TableCell padding="none">Check</TableCell>}
+              {onWalkFixture && <TableCell padding="none">Walk</TableCell>}
               <TableCell></TableCell>
             </TableRow>
           </TableHead>
@@ -221,6 +226,20 @@ export default function PatchTable({
                       </TableCell>
                     );
                   })()}
+                  {onWalkFixture && (
+                    <TableCell padding="none">
+                      <Tooltip title="Function walk: step this light through every function its DMX mode has">
+                        <IconButton
+                          size="small"
+                          aria-label={`Function walk ${f.name || f.fixture?.model || `Fixture ${f.id}`}`}
+                          data-testid={`patch-walk-${f.id}`}
+                          onClick={() => onWalkFixture(f.id)}
+                        >
+                          <WalkIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </TableCell>
+                  )}
                   <TableCell>
                     {isConflict && <WarningIcon color="error" fontSize="small" />}
                   </TableCell>

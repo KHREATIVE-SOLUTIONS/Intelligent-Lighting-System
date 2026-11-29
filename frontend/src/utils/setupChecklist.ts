@@ -13,6 +13,8 @@ export interface SetupStep {
   detail: string;
   // Where to go to fix it; absent when the fix is on this page or off-screen.
   link?: { to: string; label: string };
+  // An optional next check, shown whatever the state. Never gates "ready".
+  extra?: { to: string; label: string; hint: string };
 }
 
 export interface ActiveRigSummary {
@@ -82,12 +84,22 @@ function rigStep(
     };
   }
   const count = effects.live_rig_fixtures ?? 0;
+  const rigId = effects.live_rig_id ?? activeRig?.id ?? null;
   return {
     key: 'rig',
     title,
     state: 'done',
     detail: `${effects.live_rig_name ?? 'Active rig'}, ${count} fixture${count === 1 ? '' : 's'}.`,
     link: { to: '/rigs', label: 'Rigs' },
+    ...(rigId != null
+      ? {
+          extra: {
+            to: `/rigs/${rigId}/builder`,
+            label: 'Function walk',
+            hint: 'New venue? Walk each light through its functions to catch a DMX mode that does not match the unit (Walk in the patch table).',
+          },
+        }
+      : {}),
   };
 }
 

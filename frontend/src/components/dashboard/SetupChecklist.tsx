@@ -90,7 +90,22 @@ export default function SetupChecklist() {
                   <Typography variant="body2" color="text.secondary">
                     {step.detail}
                   </Typography>
+                  {step.extra && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      {step.extra.hint}
+                    </Typography>
+                  )}
                 </Box>
+                {step.extra && (
+                  <Button
+                    variant="text"
+                    onClick={() => navigate(step.extra!.to)}
+                    sx={{ minHeight: 44 }}
+                    data-testid={`setup-step-${step.key}-extra`}
+                  >
+                    {step.extra.label}
+                  </Button>
+                )}
                 {step.link && step.state !== 'done' && (
                   <Button variant="outlined" onClick={() => navigate(step.link!.to)} sx={{ minHeight: 44 }}>
                     {step.link.label}
