@@ -6,6 +6,9 @@ import { dmxApi, type UniverseCheckResult } from '../services/api';
 vi.mock('../services/api', () => ({
   dmxApi: {
     universeCheck: vi.fn(),
+    shiftPatch: vi.fn(),
+    undoShift: vi.fn(),
+    offsetOutput: vi.fn(),
   },
 }));
 
@@ -129,5 +132,166 @@ describe('UniverseCheckTable', () => {
     expect(await screen.findByTestId('universe-row-0')).toBeTruthy();
     expect(api.universeCheck).toHaveBeenCalledTimes(2);
     expect(screen.queryByText('The universe check could not be read.')).toBeNull();
+  });
+});
+
+const ALL_OK = result({
+  universes: [
+    { universe: 1, fixtures: 8, node_outputs: true, status: 'ok', art_net: '0:0:1' },
+    { universe: 2, fixtures: 4, node_outputs: true, status: 'ok', art_net: '0:0:2' },
+  ],
+});
+
+const PREVIEW = {
+  rig: { id: 7, name: 'Venue rig' },
+  shift: 1,
+  ok: true,
+  dry_run: true,
+  problems: [],
+  moves: [
+    { id: 11, name: 'Spot 1', dmx_address: 1, old_universe: 0, new_universe: 1, problem: null, detail: null },
+    { id: 12, name: 'Spot 2', dmx_address: 17, old_universe: 1, new_universe: 2, problem: null, detail: null },
+  ],
+};
+
+async function openFix() {
+  render(<UniverseCheckTable />);
+  fireEvent.click(await screen.findByTestId('universe-fix-open'));
+  return screen.findByTestId('universe-fix-dialog');
+}
+
+describe('UniverseCheckTable: the off-by-one Fix', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  afterEach(cleanup);
+
+  it('offers Fix only when the check has an off-by-one hint', async () => {
+    api.universeCheck.mockResolvedValue(ALL_OK);
+    render(<UniverseCheckTable />);
+    await screen.findByTestId('universe-row-1');
+    expect(screen.queryByTestId('universe-fix-open')).toBeNull();
+    expect(api.shiftPatch).not.toHaveBeenCalled();
+  });
+
+  it('opening the dialog only dry-runs and shows one preview row per fixture', async () => {
+    api.universeCheck.mockResolvedValue(OFF_BY_ONE);
+    api.shiftPatch.mockResolvedValue(PREVIEW);
+
+    await openFix();
+
+    const row = await screen.findByTestId('universe-fix-move-11');
+    expect(api.shiftPatch).toHaveBeenCalledTimes(1);
+    expect(api.shiftPatch).toHaveBeenCalledWith(1, true);
+    expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual(['Spot 1', '1', '0', '1', '']);
+    expect(screen.getByTestId('universe-fix-move-12')).toBeTruthy();
+    expect(screen.getByTestId('universe-fix-dialog').textContent).toContain('DMX addresses stay the same');
+    expect(api.offsetOutput).not.toHaveBeenCalled();
+  });
+
+  it('a preview with a problem says why and disables Shift patch, not Offset output', async () => {
+    api.universeCheck.mockResolvedValue(OFF_BY_ONE);
+    api.shiftPatch.mockResolvedValue({
+      ...PREVIEW,
+      ok: false,
+      problems: ['Spot 1 would land on channels 1-4 of universe 1, over Spare (3-6).'],
+      moves: [{ ...PREVIEW.moves[0], problem: 'collision', detail: 'over Spare' }],
+    });
+
+    await openFix();
+
+    expect((await screen.findByTestId('universe-fix-problems')).textContent).toContain('over Spare');
+    expect(screen.getByTestId('universe-fix-move-11').getAttribute('data-problem')).toBe('collision');
+    expect((screen.getByTestId('universe-fix-shift') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('universe-fix-offset') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('Shift patch applies, re-runs the check, and Undo puts it back', async () => {
+    api.universeCheck
+      .mockResolvedValueOnce(OFF_BY_ONE)
+      .mockResolvedValueOnce(ALL_OK)
+      .mockResolvedValueOnce(OFF_BY_ONE);
+    api.shiftPatch.mockResolvedValueOnce(PREVIEW).mockResolvedValueOnce({
+      ...PREVIEW,
+      dry_run: false,
+      applied: true,
+      undo_token: 'tok-1',
+    });
+    api.undoShift.mockResolvedValue({ undone: true, moves: [], live_rig_version: 2, check: OFF_BY_ONE });
+    const onChanged = vi.fn();
+
+    render(<UniverseCheckTable onChanged={onChanged} />);
+    fireEvent.click(await screen.findByTestId('universe-fix-open'));
+    await screen.findByTestId('universe-fix-move-11');
+    fireEvent.click(screen.getByTestId('universe-fix-shift'));
+
+    await waitFor(() => expect(api.shiftPatch).toHaveBeenLastCalledWith(1, false));
+    expect(api.offsetOutput).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId('universe-check').getAttribute('data-status')).toBe('ok'));
+    expect(api.universeCheck).toHaveBeenCalledTimes(2);
+    expect(api.universeCheck).toHaveBeenLastCalledWith(false);
+    expect(screen.getByTestId('universe-fix-notice').textContent).toContain('2 fixtures moved');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('universe-fix-undo'));
+    await waitFor(() => expect(api.undoShift).toHaveBeenCalledWith('tok-1'));
+    await waitFor(() => expect(screen.getByTestId('universe-check').getAttribute('data-status')).toBe('mismatch'));
+    expect(api.universeCheck).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId('universe-fix-undo')).toBeNull();
+    expect(screen.getByTestId('universe-fix-notice').textContent).toContain('undone');
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refused Undo says why and keeps the patch as it is', async () => {
+    api.universeCheck.mockResolvedValueOnce(OFF_BY_ONE).mockResolvedValue(ALL_OK);
+    api.shiftPatch.mockResolvedValueOnce(PREVIEW).mockResolvedValueOnce({ ...PREVIEW, undo_token: 'tok-1' });
+    api.undoShift.mockRejectedValue({ response: { data: { detail: 'The patch has changed since the shift.' } } });
+
+    await openFix();
+    await screen.findByTestId('universe-fix-move-11');
+    fireEvent.click(screen.getByTestId('universe-fix-shift'));
+    fireEvent.click(await screen.findByTestId('universe-fix-undo'));
+
+    expect((await screen.findByTestId('universe-undo-error')).textContent).toContain('changed since');
+    expect(api.universeCheck).toHaveBeenCalledTimes(2);
+  });
+
+  it('Offset output calls the offset endpoint, not the patch shift, and offers no Undo', async () => {
+    api.universeCheck.mockResolvedValueOnce(OFF_BY_ONE).mockResolvedValueOnce({ ...ALL_OK, universe_offset: 1 });
+    api.shiftPatch.mockResolvedValue(PREVIEW);
+    api.offsetOutput.mockResolvedValue({
+      universe_offset: 1,
+      previous_offset: 0,
+      switching: true,
+      remembered: true,
+      remember_error: null,
+      check: ALL_OK,
+    });
+
+    await openFix();
+    await screen.findByTestId('universe-fix-move-11');
+    expect(screen.getByTestId('universe-fix-offset').textContent).toContain('+1');
+    fireEvent.click(screen.getByTestId('universe-fix-offset'));
+
+    await waitFor(() => expect(api.offsetOutput).toHaveBeenCalledWith(1));
+    expect(api.shiftPatch).toHaveBeenCalledTimes(1); // the dry run only
+    await waitFor(() => expect(screen.getByTestId('universe-check').getAttribute('data-status')).toBe('ok'));
+    expect(screen.getByTestId('universe-fix-notice').textContent).toContain('offset set to +1');
+    expect(screen.queryByTestId('universe-fix-undo')).toBeNull();
+  });
+
+  it('Cancel closes the dialog and changes nothing', async () => {
+    api.universeCheck.mockResolvedValue(OFF_BY_ONE);
+    api.shiftPatch.mockResolvedValue(PREVIEW);
+
+    await openFix();
+    await screen.findByTestId('universe-fix-move-11');
+    fireEvent.click(screen.getByTestId('universe-fix-cancel'));
+
+    await waitFor(() => expect(screen.queryByTestId('universe-fix-dialog')).toBeNull());
+    expect(api.shiftPatch).toHaveBeenCalledTimes(1);
+    expect(api.shiftPatch).toHaveBeenCalledWith(1, true);
+    expect(api.offsetOutput).not.toHaveBeenCalled();
+    expect(api.universeCheck).toHaveBeenCalledTimes(1);
   });
 });

@@ -1086,7 +1086,65 @@ export const dmxApi = {
     });
     return response.data;
   },
+
+  // Off-by-one fixes. Neither sends DMX; both are operator-confirmed.
+  // dry_run=true changes nothing and lists every fixture's old and new universe.
+  shiftPatch: async (shift: 1 | -1, dryRun: boolean): Promise<UniverseShiftResult> => {
+    const response = await api.post('/dmx/universe-check/shift-patch', { shift, dry_run: dryRun });
+    return response.data;
+  },
+
+  // Only the last patch shift, once, and only while the patch is unchanged since.
+  undoShift: async (token: string): Promise<UniverseUndoResult> => {
+    const response = await api.post('/dmx/universe-check/undo-shift', { token });
+    return response.data;
+  },
+
+  // Keep the patch; add `shift` to the output's universe offset (-16..16).
+  offsetOutput: async (shift: 1 | -1): Promise<UniverseOffsetResult> => {
+    const response = await api.post('/dmx/universe-check/offset-output', { shift });
+    return response.data;
+  },
 };
+
+export interface UniverseShiftMove {
+  id: number;
+  name: string;
+  dmx_address: number;
+  old_universe: number;
+  new_universe: number;
+  problem: 'below_minimum' | 'above_maximum' | 'collision' | null;
+  detail: string | null;
+}
+
+export interface UniverseShiftResult {
+  rig: { id: number; name: string };
+  shift: number;
+  moves: UniverseShiftMove[];
+  problems: string[];
+  ok: boolean;
+  dry_run: boolean;
+  applied?: boolean;
+  undo_token?: string;
+  live_rig_version?: number;
+  check?: UniverseCheckResult;
+}
+
+export interface UniverseUndoResult {
+  undone: boolean;
+  moves: { id: number; name: string; old_universe: number; new_universe: number }[];
+  live_rig_version: number;
+  check: UniverseCheckResult;
+}
+
+export interface UniverseOffsetResult {
+  universe_offset: number;
+  previous_offset: number;
+  switching: boolean;
+  remembered: boolean;
+  remember_error: string | null;
+  check: UniverseCheckResult;
+}
 
 export type UniverseCheckStatus = 'ok' | 'mismatch' | 'unknown' | 'no_patch';
 export type UniverseRowStatus = 'ok' | 'not_output_by_node' | 'node_only' | 'unknown';
@@ -1117,9 +1175,17 @@ export interface UniverseCheckResult {
   node_universes: number[];
   missing: number[];
   node_only: number[];
-  off_by_one: { shift: number; both_ways: boolean; suggested_universes: number[]; message: string } | null;
+  off_by_one: {
+    shift: number;
+    both_ways: boolean;
+    suggested_universes: number[];
+    message: string;
+    offset_before?: number;
+    offset_after?: number;
+  } | null;
   engine_net: number;
   engine_subnet: number;
+  universe_offset?: number;
   numbering: string;
   scanned_at: number | null;
   rig?: { id: number | null; name: string | null; demo: boolean };
