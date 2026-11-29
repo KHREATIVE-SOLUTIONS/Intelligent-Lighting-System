@@ -55,10 +55,15 @@ the frame.
 | View | Where the camera is | What it looks at |
 | --- | --- | --- |
 | Front of house | Over the crowd, 1.5 m downstage of the movers (at least 8 m from the booth, a metre clear of the wall) | The booth front, at half the trim height, so the rows over the floor are in the top of the frame |
-| Movers close | 2 m under the movers' trim, 5 m to the left of their middle on the plan (between the rows; about 5.4 m from the middle of the heads) | Up at the middle of the movers, about 22 degrees up, so they fill the middle of the frame |
+| Movers close | 2 m under the movers' trim, 5 m to the left of their middle on the plan (between the rows; about 5.4 m from the middle of the heads) | A metre under the middle of the heads, about 11 degrees up: the nearest heads in the top corners, the rows running in towards the middle, their beams hanging down through the bottom half |
 | Side | 2 m under the trim, towards the wall to the booth's right | The middle of the rig at half the trim: floor and truss both in frame |
 | DJ booth | Just behind the DJ and to their right, 2.4 m over the booth floor (smaller sway) | Out over the room nearly level, so the rows are in frame |
 | Overhead | Just under the ceiling or dome, out from the middle by 0.8 of the height (smaller sway) | The floor under the rig, about 50 degrees down |
+
+In a room the tour runs front of house, side, DJ booth, overhead, movers
+close, then back to front of house (see Lap check below). The camera keeps
+a metre clear of every truss on its way from one view to the next; where the
+straight way is not clear, it goes round.
 
 Where a room view can't fit, the camera moves up or down a little, then
 closer to its target, until it does. Failing that, the tour uses the
@@ -172,7 +177,10 @@ wash truss over the DJ is kept.
 
 ### Movers close: the tour camera may look up (Nov 28 2026)
 
-The fix for the failed movers-close still above.
+The fix for the failed movers-close still above. *Partly superseded by Lap
+check below: Movers close now aims a metre under the heads, not at them (so
+the wash truss is no longer off the bottom of the frame), and no longer eases
+into Side.*
 
 - **Tilt up during the tour only.** The 3D view's orbit controls stop the
   camera at level (`maxPolarAngle` 90 degrees in the default preset). While
@@ -204,3 +212,92 @@ The fix for the failed movers-close still above.
   tour** off there, and watch the ease from Movers close to Side, which
   passes close under the movers' middle with a fast turn (the old view did
   too).
+
+### Lap check (Nov 28 2026)
+
+**Movers close still** (`.grok-team-shots/movers-close.png`, after the tilt;
+`movers-close-reshoot1.png` before). Better than before but not right yet.
+The camera is inside the room, with no balcony in frame and no truss nearer
+than about 3 m, and the heads are much nearer than the thin band at the top
+of the earlier still. But it aimed at the middle of the movers, which is the
+empty gap between rows B and C. So the middle of the frame was dark dome,
+the two row trusses made a big X from the top corners, and the nearest heads
+were cut off at the corners. The heads point down, so tilted up 22 degrees
+their beams went off the bottom of the frame. No beam was lit in that still
+anyway (Verse, a strobe look), so beams could not be judged. **Change:**
+Movers close now aims a metre under the heads (about 11 degrees up, same
+camera). By the numbers, the nearest heads sit in the top corners, the rows
+run in towards the middle, and at least six beams (a point 3 m under a head)
+are on screen. Aimed at the heads, none were. The lower aim brings the two
+wash trusses (3.5 m, just under the camera) into the bottom of the frame:
+they come in at the bottom edge about 3.2 m off and run in towards the
+middle, over the same area where the beams hang. That is past the 2.5 m rule,
+but it is the first thing to look at in the re-shoot. Not yet shot.
+
+**Unpinned lap**, worked out from the code (`tourPose`) against the
+LIV-shaped test room, not in a browser. Between two views the camera moves in
+a straight line while the look point eases across, and the next view's orbit
+is already running. In the old order (worked by hand; the tests pin the whip
+and the DJ booth → Overhead crossing):
+
+| Ease | Result |
+| --- | --- |
+| Front of house → Movers close | Failed: 0.63 m over the wash truss at z = +1.5 |
+| Movers close → Side | Failed: ran alongside the wash truss at z = +1.5, 0.92 m from it, and the camera passed under its own look point: the view swung half a turn in about a third of a second (peak about 600 degrees a second) |
+| Side → DJ booth | Passed |
+| DJ booth → Overhead | Failed: crossed row B 0.1 to 0.3 m over its chord, beside a head |
+| Overhead → Front of house | Failed: went through row C at chord height, through a moving head |
+
+**Fix**, with no view moved (only Movers close's aim changed, above):
+
+- **Order.** In a room the tour now runs Front of house, Side, DJ booth,
+  Overhead, Movers close. Movers close sits between Overhead and Front of
+  house, both on its side of the movers, so no ease passes under its own look
+  point. The fixture-based tour keeps its order.
+- **A way round the truss.** For each ease, `planVia` in `tourViews.ts`
+  tries the straight way, then a corner (across at the lower camera's
+  height, then straight up or down at the higher one), then a lift (up to a
+  metre under the trim half way), and keeps the first that stays in the room,
+  off the balcony's plan and 1 m from every truss. It checks every 10 cm, at
+  both ends of the next view's orbit swing. `tourPose` takes the camera along
+  those points by length. The ease from the live camera (tour start, or
+  resuming after you let go) still goes straight.
+
+The new lap, sampled at 121 points per ease (`sampleTourPath`):
+
+| Ease | Way | Nearest truss | Fastest turn |
+| --- | --- | --- | --- |
+| Front of house → Side | Straight | over 2 m | about 70 degrees a second |
+| Side → DJ booth | Straight | over 2 m | about 70 degrees a second |
+| DJ booth → Overhead | Corner: across at 2.7 m, then up between rows B and C (19 m in 3.5 s, the right-angle corner taken at about 10 m/s; watch it) | about 1.3 m (row B) | about 150 degrees a second |
+| Overhead → Movers close | Straight, down through the same gap | about 1.25 m (wash truss end) | about 50 degrees a second |
+| Movers close → Front of house | Lift to 5.5 m half way, over the wash truss | about 1.09 m (wash truss) | about 65 degrees a second |
+
+The turn figures are hand estimates. The tests hold every ease under 200
+degrees a second, and the old Movers close → Side over 400.
+
+**Polar clamp.** The camera looks up only in the ease into Movers close, its
+hold, and the ease out. A test checks every other ease stays at or below
+level. The clamp is lifted for the whole driven lap, not just those 20 s:
+`tourMaxPolar` lifts it while the tour drives any lap that has a view
+looking up. That is harmless, because any drag or zoom puts the scene's own
+clamp back before the camera moves. It is put back when you grab the camera,
+kept down while the tour waits to resume, and put back when **Camera tour**
+is switched off. A test walks one lap of that.
+
+**Tests** (`src/__tests__/roomTourViews.test.ts`, "one unpinned lap"): each
+ease sampled through `tourPose` at 121 points, checked with `insideRoom`
+(walls, lid, floor, booth, fixtures), off the balcony's plan, and 1 m from
+the six truss rows by the test's own distance sum. Also: which eases go round
+and how, the turn speed, and where the camera looks up. They and `tsc` were
+written without being run (no `node_modules` in the worktree). Run
+`cd frontend; npx vitest run src --reporter=dot -t tour` and
+`npx tsc --noEmit -p .`.
+
+**Not covered:**
+- The first ease, from the visualizer's default camera outside the back wall
+  into Front of house.
+- The ease back in from wherever you left the camera after a grab. Both go
+  straight and can cross truss or walls.
+- Not shot. Re-take `?tourView=movers-close` with the demo track on a
+  section with beams lit, and watch one lap.

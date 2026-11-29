@@ -32,6 +32,13 @@ export interface TourView extends TourPose {
    * relaxes that clamp while it runs; see stepPolarClamp.
    */
   aimUp?: boolean;
+  /**
+   * Points the camera passes through on its way in from the view before it
+   * in the tour, straight between them (a room's tour only: planned round the
+   * truss by planVia). The ease in from wherever the camera was when the tour
+   * (re)started goes straight.
+   */
+  via?: Vec3[];
 }
 
 export interface Bounds {
@@ -134,6 +141,27 @@ function lerp3(a: Vec3, b: Vec3, t: number): Vec3 {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+/**
+ * The point `k` (0..1) of the way along a path of straight legs, by length.
+ * Two points are a plain lerp, exactly as the tour always eased.
+ */
+export function pointAlong(points: Vec3[], k: number): Vec3 {
+  if (points.length <= 2) return lerp3(points[0], points[points.length - 1], k);
+  const lengths = points.slice(1).map((p, i) => Math.hypot(
+    p[0] - points[i][0], p[1] - points[i][1], p[2] - points[i][2],
+  ));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  if (!(total > 0)) return [...points[0]];
+  let left = Math.min(Math.max(k, 0), 1) * total;
+  for (let i = 0; i < lengths.length; i += 1) {
+    if (left <= lengths[i] || i === lengths.length - 1) {
+      return lerp3(points[i], points[i + 1], lengths[i] > 0 ? Math.min(left / lengths[i], 1) : 1);
+    }
+    left -= lengths[i];
+  }
+  return [...points[points.length - 1]];
+}
+
 /** The view turned by `angle` about the vertical through its target. */
 export function orbit(view: TourPose, angle: number): TourPose {
   const dx = view.position[0] - view.target[0];
@@ -220,7 +248,8 @@ function orbitAngle(view: TourView, holdElapsed: number): number {
  * Where the camera is `elapsed` ms into the tour. The tour starts on view
  * `startIndex`, eased in from `from` (the camera as the tour found it); each
  * later view is eased in from the end of the one before, so the path is
- * continuous.
+ * continuous. Between two views the camera goes by the view's `via` points,
+ * if it has any; the look point eases straight across all the same.
  */
 export function tourPose(
   views: TourView[],
@@ -233,16 +262,39 @@ export function tourPose(
   const segment = Math.floor(t / HOLD_MS);
   const index = (((startIndex + segment) % n) + n) % n;
   const inHold = t - segment * HOLD_MS;
-  const here = orbit(views[index], orbitAngle(views[index], inHold));
+  const view = views[index];
+  const here = orbit(view, orbitAngle(view, inHold));
   const previous = views[(index - 1 + n) % n];
   const before = segment === 0 ? from : orbit(previous, orbitAngle(previous, HOLD_MS));
   if (!before || inHold >= EASE_MS) return { ...here, index };
   const k = easeInOutCubic(inHold / EASE_MS);
+  // The way round the truss was planned from the view before; from the live camera it is straight.
+  const via = segment === 0 ? [] : view.via ?? [];
   return {
-    position: lerp3(before.position, here.position, k),
+    position: pointAlong([before.position, ...via, here.position], k),
     target: lerp3(before.target, here.target, k),
     index,
   };
+}
+
+/**
+ * The camera's way into view `index` from the view before it, on a lap that
+ * started on view 0: `samples` + 1 poses evenly spaced in time across the
+ * ease, both ends included (the first is the view before at the end of its
+ * hold, the last this view as the ease ends, its orbit already a little way
+ * on). What CameraTour shows, frame by frame, for a lap check without a
+ * browser.
+ */
+export function sampleTourPath(views: TourView[], index: number, samples = 24): TourPose[] {
+  const n = views.length;
+  const i = ((index % n) + n) % n;
+  // View 0 is eased into from the last view a whole lap in.
+  const start = (i === 0 ? n : i) * HOLD_MS;
+  const count = Math.max(1, Math.round(samples));
+  return Array.from({ length: count + 1 }, (_, s) => {
+    const { position, target } = tourPose(views, start + (EASE_MS * s) / count);
+    return { position, target };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +310,8 @@ export interface TourSolid {
   min: Vec3;
   max: Vec3;
   blocksSight?: boolean;
+  /** A truss: the camera keeps TRUSS_CLEARANCE from it on its way between views. */
+  truss?: boolean;
 }
 
 /** Part of a flat ring between two heights: a balcony. Degrees clockwise from upstage (-Z). */
@@ -318,9 +372,19 @@ export const UNDER_TRUSS = 2;
 /**
  * How far out on the plan from the movers' middle the Movers close camera
  * stands. 2 m under the trim, that is about 5.4 m from the middle of the
- * heads, looking up at about 22 degrees.
+ * heads.
  */
 export const MOVERS_CLOSE_REACH = 5;
+/**
+ * How far under the movers' trim Movers close aims: about 11 degrees up from
+ * 5 m out, so the heads are in the top half and the beams they throw down
+ * fill the bottom. Aimed at the heads themselves (22 degrees up), the still
+ * of Nov 28 2026 was the empty dome between two rows, the beams off the
+ * bottom of the frame.
+ */
+export const MOVERS_CLOSE_AIM_BELOW = 1;
+/** How far the camera keeps from a truss on its way between views. */
+export const TRUSS_CLEARANCE = 1;
 
 /** The demo's camera: the visualizer's default ('iso') preset, on a 16:9 screen. */
 export const TOUR_FOV_DEG = 50;
@@ -504,22 +568,91 @@ export function fitView(room: TourRoom, wanted: TourView, minY = ABOVE_CROWD): T
   return null;
 }
 
+/** How far a point is from a box; 0 inside it. */
+export function distanceToBox(box: TourSolid, p: Vec3): number {
+  let sum = 0;
+  for (let i = 0; i < 3; i += 1) {
+    const d = Math.max(box.min[i] - p[i], 0, p[i] - box.max[i]);
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
 /**
- * The tour's five views of a room, in the order tourViews gives them, each
- * fitted inside the room. `fallback` is tourViews for the rig: where a room
- * view will not fit, that view is fitted instead, and kept as it is only when
- * neither fits.
+ * Whether the camera may pass through `p` on its way between views: inside
+ * the room and clear of everything solid (as a view's camera is), off the
+ * balcony's plan (the views' balcony rule) and TRUSS_CLEARANCE from every truss.
+ */
+export function pathPointClear(room: TourRoom, p: Vec3): boolean {
+  if (!insideRoom(room, p)) return false;
+  if (room.rings.some((ring) => inRingPlan(ring, p[0], p[2], CAMERA_MARGIN))) return false;
+  return !room.solids.some((solid) => solid.truss && distanceToBox(solid, p) < TRUSS_CLEARANCE);
+}
+
+/** Whether every point of a path of straight legs is clear (pathPointClear), checked every 10 cm. */
+export function pathClear(room: TourRoom, points: Vec3[]): boolean {
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.1));
+    for (let s = 0; s <= steps; s += 1) {
+      if (!pathPointClear(room, lerp3(a, b, s / steps))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The `via` points for the camera's way from one view's camera to the next
+ * one's: none when the straight way is clear (pathClear), else the first that
+ * is clear of
+ * - a corner: across at the lower camera's height, and straight up or down
+ *   at the higher one (into or out of a view over the truss, through the gap
+ *   it hangs over);
+ * - a lift: up to `cruise` half way (over a truss hung low, under the ones
+ *   overhead).
+ * None when neither is clear either: the straight way, as before.
+ *
+ * The next view's orbit runs on through the ease, so the way ends a little
+ * along it from `to`, at `toLate` when the ease is done; both ends are checked.
+ */
+export function planVia(room: TourRoom, from: Vec3, to: Vec3, cruise: number, toLate: Vec3 = to): Vec3[] {
+  const [high, low] = from[1] >= to[1] ? [from, to] : [to, from];
+  const corner: Vec3 = [high[0], low[1], high[2]];
+  const lift: Vec3 = [(from[0] + to[0]) / 2, Math.max(cruise, (from[1] + to[1]) / 2), (from[2] + to[2]) / 2];
+  const candidates: Vec3[][] = [[], [corner], [lift]];
+  for (const via of candidates) {
+    if (pathClear(room, [from, ...via, to]) && pathClear(room, [from, ...via, toLate])) return via;
+  }
+  return [];
+}
+
+/** The order of a room's tour (see roomTourViews). */
+export const ROOM_TOUR_ORDER = ['Front of house', 'Side', 'DJ booth', 'Overhead', 'Movers close'];
+
+/**
+ * The tour's five views of a room, each fitted inside the room. `fallback` is
+ * tourViews for the rig: where a room view will not fit, that view is fitted
+ * instead, and kept as it is only when neither fits.
  *
  * - Front of house: over the crowd just downstage of the movers, looking back
  *   at the booth with the rig over it.
- * - Movers close: under the movers' trim, about 5 m to the left of their
- *   middle (between the rows), looking up at the middle of them.
  * - Side: under the trim towards the wall to the booth's right, looking
  *   across the floor at the rig from the floor to the truss.
  * - DJ booth: behind the DJ and to one side, looking out over the room and up
  *   into the rig.
  * - Overhead: under the lid, well off to one side, looking down at about 50
  *   degrees on the floor under the rig.
+ * - Movers close: under the movers' trim, about 5 m to the left of their
+ *   middle (between the rows), looking a little up at the heads and the
+ *   beams under them.
+ *
+ * In that order (ROOM_TOUR_ORDER), not tourViews': Movers close stands on
+ * the far side of the movers' middle from Side, and the ease from one to the
+ * other passed under its own look point, the view whipping round half a turn
+ * in a third of a second (lap check, Nov 28 2026). Here it sits between
+ * Overhead and Front of house, both on its side. Each view's way in from the
+ * one before is planned round the truss (planVia).
  */
 export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallback: TourView[]): TourView[] {
   const c = centre(rig);
@@ -566,16 +699,19 @@ export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallb
 
   // Movers close: under the trim, to the booth's left of the movers' middle
   // and level with it up and down stage (between the rows, not under one),
-  // looking up at the middle of the movers, so they fill the middle of the
-  // frame. 5 m out (a small rig: 1.5 m past its end); from 1.5 m off the end
-  // of the LIV rows, as before, the middle was 11.4 m off and, not allowed to
-  // look up, the heads were a thin band at the top (On-screen check, Nov 28
-  // 2026). The tour lifts the controls' polar clamp for it (aimUp).
+  // looking a little up, a metre under the heads: the nearest heads in the
+  // top corners, the rows running in towards the middle, their beams hanging
+  // down through the bottom half. 5 m out (a small rig: 1.5 m past its end);
+  // from 1.5 m off the end of the LIV rows, as before, the middle was 11.4 m
+  // off and, not allowed to look up, the heads were a thin band at the top
+  // (On-screen check, Nov 28 2026). Aimed at the heads themselves, the frame
+  // was the empty dome between the rows (Lap check). The tour lifts the
+  // controls' polar clamp for it (aimUp).
   const moverReach = Math.min(MOVERS_CLOSE_REACH, moverHalfAcross + 1.5);
   const moversView: TourView = {
     name: 'Movers close',
     position: [m[0] - rx * moverReach, underTruss, m[2] - rz * moverReach],
-    target: [m[0], m[1], m[2]],
+    target: [m[0], trim - MOVERS_CLOSE_AIM_BELOW, m[2]],
     aimUp: true,
   };
 
@@ -620,11 +756,25 @@ export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallb
   };
 
   const byName = new Map(fallback.map((view) => [view.name, view]));
-  return [foh, moversView, side, dj, overhead].map((wanted) => {
+  const views = [foh, side, dj, overhead, moversView].map((wanted) => {
     const minY = wanted.name === 'DJ booth' ? booth.baseY + 1.9 : ABOVE_CROWD;
     const fitted = fitView(room, wanted, minY);
     if (fitted) return fitted;
     const instead = byName.get(wanted.name);
     return (instead && fitView(room, instead, minY)) ?? instead ?? wanted;
+  });
+
+  // The way into each view from the one before, as tourPose eases it: from
+  // the end of the one before's orbit to the start of this one's. A lift goes
+  // up to a metre under the trim: clear under the truss the movers hang from,
+  // and over a wash truss hung lower (LIV's, 3.5 m over the floor).
+  const cruise = trim - 1;
+  return views.map((view, i) => {
+    const previous = views[(i + views.length - 1) % views.length];
+    const from = orbit(previous, orbitAngle(previous, HOLD_MS)).position;
+    const to = orbit(view, orbitAngle(view, 0)).position;
+    const toLate = orbit(view, orbitAngle(view, EASE_MS)).position;
+    const via = planVia(room, from, to, cruise, toLate);
+    return via.length > 0 ? { ...view, via } : view;
   });
 }

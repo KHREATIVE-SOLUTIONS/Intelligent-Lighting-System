@@ -3,11 +3,12 @@
 // fallback to the fixture-based views. Pure maths, no WebGL.
 import { describe, expect, it } from 'vitest';
 import {
-  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, TOUR_MAX_POLAR, boxRoom, clearSight, domeLidAt, frameOf, inRingPlan,
-  insideRoom, orbit, polarClamp, polarOf, releasePolarClamp, rigTourBounds, pinnedTourIndex, roomTourViews,
-  stepPolarClamp, tourMaxPolar, tourPose, tourViewId, tourViews, viewFits,
+  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, ROOM_TOUR_ORDER, TOUR_MAX_POLAR, boxRoom, clearSight, domeLidAt,
+  easeInOutCubic, frameOf, inRingPlan, insideRoom, orbit, pointAlong, polarClamp, polarOf, releasePolarClamp, rigTourBounds,
+  pinnedTourIndex, roomTourViews, sampleTourPath, stepPolarClamp, tourMaxPolar, tourPose, tourViewId, tourViews,
+  viewFits,
 } from '../components/demo/tourViews';
-import type { TourDome, TourFixture, TourRoom, TourView, Vec3 } from '../components/demo/tourViews';
+import type { TourDome, TourFixture, TourPose, TourRoom, TourSolid, TourView, Vec3 } from '../components/demo/tourViews';
 import { tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
 import type { SceneRoom } from '../components/demo/roomForTour';
 
@@ -165,8 +166,12 @@ describe('room tour views of the LIV-shaped room', () => {
   const { rig, movers } = rigTourBounds(fixtures);
   const fromFixtures = tourViews(rig, movers);
 
-  it('names the same five views in the same order as the fixture tour', () => {
-    expect(views.map((view) => view.name)).toEqual(NAMES);
+  it('names the same five views as the fixture tour, Movers close moved round between Overhead and Front of house', () => {
+    // Lap check: after Movers close came Side, on the far side of the movers'
+    // middle, and the ease passed under its own look point (a whip pan).
+    expect([...views.map((view) => view.name)].sort()).toEqual([...NAMES].sort());
+    expect(views.map((view) => view.name)).toEqual(ROOM_TOUR_ORDER);
+    expect(ROOM_TOUR_ORDER).toEqual(['Front of house', 'Side', 'DJ booth', 'Overhead', 'Movers close']);
   });
 
   it('fits every view: camera inside the room all through its orbit', () => {
@@ -270,7 +275,9 @@ describe('room tour views of the LIV-shaped room', () => {
     // a thin band at the top of the frame.
     const m = v['Movers close'];
     expect(m.aimUp).toBe(true);
-    m.target.forEach((value, i) => expect(value).toBeCloseTo(MOVERS_MIDDLE[i]));
+    // A metre under the middle of the heads (lap check: aimed at the heads, the
+    // frame's middle was the empty dome between rows B and C).
+    m.target.forEach((value, i) => expect(value).toBeCloseTo(MOVERS_MIDDLE[i] - (i === 1 ? 1 : 0)));
     // Clear under the truss (chord at 6.7) and over the crowd.
     expect(m.position[1]).toBeLessThanOrEqual(6.7 - 2);
     expect(m.position[1]).toBeGreaterThanOrEqual(ABOVE_CROWD);
@@ -284,10 +291,33 @@ describe('room tour views of the LIV-shaped room', () => {
       const middle = frameOf(pose, MOVERS_MIDDLE)!;
       expect(middle.distance).toBeGreaterThan(4);
       expect(middle.distance).toBeLessThan(7);
-      // The movers' middle in the middle of the frame, not on the top edge.
+      // The movers' middle straight ahead, in the top half, not on the top edge.
       expect(Math.abs(middle.x)).toBeLessThan(0.1);
-      expect(Math.abs(middle.y)).toBeLessThan(0.1);
+      expect(middle.y).toBeGreaterThan(0.25);
+      expect(middle.y).toBeLessThan(0.55);
     }
+  });
+
+  it('shows the beams under the movers in the movers close frame, not just the heads', () => {
+    // Movers close still, Nov 28 2026 (camera tilted up 22 degrees at the
+    // heads): the heads point down, their beams went off the bottom of the
+    // frame and its middle was dark dome. A point 3 m under a head is in the
+    // beam whatever the look, near enough; at least six must be on screen.
+    const m = v['Movers close'];
+    const heads: Vec3[] = fixtures
+      .filter((f) => f.fixture?.fixture_type === 'moving_head')
+      .map((f): Vec3 => [f.position_x, f.position_y, f.position_z]);
+    const beamsSeen = (pose: TourView) => heads.filter((p) => onScreen(pose, [p[0], p[1] - 3, p[2]])).length;
+    for (const pose of orbitEnds(m)) {
+      expect(beamsSeen(pose)).toBeGreaterThanOrEqual(6);
+      // The heads over them still in frame, the nearest up in the top half.
+      const seen = heads.filter((p) => onScreen(pose, p)).map((p) => frameOf(pose, p)!.y);
+      expect(seen.length).toBeGreaterThanOrEqual(6);
+      expect(Math.max(...seen)).toBeGreaterThan(0.5);
+    }
+    // Aimed at the heads, as in the still, no beam was on screen.
+    const atHeads: TourView = { ...m, target: [...MOVERS_MIDDLE] };
+    expect(beamsSeen(atHeads)).toBeLessThan(6);
   });
 
   it('fills the movers close frame with heads, not a thin band at the top', () => {
@@ -402,7 +432,8 @@ describe('the orbit controls\' polar clamp during the tour', () => {
   it('measures the polar angle as the controls do: down, level, up', () => {
     expect(polarOf({ position: [0, 10, 0.001], target: [0, 0, 0] })).toBeCloseTo(0, 3);
     expect(polarOf({ position: [0, 2, 10], target: [0, 2, 0] })).toBeCloseTo(LEVEL);
-    expect(polarOf(byName(livViews)['Movers close'])).toBeGreaterThan(LEVEL + 0.2);
+    // Movers close looks about 11 degrees up.
+    expect(polarOf(byName(livViews)['Movers close'])).toBeGreaterThan(LEVEL + 0.15);
   });
 
   it('is lifted only while the tour drives a set of views that looks up', () => {
@@ -446,6 +477,175 @@ describe('the orbit controls\' polar clamp during the tour', () => {
   });
 });
 
+// --- Lap check, Nov 28 2026: one unpinned lap, every ease sampled ----------
+
+/** How far a point is from a box (the test's own sum, not the tour's). */
+function boxGap(box: TourSolid, p: Vec3): number {
+  const gaps = [0, 1, 2].map((i) => Math.max(box.min[i] - p[i], 0, p[i] - box.max[i]));
+  return Math.hypot(gaps[0], gaps[1], gaps[2]);
+}
+
+function lookDirection(pose: TourPose): Vec3 {
+  const d: Vec3 = [0, 1, 2].map((i) => pose.target[i] - pose.position[i]) as Vec3;
+  const length = Math.hypot(d[0], d[1], d[2]);
+  return [d[0] / length, d[1] / length, d[2] / length];
+}
+
+function degreesBetween(a: Vec3, b: Vec3): number {
+  const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI;
+}
+
+/** The fastest the look turns along a path of poses evenly spaced across the ease, in degrees a second. */
+function fastestTurn(path: TourPose[]): number {
+  const seconds = EASE_MS / (path.length - 1) / 1000;
+  let fastest = 0;
+  for (let s = 1; s < path.length; s += 1) {
+    fastest = Math.max(fastest, degreesBetween(lookDirection(path[s - 1]), lookDirection(path[s])) / seconds);
+  }
+  return fastest;
+}
+
+describe('one unpinned lap of the LIV room tour', () => {
+  const LEVEL = Math.PI / 2;
+  const SAMPLES = 120;
+  const fixtures = livFixtures();
+  const scene = livScene();
+  const room = tourRoomFromScene(scene, fixtures);
+  const views = tourViewsFor(scene, fixtures);
+  const v = byName(views);
+  const n = ROOM_TOUR_ORDER.length;
+  const truss = room.solids.filter((solid) => solid.truss);
+  const half = (view: TourView) => view.orbit ?? 0.14;
+  /** The end of view i's orbit, where the ease out of it starts. */
+  const holdEnd = (i: number) => orbit(views[i], half(views[i])).position;
+  /** The start of view i's orbit, where the ease into it heads. */
+  const holdStart = (i: number) => orbit(views[i], -half(views[i])).position;
+  /** Where the ease into view i ends: its orbit runs on through the ease. */
+  const easeEnd = (i: number) => orbit(views[i], -half(views[i]) + (2 * half(views[i]) * EASE_MS) / HOLD_MS).position;
+  const nearestTruss = (p: Vec3) => Math.min(...truss.map((box) => boxGap(box, p)));
+
+  it('has the six truss rows the scene builds: four for the movers, two for the washes', () => {
+    expect(truss).toHaveLength(6);
+  });
+
+  for (let i = 0; i < n; i += 1) {
+    const from = ROOM_TOUR_ORDER[(i + n - 1) % n];
+    const to = ROOM_TOUR_ORDER[i];
+    it(`${from} to ${to}: in the room, off the balcony's plan, a metre or more from every truss`, () => {
+      const path = sampleTourPath(views, i, SAMPLES);
+      expect(path).toHaveLength(SAMPLES + 1);
+      // From the end of the view before's orbit into this one's, as the tour runs it.
+      path[0].position.forEach((value, k) => expect(value).toBeCloseTo(holdEnd((i + n - 1) % n)[k], 6));
+      path[SAMPLES].position.forEach((value, k) => expect(value).toBeCloseTo(easeEnd(i)[k], 6));
+      for (const { position } of path) {
+        // Clear of walls, floor, lid, booth, risers, fixtures and truss by the camera margin...
+        expect(insideRoom(room, position)).toBe(true);
+        // ...never over or under the balcony...
+        const [x, , z] = position;
+        expect(room.rings.some((ring) => inRingPlan(ring, x, z, CAMERA_MARGIN))).toBe(false);
+        // ...and a metre from every truss.
+        expect(nearestTruss(position)).toBeGreaterThanOrEqual(1);
+      }
+    });
+  }
+
+  it('goes straight where it can, and round the truss into Overhead and Front of house', () => {
+    expect(v.Side.via).toBeUndefined();
+    expect(v['DJ booth'].via).toBeUndefined();
+    expect(v['Movers close'].via).toBeUndefined();
+    // The straight ways it replaces: DJ booth to Overhead crossed row B just
+    // over its chord; Movers close to Front of house passed under 0.9 m over
+    // the wash truss.
+    const straightNearest = (i: number) => {
+      let nearest = Infinity;
+      for (let s = 0; s <= 200; s += 1) {
+        nearest = Math.min(nearest, nearestTruss(pointAlong([holdEnd((i + n - 1) % n), holdStart(i)], s / 200)));
+      }
+      return nearest;
+    };
+    const overhead = ROOM_TOUR_ORDER.indexOf('Overhead');
+    const foh = ROOM_TOUR_ORDER.indexOf('Front of house');
+    expect(straightNearest(overhead)).toBeLessThan(0.5);
+    expect(straightNearest(foh)).toBeLessThan(1);
+    // Into Overhead: across the floor at the DJ camera's height, then straight
+    // up through the gap between rows B and C to the camera over the truss.
+    expect(v.Overhead.via).toHaveLength(1);
+    const corner = v.Overhead.via![0];
+    expect(corner[0]).toBeCloseTo(holdStart(overhead)[0]);
+    expect(corner[2]).toBeCloseTo(holdStart(overhead)[2]);
+    expect(corner[1]).toBeCloseTo(v['DJ booth'].position[1]);
+    // Into Front of house: up half way, to a metre under the trim (5.5 m),
+    // over the wash truss (3.8 m) and under the movers' (6.7 m).
+    expect(v['Front of house'].via).toHaveLength(1);
+    expect(v['Front of house'].via![0][1]).toBeCloseTo(5.5);
+  });
+
+  it('turns the view like a pan, never a whip: under 200 degrees a second at the fastest', () => {
+    for (let i = 0; i < n; i += 1) {
+      expect(fastestTurn(sampleTourPath(views, i, SAMPLES))).toBeLessThan(200);
+    }
+    // In the old order Movers close went on to Side, on the far side of the
+    // movers' middle: the camera passed under its own look point and the view
+    // swung half a turn in about a third of a second.
+    const movers = ROOM_TOUR_ORDER.indexOf('Movers close');
+    const side = ROOM_TOUR_ORDER.indexOf('Side');
+    const before = orbit(views[movers], half(views[movers]));
+    const here = orbit(views[side], -half(views[side]));
+    const old: TourPose[] = Array.from({ length: SAMPLES + 1 }, (_, s) => {
+      const k = easeInOutCubic(s / SAMPLES);
+      return { position: pointAlong([before.position, here.position], k), target: pointAlong([before.target, here.target], k) };
+    });
+    expect(fastestTurn(old)).toBeGreaterThan(400);
+  });
+
+  it('looks up only on the way into Movers close, its hold and the way out, under the lifted clamp', () => {
+    const movers = ROOM_TOUR_ORDER.indexOf('Movers close');
+    const lifted = tourMaxPolar(views, LEVEL, true);
+    expect(lifted).toBe(TOUR_MAX_POLAR);
+    for (let i = 0; i < n; i += 1) {
+      const path = sampleTourPath(views, i, SAMPLES);
+      for (const pose of path) expect(polarOf(pose)).toBeLessThan(lifted);
+      const looksUp = path.some((pose) => polarOf(pose) > LEVEL);
+      const nextToMovers = i === movers || i === (movers + 1) % n;
+      if (!nextToMovers) expect(looksUp).toBe(false);
+    }
+    // The ease into Movers close ends looking up, the ease out starts so.
+    expect(polarOf(sampleTourPath(views, movers, SAMPLES)[SAMPLES])).toBeGreaterThan(LEVEL);
+    expect(polarOf(sampleTourPath(views, (movers + 1) % n, SAMPLES)[0])).toBeGreaterThan(LEVEL);
+    // A lap as CameraTour runs it: lifted every frame the tour drives; put
+    // back the moment the user grabs the camera on Movers close, kept down
+    // while the tour waits, lifted when it resumes, put back when it stops.
+    const clamp = polarClamp();
+    let controls = LEVEL;
+    for (let t = 0; t < HOLD_MS * n; t += 500) {
+      controls = stepPolarClamp(clamp, controls, views, true);
+      expect(controls).toBe(lifted);
+      if (tourPose(views, t).index === movers) break;
+    }
+    controls = releasePolarClamp(clamp, controls) ?? controls; // the grab
+    expect(controls).toBe(LEVEL);
+    controls = stepPolarClamp(clamp, controls, views, false); // waiting to resume
+    expect(controls).toBe(LEVEL);
+    controls = stepPolarClamp(clamp, controls, views, true); // resumed
+    expect(controls).toBe(lifted);
+    expect(releasePolarClamp(clamp, controls)).toBe(LEVEL); // tour switched off
+  });
+});
+
+describe('pointAlong, the tour\'s path between views', () => {
+  it('is a plain lerp for two points, as the tour always eased', () => {
+    expect(pointAlong([[0, 0, 0], [10, 2, -4]], 0.25)).toEqual([2.5, 0.5, -1]);
+  });
+  it('goes along the legs by length', () => {
+    const path: Vec3[] = [[0, 0, 0], [0, 3, 0], [4, 3, 0]];
+    expect(pointAlong(path, 0)).toEqual([0, 0, 0]);
+    pointAlong(path, 3 / 7).forEach((value, i) => expect(value).toBeCloseTo([0, 3, 0][i]));
+    pointAlong(path, 5 / 7).forEach((value, i) => expect(value).toBeCloseTo([2, 3, 0][i]));
+    pointAlong(path, 1).forEach((value, i) => expect(value).toBeCloseTo([4, 3, 0][i]));
+  });
+});
+
 describe('room tour fallback', () => {
   const fixtures: TourFixture[] = [
     { position_x: -3, position_y: 4, position_z: -2, fixture: { fixture_type: 'par' } },
@@ -464,7 +664,7 @@ describe('room tour fallback', () => {
   it('makes up a booth upstage of the rig for a room with none, and still fits every view', () => {
     const room = boxRoom({ xMin: -6, xMax: 6, zMin: -5, zMax: 7, ceiling: 6 });
     const views = roomTourViews(room, rig, movers, fromFixtures);
-    expect(views.map((view) => view.name)).toEqual(NAMES);
+    expect(views.map((view) => view.name)).toEqual(ROOM_TOUR_ORDER);
     for (const view of views) {
       expect(viewFits(room, view, view.name === 'DJ booth' ? 1.9 : ABOVE_CROWD)).toBe(true);
     }
@@ -477,7 +677,10 @@ describe('room tour fallback', () => {
   it('keeps the fixture views as they are where no view fits the room at all', () => {
     // A cupboard the rig does not even stand in.
     const room = boxRoom({ xMin: -1, xMax: 1, zMin: 3, zMax: 4, ceiling: 2 });
-    expect(roomTourViews(room, rig, movers, fromFixtures)).toEqual(fromFixtures);
+    const views = roomTourViews(room, rig, movers, fromFixtures);
+    // In the room tour's order, each exactly the fixture view, no way round planned.
+    expect(views.map((view) => view.name)).toEqual(ROOM_TOUR_ORDER);
+    expect(byName(views)).toEqual(byName(fromFixtures));
   });
 });
 

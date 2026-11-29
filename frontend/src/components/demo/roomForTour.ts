@@ -118,7 +118,12 @@ export function tourRoomFromScene(scene: SceneRoom, fixtures: TourFixture[]): To
 
   // Truss and fixtures: never stood in, but seen past.
   for (const row of scene.trussRows) {
-    solids.push({ min: [row.xMin, row.chordY, row.z - 0.2], max: [row.xMax, row.chordY + 0.3, row.z + 0.2], blocksSight: false });
+    solids.push({
+      min: [row.xMin, row.chordY, row.z - 0.2],
+      max: [row.xMax, row.chordY + 0.3, row.z + 0.2],
+      blocksSight: false,
+      truss: true,
+    });
   }
   for (const f of fixtures) {
     if (!finite(f.position_x, f.position_y, f.position_z)) continue;
