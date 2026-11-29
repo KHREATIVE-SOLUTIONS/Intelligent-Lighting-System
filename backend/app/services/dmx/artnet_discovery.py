@@ -458,8 +458,11 @@ def discover_nodes(
                 break
             if len(data) >= 10 and data.startswith(ARTNET_ID):
                 opcode = data[8] | (data[9] << 8)
-                if opcode == OP_POLL:
-                    continue  # our own poll looping back, or another controller's
+                if opcode != OP_POLL_REPLY:
+                    # Our own poll looping back, another controller's poll, or
+                    # ArtDmx (ours or a console's broadcast) landing on 6454:
+                    # normal traffic, not a broken reply worth a warning.
+                    continue
             node = parse_artpoll_reply(data, addr)
             if node is None:
                 skipped += 1

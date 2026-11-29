@@ -364,6 +364,8 @@ def test_discovery_polls_every_target_listens_and_dedupes():
     inbox = [
         (disco.build_artpoll(), ("2.0.0.5", 6454)),           # our own poll looping back
         (GRANDMA2_NODE4, ("2.0.0.50", 6454)),
+        # Broadcast ArtDmx (the engine's own, or a console's) on 6454: not junk.
+        (b"Art-Net\x00\x00\x50\x00\x0e\x01\x00\x00\x00\x02\x00" + bytes(512), ("2.0.0.5", 6454)),
         ConnectionResetError(10054, "reset"),                  # Windows ICMP noise
         (b"garbage", ("2.0.0.77", 6454)),
         (GRANDMA2_NODE4[:120], ("2.0.0.78", 6454)),
