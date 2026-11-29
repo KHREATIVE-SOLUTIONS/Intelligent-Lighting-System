@@ -110,6 +110,40 @@ target**. Pressing it:
 The default is a broadcast to the whole network, so check the target the
 dialog shows after forgetting.
 
+## Universe check
+
+The usual reason no light comes on at a new venue is that the rig is patched
+on universes the chosen node does not output, or the app's numbering is one
+off from the node's. The **Universe check** table on the setup checklist's
+Light output step (and in the Discover nodes dialog once you pick a node)
+lists, for each universe:
+
+- the universe in this app's numbers (counted from 0, as Discover nodes shows
+  them) and the Art-Net Net:Sub-Net:Universe it goes out as;
+- how many fixtures of the live rig are patched on it;
+- whether the node outputs it;
+- **OK**, **Not output** (those fixtures stay dark) or **Nothing patched**
+  (the node outputs it, nothing is patched there).
+
+When every patched universe is exactly one away from a universe the node
+outputs, it says **Probably off by one**: one side counts universes from 1,
+the other from 0. There is no universe offset setting in this app, so either
+move the rig's patch one universe, or set the node's ports to the Art-Net
+addresses the hint names.
+
+The check reads what the last discovery scan heard from the output target's
+IP (every reply from it, for nodes with more than four ports), mapped with
+the engine's Net/Sub-Net as they are now. It sends nothing. **Re-check** runs
+a fresh ArtPoll (1 s, at most 2 s) first; that poll is the only packet this
+feature ever sends, and it never sends DMX. The answer is **unknown**, with
+the reason, when output is a broadcast (every node hears everything), when no
+scan has run yet, or when the target did not answer the scan (a previs
+computer, or a node that does not reply to ArtPoll).
+
+Venue readiness adds an **Art-Net universes** warning when the check, from
+the last scan, finds a patched universe the node does not output. It never
+scans, and an unknown answer adds nothing.
+
 ## Good to know
 
 - A node on this same computer (previs) is tagged **this computer**.
@@ -132,5 +166,11 @@ dialog shows after forgetting.
   and `rule`.
 - `DELETE /api/dmx/artnet/saved-target` forgets the saved target. Returns
   `status` (`forgotten` or `nothing_saved`) and the new target info.
+- `GET /api/dmx/universe-check` (`?scan=true&timeout=1` to ArtPoll first,
+  0.5-2 s) returns `status` (`ok` | `mismatch` | `unknown` | `no_patch`),
+  `reason`, `universes` (rows of `universe`, `fixtures`, `node_outputs`,
+  `status`, `art_net`), `missing`, `node_only`, `off_by_one` (null, or
+  `shift`, `suggested_universes`, `message`), `node`, `target`, `rig` and
+  `scanned_at`.
 - `GET /api/dmx/status` has `target_source`. `GET /api/dmx/previs/status`
   has `target_info`.
