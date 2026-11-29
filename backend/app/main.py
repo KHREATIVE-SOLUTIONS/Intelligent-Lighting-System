@@ -541,6 +541,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Warning: Could not set up the beat source: {e}")
 
+    # MIDI controller busking (receive only). After the beat source, so a
+    # controller on the MIDI clock's device shares that port. No mido, no
+    # device or switched off: it listens to nothing and boot carries on.
+    try:
+        from app.api.endpoints.busking import get_midi_busking
+
+        _midi_busking = get_midi_busking(app.state)
+        if _midi_busking.enabled and _midi_busking.port:
+            print(f" MIDI busking: listening on '{_midi_busking.port}'")
+    except Exception as e:
+        print(f"Warning: Could not set up MIDI busking: {e}")
+
     # Initialize System Audio Capture (WASAPI loopback for clean signal)
     # Auto-starts via a delayed async task after the server is listening,
     # so the blocking soundcard COM init never stalls the event loop.
@@ -696,6 +708,8 @@ async def lifespan(app: FastAPI):
         app.state.broadcast_task.cancel()
     if hasattr(app.state, 'audio_capture') and app.state.audio_capture:
         app.state.audio_capture.stop()
+    if getattr(app.state, "midi_busking", None) is not None:
+        app.state.midi_busking.stop()  # lets go of anything held
     stop_beat_source(app.state)
     print("Shutting down Intelligent Lighting System...")
     if hasattr(app.state, 'effects_engine') and app.state.effects_engine:

@@ -208,6 +208,13 @@ def _private_busking_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(
         busking_settings, "settings_path", lambda data_dir=None: tmp_path / "busking.json"
     )
+    # The MIDI controller map too.
+    from app.services.effects import midi_busking
+
+    monkeypatch.setattr(
+        midi_busking, "settings_path",
+        lambda data_dir=None: (Path(data_dir) if data_dir else tmp_path) / "midi_busking.json",
+    )
 
 
 @pytest.fixture(scope="session")

@@ -356,6 +356,17 @@ class MidiClockInput:
         self._input = None
         self.opened_name: Optional[str] = None
         self.error: Optional[str] = None if mido is not None else MIDO_MISSING
+        # Other readers of the same port (the busking controller map). On
+        # Windows an input can be opened only once, so they listen here.
+        self._taps: List[Callable] = []
+
+    def add_tap(self, tap: Callable) -> None:
+        """Also hand every message to ``tap(msg, now)``, after the clock has it."""
+        if tap not in self._taps:
+            self._taps = self._taps + [tap]
+
+    def remove_tap(self, tap: Callable) -> None:
+        self._taps = [t for t in self._taps if t is not tap]
 
     @property
     def running(self) -> bool:
@@ -395,6 +406,11 @@ class MidiClockInput:
                 self.source.feed(raw[0], now, bytes(raw[1:]))
         except Exception:  # a bad message must never stop the input
             logger.debug("Ignoring a MIDI message that failed", exc_info=True)
+        for tap in self._taps:  # a copy-on-write list: safe to walk unlocked
+            try:
+                tap(msg, now)
+            except Exception:  # nor a reader that shares the port
+                logger.debug("A MIDI tap failed", exc_info=True)
 
     def _open(self) -> None:
         names, error = list_input_ports(self._clock(), fresh=True)

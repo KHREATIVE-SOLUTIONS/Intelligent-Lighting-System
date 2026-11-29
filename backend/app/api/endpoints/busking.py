@@ -191,3 +191,118 @@ async def reset_all(request: Request):
     engine = _engine(request)
     engine.busking.reset_overrides()
     return await _publish(engine)
+
+
+# ---------------------------------------------------------------------------
+# MIDI controller mapping (receive only)
+# ---------------------------------------------------------------------------
+
+def get_midi_busking(state):
+    """The MIDI busking service on the app state, made on first use.
+
+    Engine calls from the MIDI thread are run on this event loop. Works with
+    no mido and no device: it then reports that, and listens to nothing.
+    """
+    service = getattr(state, "midi_busking", None)
+    if service is None:
+        from app.services.effects.midi_busking import MidiBusking, loop_dispatch
+
+        service = MidiBusking(
+            engine=lambda: getattr(state, "effects_engine", None),
+            shared=lambda: getattr(state, "midi_clock_input", None),
+            dispatch=loop_dispatch(asyncio.get_running_loop()),
+        )
+        state.midi_busking = service
+    return service
+
+
+def _midi(request: Request):
+    return get_midi_busking(request.app.state)
+
+
+class MidiSettingsBody(BaseModel):
+    port: Optional[str] = Field(None, description="MIDI input name; empty or null for none")
+    enabled: Optional[bool] = None
+    mappings: Optional[List[Dict[str, Any]]] = Field(
+        None, description="Replace every mapping (channel 1-16, type note or cc, number, action, params)")
+
+
+class MidiLearnBody(BaseModel):
+    action: str
+    params: Optional[Dict[str, Any]] = None
+
+
+class MidiControlBody(BaseModel):
+    channel: int = Field(..., ge=1, le=16)
+    type: str
+    number: int = Field(..., ge=0, le=127)
+
+
+@router.get("/midi")
+async def get_midi(request: Request):
+    """MIDI inputs, the chosen one, the enabled switch, mappings, learn state and activity."""
+    return _midi(request).status()
+
+
+@router.post("/midi")
+async def set_midi(body: MidiSettingsBody, request: Request):
+    """Choose the input, switch MIDI busking on or off, or replace the mappings. Saved."""
+    from app.services.effects.midi_busking import parse_mapping
+
+    service = _midi(request)
+    sent = body.model_fields_set
+    mappings = None
+    if body.mappings is not None:
+        try:
+            mappings = [parse_mapping(item) for item in body.mappings]
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    service.configure(
+        port=body.port if "port" in sent else ...,
+        enabled=body.enabled,
+        mappings=mappings,
+    )
+    return service.status()
+
+
+@router.get("/midi/learn")
+async def get_midi_learn(request: Request):
+    """Whether a learn is waiting, for which action, and the last control learned."""
+    service = _midi(request)
+    return service.mapper.learn_status(service.now())
+
+
+@router.post("/midi/learn")
+async def start_midi_learn(body: MidiLearnBody, request: Request):
+    """Bind the next note or CC the controller sends to this action.
+
+    The grand master waits for a fader or knob (a CC). Flash, strobe and
+    colour take a ``group``; colour needs a palette ``name``.
+    """
+    service = _midi(request)
+    params = dict(body.params or {})
+    engine = getattr(request.app.state, "effects_engine", None)
+    if engine is not None and params.get("group") is not None:
+        params["group"] = _check_group(engine, params.get("group"))
+    try:
+        service.mapper.start_learn(body.action, params, service.now())
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return service.status()
+
+
+@router.post("/midi/learn/cancel")
+async def cancel_midi_learn(request: Request):
+    service = _midi(request)
+    service.mapper.cancel_learn()
+    return service.status()
+
+
+@router.post("/midi/mappings/delete")
+async def delete_midi_mapping(body: MidiControlBody, request: Request):
+    """Remove one control's mapping. Anything it was holding lets go."""
+    service = _midi(request)
+    kind = body.type.strip().lower()
+    if not service.delete(body.channel, kind, body.number):
+        raise HTTPException(status_code=404, detail="No mapping on that control")
+    return service.status()
