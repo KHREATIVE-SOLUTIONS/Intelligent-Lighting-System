@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Box,
   Typography,
@@ -25,6 +25,7 @@ import { fixturesApi } from '../../services/api';
 import type { OnlineFixtureResult } from '../../services/api';
 import FixtureCard from './FixtureCard';
 import OflImportButton from './OflImportButton';
+import GdtfImportButton from './GdtfImportButton';
 import type { Fixture } from '../../types';
 
 const FIXTURE_TYPES = [
@@ -41,6 +42,9 @@ const prettifyKey = (key: string): string =>
 
 export default function FixtureLibrary() {
   const navigate = useNavigate();
+  // /fixtures?import=ofl|gdtf opens that import dialog (the readiness check links here).
+  const [searchParams] = useSearchParams();
+  const openImport = searchParams.get('import');
   const [tab, setTab] = useState(0);
   const [search, setSearch] = useState('');
   const [manufacturer, setManufacturer] = useState('');
@@ -143,7 +147,14 @@ export default function FixtureLibrary() {
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
         <Typography variant="h5">Fixture Library</Typography>
         <Stack direction="row" spacing={1}>
-          <OflImportButton onImported={() => { if (tab === 0) fetchLocal(); }} />
+          <OflImportButton
+            defaultOpen={openImport === 'ofl'}
+            onImported={() => { if (tab === 0) fetchLocal(); }}
+          />
+          <GdtfImportButton
+            defaultOpen={openImport === 'gdtf'}
+            onImported={() => { if (tab === 0) fetchLocal(); }}
+          />
           <Button
             variant="contained"
             startIcon={<AddIcon />}

@@ -26,14 +26,16 @@ import type { OflImportResult } from '../../services/api';
 interface Props {
   /** Called after an import wrote at least one profile, so the library can refresh. */
   onImported?: () => void;
+  /** Open the dialog on mount (the readiness check links here for a fixture with no profile). */
+  defaultOpen?: boolean;
 }
 
 const modeSummary = (modes: Array<{ name: string; channel_count: number }>): string =>
   modes.map((m) => `${m.name} (${m.channel_count} ch)`).join(', ');
 
-export default function OflImportButton({ onImported }: Props) {
+export default function OflImportButton({ onImported, defaultOpen = false }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [files, setFiles] = useState<File[]>([]);
   const [manufacturer, setManufacturer] = useState('');
   const [replace, setReplace] = useState(false);
