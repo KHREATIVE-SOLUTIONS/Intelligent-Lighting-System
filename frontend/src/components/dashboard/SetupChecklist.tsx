@@ -9,6 +9,7 @@ import {
 import { rigsApi } from '../../services/api';
 import { useHealthStore } from '../../stores/healthStore';
 import { readAudioHealth, readDmxHealth } from '../../utils/showHealth';
+import ArtNetDiscoveryDialog from './ArtNetDiscoveryDialog';
 import {
   buildSetupSteps,
   isReadyForShow,
@@ -30,6 +31,8 @@ export default function SetupChecklist() {
   const { effects, dmx, capture, box, reachable, lastAnalysisAt } = useHealthStore();
   const [activeRig, setActiveRig] = useState<ActiveRigSummary | null>(null);
   const [expanded, setExpanded] = useState(false);
+  // Finding the venue's Art-Net node: the one place the output target is picked.
+  const [discoverOpen, setDiscoverOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,6 +94,16 @@ export default function SetupChecklist() {
                     {step.detail}
                   </Typography>
                 </Box>
+                {step.key === 'dmx' && (
+                  <Button
+                    variant="outlined"
+                    onClick={() => setDiscoverOpen(true)}
+                    sx={{ minHeight: 44 }}
+                    data-testid="discover-artnet-nodes"
+                  >
+                    Discover nodes
+                  </Button>
+                )}
                 {step.link && step.state !== 'done' && (
                   <Button variant="outlined" onClick={() => navigate(step.link!.to)} sx={{ minHeight: 44 }}>
                     {step.link.label}
@@ -100,6 +113,11 @@ export default function SetupChecklist() {
             ))}
           </Box>
         </Collapse>
+        <ArtNetDiscoveryDialog
+          open={discoverOpen}
+          onClose={() => setDiscoverOpen(false)}
+          currentTarget={dmx?.target_ip ?? null}
+        />
       </CardContent>
     </Card>
   );

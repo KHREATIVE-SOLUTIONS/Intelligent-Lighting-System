@@ -129,7 +129,35 @@ def test_only_one_place_in_the_application_sends_a_packet():
                             and inner.func.attr in {"sendto", "sendmsg", "send", "sendall"}
                             and not _not_a_socket(inner)):
                         senders.append((path.name, node.name))
-    assert senders == [("dmx_controller.py", "_put_on_wire")], senders
+    # Node discovery sends one ArtPoll and nothing else: no levels, so no path
+    # round the stage. test_discovery_sends_only_artpoll pins that.
+    assert sorted(senders) == [
+        ("artnet_discovery.py", "discover_nodes"),
+        ("dmx_controller.py", "_put_on_wire"),
+    ], senders
+
+
+def test_discovery_sends_only_artpoll():
+    """The one other sender may only put an ArtPoll on the wire, never DMX."""
+    from app.services.dmx import artnet_discovery
+
+    path = Path(artnet_discovery.__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    payloads = [
+        ast.unparse(call.args[0])
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and call.func.attr in {"sendto", "sendmsg", "send", "sendall"}
+    ]
+    assert payloads == ["packet"], payloads
+    assigned = [
+        ast.unparse(n.value) for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "packet" for t in n.targets)
+    ]
+    assert assigned == ["build_artpoll()"], assigned
+    assert artnet_discovery.build_artpoll()[8:10] == b"\x00\x20", "OpCode ArtPoll"
+    source = path.read_text(encoding="utf-8")
+    assert "create_dmx_packet" not in source and "0x5000" not in source
 
 
 def _not_a_socket(call):

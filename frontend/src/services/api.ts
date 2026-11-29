@@ -1053,7 +1053,72 @@ export const dmxApi = {
   stopTestPattern: async (): Promise<void> => {
     await api.post('/dmx/test/stop');
   },
+
+  // ArtPoll the network. Waits for the scan, so the request outlives the
+  // listening time; the backend clamps timeout to 0.5-5 s.
+  discoverArtNetNodes: async (timeout = 2): Promise<ArtNetDiscoveryResult> => {
+    const response = await api.get('/dmx/artnet/discover', {
+      params: { timeout },
+      timeout: (timeout + 10) * 1000,
+    });
+    return response.data;
+  },
+
+  useArtNetNode: async (ip: string): Promise<ArtNetUseNodeResult> => {
+    const response = await api.post('/dmx/artnet/use-node', { ip });
+    return response.data;
+  },
 };
+
+export interface ArtNetNodePort {
+  index: number;
+  port_address: number;
+  label: string; // Net:Sub-Net:Universe
+  can_output: boolean;
+  can_input: boolean;
+  outputting: boolean;
+  protocol: string;
+  // The universe number this app uses for the port; null = out of reach.
+  app_universe: number | null;
+}
+
+export interface ArtNetNode {
+  ip: string;
+  reported_ip: string;
+  short_name: string;
+  long_name: string;
+  node_report: string;
+  firmware_text: string;
+  num_ports: number;
+  ports: ArtNetNodePort[];
+  universes_out: number[];
+  port_addresses_out: number[];
+  drives_live_universes: number[];
+  is_current_target: boolean;
+  is_local: boolean;
+  bind_index: number;
+  mac: string | null;
+  oem_hex: string;
+  esta_hex: string;
+}
+
+export interface ArtNetDiscoveryResult {
+  nodes: ArtNetNode[];
+  warnings: string[];
+  timeout: number;
+  listen_port: number;
+  current_target: string | null;
+  engine_net: number;
+  engine_subnet: number;
+}
+
+export interface ArtNetUseNodeResult {
+  status: string;
+  target: string;
+  port: number;
+  connected: boolean;
+  output_held: boolean;
+}
 
 // Wizard API
 export const wizardApi = {
