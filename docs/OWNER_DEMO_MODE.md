@@ -73,7 +73,8 @@ The maths is in `frontend/src/components/demo/tourViews.ts` and
 LIV-shaped room.
 
 **Screen check:** the first stills were reviewed by eye and the views
-changed (see Still review below). The changed views have not been shot yet.
+changed (see Still review below). The changed views were then shot with the
+demo track playing (see On-screen check below).
 
 ## Showcase looks
 
@@ -149,3 +150,22 @@ What the stills could not settle, or what is still open:
   under it, where the beams land, so it needs the beams on (Play demo track).
 - Light output, colour and beams could not be judged: the rig was in
   Breakdown with no audio.
+
+### On-screen check (Nov 28 2026, demo track playing)
+
+The five views shot again after the reframe (`.grok-team-shots/`, 1920x1080,
+LIV rig; the old stills are in `before/`). The demo track toggle reads
+"(Drop)" on four stills and "(Build)" on front-of-house; the overlay's
+detected section was Buildup, Drop, Drop, Chorus, Chorus in tour order.
+
+- **front-of-house:** worked: over the open floor, no balcony, the rig and coloured beams fill the frame over the booth. The 3.5 m wash truss lies across the DJ's head (the DJ shows between two wash heads); accepted, because lowering the camera to clear it (4.25 m to 3.75 m) puts the two nearest row C heads on the top edge (frame y 0.86 to 0.97). No change.
+- **movers-close:** failed: inside the room with no truss across the lens, but the camera is 1.5 m off the end of the rows and 11.4 m from their middle, so the 22 spots are a thin band in the top third and the frame's middle is wash truss, crowd and far wall. No fixture was lit in this frame. No change: the camera may not look up (`maxPolar` 90 degrees in the visualizer), so from under the trim the heads stay in the top of the frame. The fix needs the tour camera allowed to tilt up, outside `tourViews.ts`. Re-shoot with beams on in any case.
+- **side:** framing worked (inside, no balcony, rig centred), but the frame is near white in Figure8 wide chorus, so colour is not readable. That is the look and beam rendering, not the camera. No change.
+- **dj-booth:** worked: level over the DJ's shoulder, rig centred over the crowd, rows in the top half, beams readable. No change.
+- **overhead:** worked: angled down between the two wash trusses, beam pools on the floor, no truss across the lens. No change.
+- **Overlay:** top left in every still, over dark truss or wall, covering none of the rig.
+
+The LIV-shaped test room in `roomTourViews.test.ts` now has the two wash
+trusses the scene builds (chord 3.5 m at z = +/-1.5 m), and a test locks front
+of house's nearest heads inside the frame (y under 0.92), which is why the
+wash truss over the DJ is kept.

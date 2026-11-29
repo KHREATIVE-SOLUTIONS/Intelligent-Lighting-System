@@ -60,9 +60,16 @@ function livScene(): SceneRoom {
     },
     scanned: false,
     scanBooth: null,
-    trussRows: [-7.5, -2.5, 2.5, 7.5].map((z) => ({ z, chordY: 6.7, xMin: -9.5, xMax: 9.5 })),
+    trussRows: [
+      ...[-7.5, -2.5, 2.5, 7.5].map((z) => ({ z, chordY: 6.7, xMin: -9.5, xMax: 9.5 })),
+      // The washes 10 ft over the crowd hang on two short trusses of their own
+      // (layout.ts: 3.05 m plus a wash's 0.455 m hang, 0.5 m past the end ones).
+      ...[-1.5, 1.5].map((z) => ({ z, chordY: WASH_CHORD, xMin: -4.1, xMax: 4.1 })),
+    ],
   };
 }
+
+const WASH_CHORD = 3.505;
 
 const NAMES = ['Front of house', 'Movers close', 'Side', 'DJ booth', 'Overhead'];
 
@@ -125,8 +132,8 @@ describe('the room the tour moves in', () => {
     expect(room.rings).toHaveLength(1);
     // Booth, DJ, two speaker stacks, shell booth, rear stage, three LED walls block the view...
     expect(room.solids.filter((s) => s.blocksSight !== false)).toHaveLength(9);
-    // ...the truss and the fixtures are only stood clear of.
-    expect(room.solids.filter((s) => s.blocksSight === false)).toHaveLength(4 + livFixtures().length);
+    // ...the truss (four chords, two wash rows) and the fixtures are only stood clear of.
+    expect(room.solids.filter((s) => s.blocksSight === false)).toHaveLength(6 + livFixtures().length);
   });
 
   it('keeps a camera out of the walls, the floor, the lid, the booth and the balcony', () => {
@@ -231,6 +238,28 @@ describe('room tour views of the LIV-shaped room', () => {
     // The fixture tour's front of house is well outside this room.
     const outside = byName(fromFixtures)['Front of house'];
     expect(room.clearance(outside.position[0], outside.position[2])).toBeLessThan(0);
+  });
+
+  // --- On-screen check, Nov 28 2026 (demo track playing).
+
+  it('keeps front of house high enough that the nearest heads are inside the frame', () => {
+    // The wash truss 3.5 m over the middle of the floor lies across the DJ's
+    // head from here (the DJ shows between two wash heads). That is accepted:
+    // lowered to 3.75 m to clear it, the two big row C heads at the top of
+    // the frame went to y 0.97, on the top edge.
+    const foh = v['Front of house'];
+    for (const x of [-1.8, 1.8]) {
+      const head = frameOf(foh, [x, 6.5, 2.5])!;
+      expect(head.y).toBeGreaterThan(0.5);
+      expect(head.y).toBeLessThan(0.92);
+    }
+    // And the wash truss, now in the test room, is not across the lens: it
+    // is 7.5 m off or more, just under the middle of the frame.
+    for (const z of [-1.5, 1.5]) {
+      const chord = frameOf(foh, [0, WASH_CHORD, z])!;
+      expect(chord.distance).toBeGreaterThan(2.5);
+      expect(Math.abs(chord.y)).toBeLessThan(0.35);
+    }
   });
 
   it('frames the movers from under the trim off their end, their middle in the middle of the frame', () => {
