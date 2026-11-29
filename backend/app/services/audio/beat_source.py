@@ -1,0 +1,114 @@
+"""
+Beat Source Selection
+=====================
+
+Where the engine's beat, BPM and downbeat come from: the audio analyser
+(default), a Pro DJ Link booth network, or Auto (the booth while it is
+sending beats, the audio otherwise). Only the beat fields switch. Energy,
+bands, mood and the onset envelope the musical clock phase-locks to always
+come from the audio, because the booth network does not carry the sound.
+
+`BeatSelector.select` is called once per audio analysis block with that
+block's beat result and returns the four fields `EffectsEngine.update_audio`
+takes, so the engine never knows which source is live.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from app.services.audio.prodjlink import ProDJLinkSource
+
+AUDIO = "audio"
+PRODJLINK = "prodjlink"
+AUTO = "auto"
+MODES = (AUDIO, PRODJLINK, AUTO)
+DEFAULT_MODE = AUDIO
+DEFAULT_BIND = "0.0.0.0"
+# About two analysis blocks: a beat this recent is still "this block's" beat.
+_FRESH_BEAT_S = 0.1
+
+
+def normalise_mode(value) -> str:
+    mode = str(value or "").strip().lower().replace(" ", "").replace("_", "")
+    if mode in ("prodjlink", "djlink", "link"):
+        return PRODJLINK
+    return mode if mode in MODES else DEFAULT_MODE
+
+
+def listener_wanted(mode: str) -> bool:
+    """The network is only listened to when the operator asked for it."""
+    return normalise_mode(mode) in (PRODJLINK, AUTO)
+
+
+@dataclass
+class BeatFields:
+    is_beat: bool
+    beat_number: int
+    bpm: float
+    tempo_confidence: Optional[float]
+    source: str  # which one actually supplied this block: "audio" or "prodjlink"
+
+
+class BeatSelector:
+    """Turns the chosen source into one block's beat fields.
+
+    A booth beat lands between analysis blocks, so the source keeps a running
+    count and a block reports a beat when the count moved since the last
+    block. The count is the booth's: count % 4 == beat_in_bar - 1, the same
+    convention as the analyser (beat one at residue 0).
+    """
+
+    def __init__(self, source: Optional[ProDJLinkSource] = None, mode: str = DEFAULT_MODE):
+        self.source = source if source is not None else ProDJLinkSource()
+        self.mode = normalise_mode(mode)
+        self._seen_count: Optional[int] = None
+        self.last_source = AUDIO
+
+    def set_mode(self, mode: str) -> str:
+        self.mode = normalise_mode(mode)
+        return self.mode
+
+    def _from_audio(self, audio_beat: dict) -> BeatFields:
+        beat = audio_beat or {}
+        return BeatFields(
+            is_beat=bool(beat.get("is_beat", False)),
+            beat_number=int(beat.get("beat_count", beat.get("beat_position", 1))),
+            bpm=float(beat.get("bpm", 128.0)),
+            tempo_confidence=beat.get("tempo_confidence"),
+            source=AUDIO,
+        )
+
+    def select(self, audio_beat: dict, now: float) -> BeatFields:
+        if self.mode == AUDIO:
+            self.last_source = AUDIO
+            return self._from_audio(audio_beat)
+
+        snap = self.source.snapshot(now)
+        if not snap.active:
+            if self.mode == AUTO:
+                self.last_source = AUDIO
+                return self._from_audio(audio_beat)
+            # Pro DJ Link chosen but nothing heard: no beats, hold the tempo
+            # the engine already has (update_audio keeps it for a bpm of 0).
+            self.last_source = PRODJLINK
+            return BeatFields(False, max(snap.beat_count, 0), 0.0, None, PRODJLINK)
+
+        if self._seen_count is None:
+            # First block on the booth: only a beat that just landed counts,
+            # never one from before the switch.
+            is_beat = snap.last_beat_t is not None and now - snap.last_beat_t < _FRESH_BEAT_S
+        else:
+            is_beat = snap.beat_count != self._seen_count
+        self._seen_count = snap.beat_count
+        self.last_source = PRODJLINK
+        return BeatFields(
+            is_beat=is_beat,
+            beat_number=snap.beat_count,
+            bpm=float(snap.bpm) if snap.bpm else 0.0,
+            # The players know their tempo exactly; that is what full
+            # confidence tells the clock (it picks the metrical level from it).
+            tempo_confidence=1.0,
+            source=PRODJLINK,
+        )

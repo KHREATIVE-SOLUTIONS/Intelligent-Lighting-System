@@ -62,17 +62,56 @@ def save(
     hostapi: Optional[str] = None,
 ) -> None:
     """Remember the choice. Best effort: a read-only disk must not stop the show."""
+    record = {"device_name": device_name, "running": bool(running)}
+    if device_name and hostapi:
+        record["hostapi"] = hostapi
+    # The beat source lives in the same file; picking a device keeps it.
+    record.update({k: v for k, v in _raw(data_dir).items() if k in _BEAT_KEYS})
+    _write(record, data_dir)
+
+
+def _raw(data_dir: Optional[Path] = None) -> dict:
+    try:
+        raw = json.loads(settings_path(data_dir).read_text())
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write(record: dict, data_dir: Optional[Path] = None) -> None:
     path = settings_path(data_dir)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        record = {"device_name": device_name, "running": bool(running)}
-        if device_name and hostapi:
-            record["hostapi"] = hostapi
         tmp.write_text(json.dumps(record))
         os.replace(tmp, path)
     except Exception as e:
         logger.warning("Could not save audio capture settings to %s: %s", path, e)
+
+
+_BEAT_KEYS = ("beat_source", "prodjlink_bind")
+
+
+def load_beat_source(data_dir: Optional[Path] = None) -> dict:
+    """{"beat_source": "audio"|"prodjlink"|"auto", "prodjlink_bind": str}."""
+    from app.services.audio.beat_source import DEFAULT_BIND, normalise_mode
+
+    raw = _raw(data_dir)
+    bind = raw.get("prodjlink_bind")
+    return {
+        "beat_source": normalise_mode(raw.get("beat_source")),
+        "prodjlink_bind": bind.strip() if isinstance(bind, str) and bind.strip() else DEFAULT_BIND,
+    }
+
+
+def save_beat_source(
+    beat_source: str, prodjlink_bind: str, data_dir: Optional[Path] = None
+) -> None:
+    """Remember the beat source next to the capture device, keeping that."""
+    record = _raw(data_dir)
+    record["beat_source"] = beat_source
+    record["prodjlink_bind"] = prodjlink_bind
+    _write(record, data_dir)
 
 
 def set_running(running: bool, data_dir: Optional[Path] = None) -> None:

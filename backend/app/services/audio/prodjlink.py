@@ -1,0 +1,432 @@
+"""
+Pro DJ Link Beat Source (receive only)
+======================================
+
+Club booths run Pioneer CDJ/XDJ players and DJM mixers on a Pro DJ Link
+network. Every playing deck broadcasts a beat packet on UDP port 50001 on each
+beat: its exact BPM (track tempo times the pitch fader), where the beat falls
+in the bar, and how long until the next one. That is the tempo the DJ is
+actually playing, with no detector in between.
+
+This module only listens. It never sends a packet, never announces itself and
+never joins the network as a virtual CDJ, so the booth cannot see it and
+nothing it does can disturb the players. What a passive listener can hear:
+
+- Beat packets (type 0x28, port 50001), broadcast by every playing deck and
+  by the mixer. This is the whole beat source.
+- Status packets on port 50002 (type 0x0a from players, 0x29 from the mixer),
+  which carry the tempo-master flag. Some hardware sends these to every
+  device, some only to devices that announced themselves. When none arrive,
+  the master is unknown and the most recent beat sender is followed instead.
+
+Packet layouts follow the Deep Symmetry "DJ Link Ecosystem Analysis".
+
+Everything here takes `now` as an argument (seconds, monotonic), so the
+selection, the stale drop and the smoothing are testable with no sleeping.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import socket
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+MAGIC = b"Qspt1WmJOL"
+BEAT_PORT = 50001
+STATUS_PORT = 50002
+
+TYPE_BEAT = 0x28
+TYPE_CDJ_STATUS = 0x0A
+TYPE_MIXER_STATUS = 0x29
+
+# Beat packet layout (port 50001, type 0x28).
+BEAT_PACKET_LEN = 0x60
+_OFF_TYPE = 0x0A
+_OFF_NAME = 0x0B
+_NAME_LEN = 20
+_OFF_DEVICE = 0x21
+_OFF_NEXT_BEAT = 0x24
+_OFF_NEXT_BAR = 0x2C
+_OFF_PITCH = 0x54
+_OFF_BPM = 0x5A
+_OFF_BEAT_IN_BAR = 0x5C
+
+# Pitch is a fixed point multiplier: 0x100000 is normal speed.
+PITCH_NORMAL = 0x100000
+# BPM field meaning "no track loaded".
+BPM_NONE = 0xFFFF
+
+# CDJ status (port 50002, type 0x0a).
+CDJ_STATUS_MIN_LEN = 0xA0
+_CDJ_OFF_FLAGS = 0x89
+# Mixer status (port 50002, type 0x29).
+MIXER_STATUS_MIN_LEN = 0x38
+_MIXER_OFF_FLAGS = 0x27
+FLAG_MASTER = 0x20
+
+# A source with no beat for this long is gone: the deck stopped, or the cable.
+STALE_S = 2.0
+# Two beats from one deck closer than this are one beat seen twice (some
+# setups deliver the broadcast on two interfaces).
+_DUPLICATE_S = 0.08
+# Tempo moves smaller than this are fader wobble and get smoothed; anything
+# larger is the DJ (or a new master) and is taken at once.
+_BPM_SNAP_RATIO = 0.03
+_BPM_SMOOTHING = 0.35
+
+
+@dataclass(frozen=True)
+class BeatPacket:
+    device: int
+    name: str
+    track_bpm: Optional[float]
+    pitch: float
+    beat_in_bar: int
+    next_beat_ms: Optional[int]
+    next_bar_ms: Optional[int]
+
+    @property
+    def bpm(self) -> Optional[float]:
+        """The tempo actually playing: track BPM times the pitch fader."""
+        if self.track_bpm is None:
+            return None
+        return self.track_bpm * self.pitch
+
+
+@dataclass(frozen=True)
+class StatusPacket:
+    device: int
+    name: str
+    is_master: bool
+
+
+def _name(data: bytes) -> str:
+    raw = data[_OFF_NAME:_OFF_NAME + _NAME_LEN]
+    return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
+
+
+def _timing(value: int) -> Optional[int]:
+    # 0xffffffff means "no such beat" (the end of the track is closer).
+    return None if value == 0xFFFFFFFF else value
+
+
+def parse_beat_packet(data: bytes) -> Optional[BeatPacket]:
+    """A beat packet, or None for anything else (wrong magic, type, length)."""
+    if len(data) < BEAT_PACKET_LEN or not data.startswith(MAGIC):
+        return None
+    if data[_OFF_TYPE] != TYPE_BEAT:
+        return None
+    device = data[_OFF_DEVICE]
+    beat_in_bar = data[_OFF_BEAT_IN_BAR]
+    if device == 0 or not (1 <= beat_in_bar <= 4):
+        return None
+    (pitch_raw,) = struct.unpack_from(">I", data, _OFF_PITCH)
+    (bpm_raw,) = struct.unpack_from(">H", data, _OFF_BPM)
+    (next_beat,) = struct.unpack_from(">I", data, _OFF_NEXT_BEAT)
+    (next_bar,) = struct.unpack_from(">I", data, _OFF_NEXT_BAR)
+    track_bpm = None if bpm_raw in (0, BPM_NONE) else bpm_raw / 100.0
+    return BeatPacket(
+        device=device,
+        name=_name(data),
+        track_bpm=track_bpm,
+        pitch=pitch_raw / PITCH_NORMAL,
+        beat_in_bar=beat_in_bar,
+        next_beat_ms=_timing(next_beat),
+        next_bar_ms=_timing(next_bar),
+    )
+
+
+def parse_status_packet(data: bytes) -> Optional[StatusPacket]:
+    """A player or mixer status packet with its master flag, or None."""
+    if len(data) < 0x22 or not data.startswith(MAGIC):
+        return None
+    kind = data[_OFF_TYPE]
+    if kind == TYPE_CDJ_STATUS and len(data) >= CDJ_STATUS_MIN_LEN:
+        flags = data[_CDJ_OFF_FLAGS]
+    elif kind == TYPE_MIXER_STATUS and len(data) >= MIXER_STATUS_MIN_LEN:
+        flags = data[_MIXER_OFF_FLAGS]
+    else:
+        return None
+    device = data[_OFF_DEVICE]
+    if device == 0:
+        return None
+    return StatusPacket(device=device, name=_name(data), is_master=bool(flags & FLAG_MASTER))
+
+
+@dataclass
+class _Device:
+    device: int
+    name: str
+    last_beat_t: float
+    bpm: Optional[float]
+    beat_in_bar: int
+    next_beat_ms: Optional[int]
+    master_t: Optional[float] = None  # when a status packet last said "master"
+
+
+@dataclass
+class LinkSnapshot:
+    """What the selector needs from the network at one moment."""
+
+    active: bool  # a fresh beat source is being followed
+    device: Optional[int]
+    bpm: Optional[float]
+    beat_in_bar: Optional[int]
+    beat_count: int  # monotonic; count % 4 == beat_in_bar - 1
+    last_beat_t: Optional[float]
+
+
+@dataclass
+class ProDJLinkSource:
+    """Everything heard from the booth, and which deck is being followed."""
+
+    stale_s: float = STALE_S
+    _devices: Dict[int, _Device] = field(default_factory=dict)
+    _followed: Optional[int] = None
+    _beat_count: int = -1  # the first beat lands on its own residue
+    _bpm: Optional[float] = None
+    _last_beat_t: Optional[float] = None
+    _packets: int = 0
+    _ignored: int = 0
+
+    # --- intake -----------------------------------------------------------
+
+    def ingest(self, data: bytes, now: float) -> bool:
+        """Feed one datagram from either port. True when it was understood."""
+        beat = parse_beat_packet(data)
+        if beat is not None:
+            self.ingest_beat(beat, now)
+            return True
+        status = parse_status_packet(data)
+        if status is not None:
+            self.ingest_status(status, now)
+            return True
+        self._ignored += 1
+        return False
+
+    def ingest_status(self, status: StatusPacket, now: float) -> None:
+        dev = self._devices.get(status.device)
+        if status.is_master:
+            # Only one master at a time: a handoff clears the others.
+            for other in self._devices.values():
+                if other.device != status.device:
+                    other.master_t = None
+        if dev is not None:
+            dev.master_t = now if status.is_master else None
+        elif status.is_master:
+            # Master announced before its first beat; remember it for then.
+            self._devices[status.device] = _Device(
+                device=status.device, name=status.name, last_beat_t=float("-inf"),
+                bpm=None, beat_in_bar=1, next_beat_ms=None, master_t=now,
+            )
+
+    def ingest_beat(self, beat: BeatPacket, now: float) -> None:
+        self._packets += 1
+        dev = self._devices.get(beat.device)
+        if dev is not None and now - dev.last_beat_t < _DUPLICATE_S:
+            return
+        if dev is None:
+            dev = _Device(
+                device=beat.device, name=beat.name, last_beat_t=now,
+                bpm=beat.bpm, beat_in_bar=beat.beat_in_bar, next_beat_ms=beat.next_beat_ms,
+            )
+            self._devices[beat.device] = dev
+        else:
+            dev.name = beat.name or dev.name
+            dev.last_beat_t = now
+            dev.bpm = beat.bpm
+            dev.beat_in_bar = beat.beat_in_bar
+            dev.next_beat_ms = beat.next_beat_ms
+
+        self._drop_stale(now)
+        self._choose(now)
+        if self._followed == beat.device:
+            self._take_beat(dev, now)
+
+    # --- selection --------------------------------------------------------
+
+    def _fresh(self, dev: _Device, now: float) -> bool:
+        return now - dev.last_beat_t <= self.stale_s
+
+    def _drop_stale(self, now: float) -> None:
+        for number in list(self._devices):
+            dev = self._devices[number]
+            beat_stale = not self._fresh(dev, now)
+            master_stale = dev.master_t is None or now - dev.master_t > self.stale_s
+            if beat_stale and master_stale:
+                del self._devices[number]
+            elif master_stale:
+                dev.master_t = None
+        if self._followed is not None and (
+            self._followed not in self._devices
+            or not self._fresh(self._devices[self._followed], now)
+        ):
+            self._followed = None
+
+    def _master(self, now: float) -> Optional[_Device]:
+        for dev in self._devices.values():
+            if dev.master_t is not None and now - dev.master_t <= self.stale_s:
+                return dev
+        return None
+
+    def _choose(self, now: float) -> None:
+        """Follow the tempo master when it is beating; else hold the current
+        deck while it is fresh; else take the deck that beat most recently."""
+        master = self._master(now)
+        if master is not None and self._fresh(master, now):
+            self._followed = master.device
+            return
+        if self._followed is not None:
+            return  # _drop_stale already cleared it if it went quiet
+        fresh = [d for d in self._devices.values() if self._fresh(d, now)]
+        if fresh:
+            self._followed = max(fresh, key=lambda d: d.last_beat_t).device
+
+    def _take_beat(self, dev: _Device, now: float) -> None:
+        # Next count with the bar position this deck reports, never backwards.
+        residue = dev.beat_in_bar - 1
+        nxt = self._beat_count + 1
+        nxt += (residue - nxt) % 4
+        self._beat_count = nxt
+        self._last_beat_t = now
+        if dev.bpm is not None and dev.bpm > 0:
+            if self._bpm is None or abs(dev.bpm / self._bpm - 1.0) > _BPM_SNAP_RATIO:
+                self._bpm = dev.bpm
+            else:
+                self._bpm += (dev.bpm - self._bpm) * _BPM_SMOOTHING
+
+    # --- readout ----------------------------------------------------------
+
+    def snapshot(self, now: float) -> LinkSnapshot:
+        self._drop_stale(now)
+        self._choose(now)
+        dev = self._devices.get(self._followed) if self._followed is not None else None
+        active = dev is not None and self._fresh(dev, now) and self._beat_count >= 0
+        return LinkSnapshot(
+            active=active,
+            device=dev.device if active else None,
+            bpm=self._bpm if active else None,
+            beat_in_bar=dev.beat_in_bar if active else None,
+            beat_count=self._beat_count,
+            last_beat_t=self._last_beat_t,
+        )
+
+    def status(self, now: float) -> dict:
+        """For the dashboard: every deck heard recently and who is followed."""
+        snap = self.snapshot(now)
+        master = self._master(now)
+        return {
+            "active": snap.active,
+            "following": snap.device,
+            "master": master.device if master is not None else None,
+            "bpm": round(snap.bpm, 2) if snap.bpm is not None else None,
+            "beat_in_bar": snap.beat_in_bar,
+            "devices": [
+                {
+                    "device": d.device,
+                    "name": d.name,
+                    "bpm": round(d.bpm, 2) if d.bpm is not None else None,
+                    "beat_in_bar": d.beat_in_bar,
+                    "is_master": master is not None and master.device == d.device,
+                    "age_s": round(now - d.last_beat_t, 2) if self._fresh(d, now) else None,
+                }
+                for d in sorted(self._devices.values(), key=lambda d: d.device)
+            ],
+            "packets": self._packets,
+            "ignored": self._ignored,
+        }
+
+
+class _Receiver(asyncio.DatagramProtocol):
+    def __init__(self, source: ProDJLinkSource, clock):
+        self._source = source
+        self._clock = clock
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        try:
+            self._source.ingest(data, self._clock())
+        except Exception:  # a malformed packet must never stop the listener
+            logger.debug("Ignoring a Pro DJ Link packet that failed to parse", exc_info=True)
+
+
+def _listen_socket(bind: str, port: int) -> socket.socket:
+    """A receive-only UDP socket. SO_BROADCAST is never set: it is only needed
+    to send to a broadcast address, and this never sends anything."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    # Share the port with rekordbox or another listener on the same machine.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((bind, port))
+    sock.setblocking(False)
+    return sock
+
+
+class ProDJLinkListener:
+    """Binds the beat port (and the status port, best effort) and feeds a
+    ProDJLinkSource. Receive only: no method here can send."""
+
+    def __init__(
+        self,
+        source: ProDJLinkSource,
+        bind: str = "0.0.0.0",
+        beat_port: int = BEAT_PORT,
+        status_port: Optional[int] = STATUS_PORT,
+        clock=time.monotonic,
+    ):
+        self.source = source
+        self.bind = bind
+        self.beat_port = beat_port
+        self.status_port = status_port
+        self._clock = clock
+        self._transports: list = []
+        self.error: Optional[str] = None
+        self.status_error: Optional[str] = None
+
+    @property
+    def running(self) -> bool:
+        return bool(self._transports)
+
+    async def start(self) -> bool:
+        """Start listening. False (with `error` set) when the beat port cannot
+        be bound; never raises, so a busy port cannot stop the show booting."""
+        if self.running:
+            return True
+        loop = asyncio.get_running_loop()
+        self.error = None
+        self.status_error = None
+        try:
+            sock = _listen_socket(self.bind, self.beat_port)
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: _Receiver(self.source, self._clock), sock=sock
+            )
+            self._transports.append(transport)
+        except Exception as e:
+            self.error = f"Could not listen on {self.bind}:{self.beat_port}: {e}"
+            logger.warning("Pro DJ Link: %s", self.error)
+            return False
+        if self.status_port:
+            try:
+                sock = _listen_socket(self.bind, self.status_port)
+                transport, _ = await loop.create_datagram_endpoint(
+                    lambda: _Receiver(self.source, self._clock), sock=sock
+                )
+                self._transports.append(transport)
+            except Exception as e:
+                # Beats still work; only the master flag is lost.
+                self.status_error = f"Status port {self.status_port} unavailable: {e}"
+                logger.info("Pro DJ Link: %s", self.status_error)
+        logger.info("Pro DJ Link: listening on %s (receive only)", self.bind)
+        return True
+
+    def stop(self) -> None:
+        for transport in self._transports:
+            try:
+                transport.close()
+            except Exception:
+                pass
+        self._transports = []
