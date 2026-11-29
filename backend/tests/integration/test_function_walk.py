@@ -320,7 +320,7 @@ def test_the_walk_routes_are_registered():
     registered = {route.path for route in app.routes}
     for _, path in WALK_PATHS:
         assert path.replace("/rigs/1", "/rigs/{rig_id}") in registered
-    assert "/api/rigs/{rig_id}/function-walk/ws" in registered
+    assert "/ws/function-walk/{rig_id}" in registered
 
 
 @pytest.mark.parametrize("method,path", WALK_PATHS)
@@ -519,6 +519,33 @@ async def test_closing_the_socket_stops_the_walk(
     assert socket.accepted
     assert walk_runner.current is None
     assert max(_slots(dmx_state)) == 0
+
+
+async def test_a_socket_with_no_token_is_refused_and_stops_nothing(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    from app.api.endpoints import websocket as websocket_module
+
+    rig_id, ids = await _rig(client, sample_rig_data)
+    await _start(client, rig_id, fixture_id=ids[0])
+    monkeypatch.setattr(websocket_module.settings, "AUTH_ENABLED", True)
+
+    class Stranger:
+        query_params = {}
+        app = app
+        closed_with = None
+
+        async def close(self, code=1000):
+            self.closed_with = code
+
+        async def accept(self):  # pragma: no cover - must not be reached
+            raise AssertionError("an untokened socket was accepted")
+
+    stranger = Stranger()
+    await walk_endpoints.walk_socket(stranger, rig_id)
+    assert stranger.closed_with == 1008
+    assert walk_runner.current is not None and walk_runner.current.status == "running"
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
 
 
 async def test_a_setup_check_takes_the_wire_from_a_walk(client: AsyncClient, sample_rig_data, dmx_state):

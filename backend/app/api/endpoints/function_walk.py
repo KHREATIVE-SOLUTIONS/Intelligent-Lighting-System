@@ -8,7 +8,7 @@ POST /api/rigs/{rig_id}/function-walk/mark    pass, fail or skip (+ note), then 
 POST /api/rigs/{rig_id}/function-walk/back    the step before
 POST /api/rigs/{rig_id}/function-walk/next    the next step, unanswered
 POST /api/rigs/{rig_id}/function-walk/stop    fixture back to the show (always safe)
-WS   /api/rigs/{rig_id}/function-walk/ws      liveness: closing it stops the walk
+WS   /ws/function-walk/{rig_id}?walk_id=...   liveness: closing it stops the walk
 GET  /api/rigs/{rig_id}/function-walk/results each fixture's last saved walk
 
 Answers are saved on the rig (`rigs.function_walks`) as they are given, with
@@ -39,6 +39,7 @@ from app.services.fixture_test.setup_check import setup_hold
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+ws_router = APIRouter()
 
 
 class StartWalk(BaseModel):
@@ -296,9 +297,13 @@ async def release_for_socket(rig_id: int, walk_id: Optional[str], service: Any) 
     return (await walk_runner.stop(service, walk.walk_id, reason="disconnected")) is not None
 
 
-@router.websocket("/rigs/{rig_id}/function-walk/ws")
+@ws_router.websocket("/function-walk/{rig_id}")
 async def walk_socket(websocket: WebSocket, rig_id: int):
-    """Open while the panel is. When it closes the walk stops (dead-man)."""
+    """Open while the panel is. When it closes the walk stops (dead-man).
+
+    Mounted under /ws, with the other sockets, so a proxy that forwards
+    websockets there (the dev server does) carries it too.
+    """
     from app.api.endpoints.websocket import reject_unauthenticated
 
     if await reject_unauthenticated(websocket):
