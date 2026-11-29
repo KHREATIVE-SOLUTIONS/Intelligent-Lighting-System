@@ -959,6 +959,53 @@ export interface AudioCaptureStatus {
   remembered_hostapi?: string | null;
 }
 
+export type BeatSourceMode = 'audio' | 'prodjlink' | 'auto';
+
+export interface ProDJLinkDevice {
+  device: number;
+  name: string;
+  bpm: number | null;
+  beat_in_bar: number;
+  is_master: boolean;
+  age_s: number | null;
+}
+
+export interface BeatSourceStatus {
+  beat_source: BeatSourceMode;
+  prodjlink_bind: string | null;
+  listening: boolean;
+  error: string | null;
+  status_error: string | null;
+  // Which source supplied the last analysis block: Auto shows the live one.
+  in_use: 'audio' | 'prodjlink';
+  receive_only: boolean;
+  link: {
+    active: boolean;
+    following: number | null;
+    master: number | null;
+    bpm: number | null;
+    beat_in_bar: number | null;
+    devices: ProDJLinkDevice[];
+    packets: number;
+    ignored: number;
+  } | null;
+}
+
+export const beatSourceApi = {
+  get: async (): Promise<BeatSourceStatus> => {
+    const response = await api.get('/audio/beat-source');
+    return response.data;
+  },
+
+  set: async (beatSource: BeatSourceMode, bind?: string): Promise<BeatSourceStatus> => {
+    const response = await api.post('/audio/beat-source', {
+      beat_source: beatSource,
+      ...(bind ? { prodjlink_bind: bind } : {}),
+    });
+    return response.data;
+  },
+};
+
 export const audioApi = {
   getStatus: async (): Promise<{ status: string; sample_rate: number }> => {
     const response = await api.get('/audio/status');

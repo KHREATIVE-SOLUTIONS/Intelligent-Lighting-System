@@ -23,6 +23,7 @@ import FrequencyBands from './FrequencyBands';
 import ProLightingPanel from './ProLightingPanel';
 import SectionTimeline from './SectionTimeline';
 import AudioDeviceChooser from '../common/AudioDeviceChooser';
+import BeatSourceControl from '../common/BeatSourceControl';
 import SetupChecklist from './SetupChecklist';
 import GenreCheckPanel from './GenreCheckPanel';
 
@@ -133,6 +134,9 @@ export default function Dashboard() {
             Audio input
           </Typography>
           <AudioDeviceChooser />
+          <div style={{ marginTop: 16 }}>
+            <BeatSourceControl />
+          </div>
         </CardContent>
       </Card>
 
