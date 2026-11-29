@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import MasterControl from '../components/dashboard/MasterControl';
 import { masterApi } from '../services/api';
+import { useDMXStore } from '../stores/dmxStore';
 
 vi.mock('../services/api', () => ({
   masterApi: {
@@ -56,6 +57,18 @@ describe('MasterControl', () => {
     fireEvent.keyDown(window, { key: 'b' });
     await flush();
     expect(api.blackout).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the blackout it polls with the fixture test (dmxStore.isBlackout)', async () => {
+    api.get.mockResolvedValue({ grand_master: 1, blackout: true, output_master: 0 });
+    render(<MasterControl />);
+    await flush();
+    expect(useDMXStore.getState().isBlackout).toBe(true);
+    api.get.mockResolvedValue({ grand_master: 1, blackout: false, output_master: 1 });
+    cleanup();
+    render(<MasterControl />);
+    await flush();
+    expect(useDMXStore.getState().isBlackout).toBe(false);
   });
 
   it('shows the latched state clearly and releases it', async () => {

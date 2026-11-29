@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Button, CircularProgress, Slider, Typography } from '@mui/material';
 import { PowerSettingsNew as BlackoutIcon } from '@mui/icons-material';
 import { masterApi, MasterState } from '../../services/api';
+import { useDMXStore } from '../../stores/dmxStore';
 
 export const MASTER_POLL_MS = 2000;
 // A drag sends every 40ms; ignore polled levels for a moment after the last
@@ -41,6 +42,9 @@ export default function MasterControl({ compact = false, trailing }: MasterContr
         .get()
         .then((s) => {
           setState(s);
+          // Shared from this poll (no other), so a fixture test can switch
+          // itself off while the blackout holds.
+          useDMXStore.getState().setBlackout(Boolean(s.blackout));
           if (Date.now() - lastLocalChange.current > LOCAL_HOLD_MS) {
             setLevel(Math.round(s.grand_master * 100));
           }

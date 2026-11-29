@@ -22,6 +22,9 @@ import {
 } from '@mui/icons-material';
 import { rigsApi } from '../../services/api';
 import { boxErrorText } from '../../utils/boxErrorText';
+import { useDMXStore } from '../../stores/dmxStore';
+
+export const TEST_BLACKOUT_TEXT = 'Blackout is on, so the tests are off. Release the blackout to test this light.';
 import type { RigFixture, FixtureChannel } from '../../types';
 
 interface FixtureTestPanelProps {
@@ -44,6 +47,9 @@ export default function FixtureTestPanel({
   // Why the box refused the last test: blackout, the watchdog's fade, or a
   // walk / Find address / setup check holding the output.
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The blackout as MasterControl's existing poll last read it. The box
+  // refuses every test meanwhile; the buttons say so before it has to.
+  const blackout = useDMXStore((s) => s.isBlackout);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   const handleTest = async (type: string) => {
@@ -103,7 +109,7 @@ export default function FixtureTestPanel({
           variant={testType === 'identify' ? 'contained' : 'outlined'}
           startIcon={<FlashOnIcon />}
           onClick={() => handleTest('identify')}
-          disabled={testing && testType !== 'identify'}
+          disabled={(blackout && !testing) || (testing && testType !== 'identify')}
         >
           Identify
         </Button>
@@ -112,7 +118,7 @@ export default function FixtureTestPanel({
           variant={testType === 'color_cycle' ? 'contained' : 'outlined'}
           startIcon={<PaletteIcon />}
           onClick={() => handleTest('color_cycle')}
-          disabled={testing && testType !== 'color_cycle'}
+          disabled={(blackout && !testing) || (testing && testType !== 'color_cycle')}
         >
           Colors
         </Button>
@@ -121,7 +127,7 @@ export default function FixtureTestPanel({
           variant={testType === 'movement' ? 'contained' : 'outlined'}
           startIcon={<MoveIcon />}
           onClick={() => handleTest('movement')}
-          disabled={testing && testType !== 'movement'}
+          disabled={(blackout && !testing) || (testing && testType !== 'movement')}
         >
           Movement
         </Button>
@@ -130,7 +136,7 @@ export default function FixtureTestPanel({
           variant={testType === 'full' ? 'contained' : 'outlined'}
           startIcon={<PlayIcon />}
           onClick={() => handleTest('full')}
-          disabled={testing && testType !== 'full'}
+          disabled={(blackout && !testing) || (testing && testType !== 'full')}
         >
           Full
         </Button>
@@ -147,9 +153,9 @@ export default function FixtureTestPanel({
         )}
       </Stack>
 
-      {refusal && (
+      {(refusal || (blackout && !testing)) && (
         <Alert severity="warning" sx={{ mb: 2, py: 0 }} data-testid="fixture-test-refusal">
-          {refusal}
+          {refusal ?? TEST_BLACKOUT_TEXT}
         </Alert>
       )}
 

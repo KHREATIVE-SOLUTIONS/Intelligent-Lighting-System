@@ -146,7 +146,7 @@ export default function FixtureActions3d({
         canAct={stored}
         identifying={identifying}
         identifyBlocked={blackout}
-        message={message ?? (blackout ? IDENTIFY_BLACKOUT_TEXT : null)}
+        message={blackout ? IDENTIFY_BLACKOUT_TEXT : message}
         escapeCloses={!dialogOpen}
         left={left}
         top={top}

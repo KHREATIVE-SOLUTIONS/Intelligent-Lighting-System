@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import FixtureTestPanel from '../components/rig/FixtureTestPanel';
 import { rigsApi } from '../services/api';
+import { useDMXStore } from '../stores/dmxStore';
 import type { RigFixture } from '../types';
 
 vi.mock('../services/api', () => ({
@@ -22,7 +23,10 @@ const renderPanel = () => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useDMXStore.getState().setBlackout(false);
 });
+
+const disabled = (name: string) => (screen.getByText(name).closest('button') as HTMLButtonElement).disabled;
 
 describe('FixtureTestPanel', () => {
   it('shows the box refusing Identify, in its words, and leaves the buttons usable', async () => {
@@ -38,6 +42,18 @@ describe('FixtureTestPanel', () => {
     for (const name of ['Identify', 'Colors', 'Movement', 'Full']) {
       expect((screen.getByText(name).closest('button') as HTMLButtonElement).disabled).toBe(false);
     }
+  });
+
+  it('switches the tests off, and says why, while the blackout MasterControl read is on', () => {
+    act(() => useDMXStore.getState().setBlackout(true));
+    renderPanel();
+    for (const name of ['Identify', 'Colors', 'Movement', 'Full']) expect(disabled(name)).toBe(true);
+    expect(screen.getByTestId('fixture-test-refusal').textContent).toMatch(/Blackout is on/);
+    fireEvent.click(screen.getByText('Identify'));
+    expect(api.testFixture).not.toHaveBeenCalled();
+    act(() => useDMXStore.getState().setBlackout(false));
+    for (const name of ['Identify', 'Colors', 'Movement', 'Full']) expect(disabled(name)).toBe(false);
+    expect(screen.queryByTestId('fixture-test-refusal')).toBeNull();
   });
 
   it('says a walk holds the output when that is the reason', async () => {
