@@ -705,14 +705,46 @@ describe('the LIV room tour\'s way in from the live camera', () => {
   }
 
   it('lifts or pulls a camera left where the way may not go, and leaves one in the clear where it is', () => {
+    const gap = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    /** Clear of all, and not behind a balcony (cut off from the floor). */
+    const reachable = (p: Vec3) => clearOfAll(p)
+      && !room.rings.some((ring) => inRingPlan({ ...ring, outer: Infinity }, p[0], p[2], CAMERA_MARGIN));
+    // 400 ways out round a sphere, evenly spread (a Fibonacci lattice).
+    const ways: Vec3[] = Array.from({ length: 400 }, (_, j) => {
+      const y = 1 - (2 * (j + 0.5)) / 400;
+      const r = Math.sqrt(1 - y * y);
+      const a = j * Math.PI * (3 - Math.sqrt(5));
+      return [r * Math.cos(a), y, r * Math.sin(a)];
+    });
+    /** How far the nearest reachable point is, searched out by brute force in 5 cm shells. */
+    const nearestGap = (p: Vec3) => {
+      for (let r = 0.05; r < 12; r += 0.05) {
+        if (ways.some((d) => reachable([p[0] + d[0] * r, p[1] + d[1] * r, p[2] + d[2] * r]))) return r;
+      }
+      return Infinity;
+    };
     for (const name of ['outside the house wall', 'on the balcony', 'touching a mover truss', 'just over a wash truss']) {
       const left = LEFT.find((l) => l.name === name)!;
       expect(clearOfAll(left.position)).toBe(false);
-      const entry = planTourEntry(room, cruise, views, 0, { position: left.position, target: LOOK });
-      expect(entry.from.position).not.toEqual(left.position);
-      // Moved to the nearest clear point, not all the way to the view.
-      const moved = Math.hypot(...[0, 1, 2].map((k) => entry.from.position[k] - left.position[k]));
-      expect(moved).toBeLessThan(6);
+      const nearest = nearestGap(left.position);
+      for (let i = 0; i < n; i += 1) {
+        const entry = planTourEntry(room, cruise, views, i, { position: left.position, target: LOOK });
+        expect(entry.from.position).not.toEqual(left.position);
+        expect(reachable(entry.from.position)).toBe(true);
+        // Its own way in from there (not the lap's, from the view before).
+        expect({ name, i, swing: entry.swing }).toEqual({ name, i, swing: true });
+        // Moved to the nearest clear point, whichever view it goes to: within
+        // the search's 10 cm step and 5 cm slack of the nearest there is.
+        const moved = gap(entry.from.position, left.position);
+        expect({ name, i, moved: moved <= nearest + 0.2 }).toEqual({ name, i, moved: true });
+      }
+    }
+    // From z = 16 the house wall is 6.7 m off; from the balcony, its inner edge about 2.4 m.
+    const outside = planTourEntry(room, cruise, views, 0, { position: LEFT[0].position, target: LOOK });
+    expect(gap(outside.from.position, LEFT[0].position)).toBeCloseTo(6.7, 1);
+    // Not left behind the balcony, where the way out would cross it.
+    for (const ring of room.rings) {
+      expect(inRingPlan({ ...ring, outer: Infinity }, outside.from.position[0], outside.from.position[2], 0)).toBe(false);
     }
     const crowd = LEFT.find((l) => l.name === 'down in the crowd')!;
     expect(clearOfAll(crowd.position)).toBe(true);
@@ -741,6 +773,10 @@ describe('the LIV room tour\'s way in from the live camera', () => {
     const held = tourPose(views, entry.ease + 1, 2, entry);
     expect(end.index).toBe(2);
     end.position.forEach((value, k) => expect(value).toBeCloseTo(held.position[k], 2));
+    end.target.forEach((value, k) => expect(value).toBeCloseTo(held.target[k], 2));
+    // And it starts looking where the camera it replaces looked.
+    const first = tourPose(views, 0, 2, entry);
+    first.target.forEach((value, k) => expect(value).toBeCloseTo(entry.from.target[k], 6));
   });
 });
 
@@ -803,9 +839,14 @@ describe('room tour fallback', () => {
     // A cupboard the rig does not even stand in.
     const room = boxRoom({ xMin: -1, xMax: 1, zMin: 3, zMax: 4, ceiling: 2 });
     const views = roomTourViews(room, rig, movers, fromFixtures);
-    // In the room tour's order, each exactly the fixture view, no way round planned.
+    // In the room tour's order, each exactly the fixture view, no way round
+    // planned. In that order an ease may be lengthened for the pan cap.
     expect(views.map((view) => view.name)).toEqual(ROOM_TOUR_ORDER);
-    expect(byName(views)).toEqual(byName(fromFixtures));
+    const unhurried = views.map(({ ease, ...view }) => {
+      if (ease !== undefined) expect(ease).toBeGreaterThan(EASE_MS);
+      return view;
+    });
+    expect(byName(unhurried)).toEqual(byName(fromFixtures));
   });
 });
 

@@ -56,6 +56,8 @@ export interface TourEntry {
   from: TourPose;
   via: Vec3[];
   ease: number;
+  /** The look turns (swungTarget) rather than the look point sliding across. */
+  swing?: boolean;
 }
 
 export interface Bounds {
@@ -271,16 +273,49 @@ export function easeMsOf(view: TourView): number {
 }
 
 /**
+ * The look point `k` of the way from `a`'s to `b`'s for a camera at
+ * `position`, swinging the way it looks (a slerp of the look direction, and
+ * a lerp of how far off the look point is) rather than sliding the point:
+ * the view then turns by the angle between the two looks over the ease,
+ * however the camera goes, never whipping round as it passes near the point.
+ */
+function swungTarget(a: TourPose, b: TourPose, position: Vec3, k: number): Vec3 {
+  const look = (p: TourPose) => {
+    const v: Vec3 = [p.target[0] - p.position[0], p.target[1] - p.position[1], p.target[2] - p.position[2]];
+    const length = Math.hypot(v[0], v[1], v[2]);
+    return { dir: length > 0 ? v.map((x) => x / length) as Vec3 : [0, 0, -1] as Vec3, length };
+  };
+  const u = look(a);
+  const w = look(b);
+  const dot = Math.min(1, Math.max(-1, u.dir[0] * w.dir[0] + u.dir[1] * w.dir[1] + u.dir[2] * w.dir[2]));
+  const angle = Math.acos(dot);
+  let dir: Vec3;
+  if (Math.sin(angle) < 1e-6) {
+    // Parallel (no swing), or exactly opposite: swing round level.
+    if (dot > 0) dir = lerp3(u.dir, w.dir, k);
+    else {
+      const turn = Math.PI * k;
+      dir = [u.dir[0] * Math.cos(turn) - u.dir[2] * Math.sin(turn), u.dir[1] * Math.cos(turn), u.dir[0] * Math.sin(turn) + u.dir[2] * Math.cos(turn)];
+    }
+  } else {
+    const [s0, s1] = [Math.sin((1 - k) * angle) / Math.sin(angle), Math.sin(k * angle) / Math.sin(angle)];
+    dir = [0, 1, 2].map((i) => u.dir[i] * s0 + w.dir[i] * s1) as Vec3;
+  }
+  const length = u.length + (w.length - u.length) * k;
+  return [position[0] + dir[0] * length, position[1] + dir[1] * length, position[2] + dir[2] * length];
+}
+
+/**
  * The camera `inHold` ms into the ease into `view` from `before`, by the
  * `via` points, over `ease` ms; the view's orbit runs on through the ease.
+ * The look point slides straight across (the lap, as it always eased), or
+ * with `swing` the look turns (swungTarget: the way in from the live camera).
  */
-function easePose(before: TourPose, via: Vec3[], view: TourView, inHold: number, ease: number): TourPose {
+function easePose(before: TourPose, via: Vec3[], view: TourView, inHold: number, ease: number, swing = false): TourPose {
   const here = orbit(view, orbitAngle(view, inHold));
   const k = easeInOutCubic(inHold / ease);
-  return {
-    position: pointAlong([before.position, ...via, here.position], k),
-    target: lerp3(before.target, here.target, k),
-  };
+  const position = pointAlong([before.position, ...via, here.position], k);
+  return { position, target: swing ? swungTarget(before, here, position, k) : lerp3(before.target, here.target, k) };
 }
 
 /**
@@ -307,18 +342,20 @@ export function tourPose(
   let before: TourPose | null = null;
   let via: Vec3[] = [];
   let ease = easeMsOf(view);
+  let swing = false;
   if (segment > 0) {
     before = orbit(previous, orbitAngle(previous, HOLD_MS));
     via = view.via ?? [];
   } else if (from && 'from' in from) {
     ({ from: before, via, ease } = from);
+    swing = from.swing === true;
   } else if (from) {
     // A bare pose: straight in, over the usual time, as the tour always eased.
     before = from;
     ease = EASE_MS;
   }
   if (!before || inHold >= ease) return { ...orbit(view, orbitAngle(view, inHold)), index };
-  return { ...easePose(before, via, view, inHold, ease), index };
+  return { ...easePose(before, via, view, inHold, ease, swing), index };
 }
 
 /** `count` + 1 times evenly spread over `ms`, both ends included. */
@@ -745,6 +782,7 @@ export function planMove(
   before: TourPose,
   view: TourView,
   plan: (from: Vec3, to: Vec3, toLate: Vec3) => Vec3[] | null,
+  swing = false,
 ): TourMove & { clear: boolean } {
   const to = orbit(view, orbitAngle(view, 0)).position;
   // Aim a little under the cap: the tour's frames do not fall on these samples.
@@ -755,7 +793,7 @@ export function planMove(
     const toLate = orbit(view, orbitAngle(view, ease)).position;
     const planned = plan(before.position, to, toLate);
     const via = planned ?? [];
-    const path = evenly(ease, 240).map((t) => easePose(before, via, view, t, ease));
+    const path = evenly(ease, 240).map((t) => easePose(before, via, view, t, ease, swing));
     const turn = fastestTurn(path, ease);
     best = { via, ease, clear: planned !== null };
     if (turn <= aim || ease >= MAX_EASE_MS) break;
@@ -764,10 +802,14 @@ export function planMove(
   return best!;
 }
 
-/** How far a point is inside what pathPointClear asks of it: it passes with `slack` to spare. */
+/**
+ * Whether a point passes what pathPointClear asks of it with `slack` to
+ * spare, and is not behind a balcony either: between its plan and the wall
+ * is clear, but cut off from the floor (the way out would cross the plan).
+ */
 function pointClearBy(room: TourRoom, p: Vec3, slack: number): boolean {
   if (!insideRoom(room, p, CAMERA_MARGIN + slack)) return false;
-  if (room.rings.some((ring) => inRingPlan(ring, p[0], p[2], CAMERA_MARGIN + slack))) return false;
+  if (room.rings.some((ring) => inRingPlan({ ...ring, outer: Infinity }, p[0], p[2], CAMERA_MARGIN + slack))) return false;
   return !room.solids.some((solid) => solid.truss && distanceToBox(solid, p) < TRUSS_CLEARANCE + slack);
 }
 
@@ -781,8 +823,9 @@ const CLEAR_DIRECTIONS: Vec3[] = [
 
 /**
  * The nearest point to `p` the camera may pass through (pathPointClear, with
- * 5 cm to spare), `p` itself when it is: a camera left outside the room, on
- * the balcony or against a truss is lifted, or pulled in, to it. Searched out
+ * 5 cm to spare) and get out to the floor from (not behind a balcony), `p`
+ * itself when it is: a camera left outside the room, on or behind the
+ * balcony or against a truss is lifted, or pulled in, to it. Searched out
  * in 10 cm rings: straight up first, then towards `toward` (a point that is
  * clear: the view the tour goes to), then round the plan and down. `toward`
  * itself when nothing nearer is.
@@ -814,9 +857,13 @@ export function tourCruise(movers: Bounds): number {
  * clearances: a camera left where the way may not go is first moved to the
  * nearest point that may (nearestClearPoint; the look point moved with it,
  * so it looks the same way), then the way is planned from there
- * (planEntryVia) and the ease lengthened to keep the turn under
- * MAX_TURN_DEG_S (planMove). Where no way is clear, the camera starts from
- * the view before's camera instead, whose way in is the lap's.
+ * (planEntryVia; where none of its ways is clear, by way of the nearest view
+ * camera both legs reach, a point the lap already passes through) and the
+ * ease lengthened to keep the turn under MAX_TURN_DEG_S (planMove). The look
+ * turns rather than sliding across (swungTarget), as from wherever the user
+ * left it the look point may lie across the camera's way. Where no way is
+ * clear even so, the camera starts from the view before's camera instead,
+ * whose way in is the lap's.
  */
 export function planTourEntry(
   room: TourRoom | null, cruise: number, views: TourView[], startIndex: number, from: TourPose,
@@ -831,8 +878,22 @@ export function planTourEntry(
     position: start,
     target: [from.target[0] + shift[0], from.target[1] + shift[1], from.target[2] + shift[2]],
   };
-  const move = planMove(before, view, (a, b, late) => planEntryVia(room, a, b, cruise, late));
-  if (move.clear) return { from: before, via: move.via, ease: move.ease };
+  // The views' cameras, at both ends of their orbits: clear, and on the lap.
+  const hubs = views.flatMap((v) => [-1, 1].map((side) => orbit(v, side * (v.orbit ?? ORBIT_HALF_ANGLE)).position));
+  const plan = (a: Vec3, b: Vec3, late: Vec3): Vec3[] | null => {
+    const direct = planEntryVia(room, a, b, cruise, late);
+    if (direct) return direct;
+    const gap = (p: Vec3) => Math.hypot(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+    for (const hub of [...hubs].sort((p, q) => gap(p) - gap(q))) {
+      const first = planEntryVia(room, a, hub, cruise);
+      if (!first) continue;
+      const second = planEntryVia(room, hub, b, cruise, late);
+      if (second) return [...first, hub, ...second];
+    }
+    return null;
+  };
+  const move = planMove(before, view, plan, true);
+  if (move.clear) return { from: before, via: move.via, ease: move.ease, swing: true };
   const previous = views[(startIndex - 1 + n) % n];
   return { from: orbit(previous, orbitAngle(previous, HOLD_MS)), via: view.via ?? [], ease: easeMsOf(view) };
 }
