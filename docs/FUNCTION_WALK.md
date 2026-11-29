@@ -23,7 +23,13 @@ time, and you say whether the light did what the panel says it should.
    (for example "The beam turns red."). Press **Pass**, **Fail** or **Skip**. You can add an
    optional note, such as "came up green". **Back** returns to the previous step, including
    the previous fixture in a group.
-5. At the end, a summary lists every step's answer and names the functions that failed.
+5. **No response** (next to Fail) is for a light that does not respond at all: wrong
+   address, no DMX, no power. It marks that light as no response for the whole walk: its
+   remaining steps are skipped and the walk moves on to the next light. You can add a note
+   ("no DMX light on the unit"). No response is not a fail and not a skip: it is counted on
+   its own everywhere. **Back** onto that step and another answer there takes it back, and
+   the light's remaining steps are asked again.
+6. At the end, a summary lists every step's answer and names the functions that failed.
    **Stop** ends the walk at any point and shows what was answered so far.
 
 ## Walking a group or the whole rig
@@ -43,13 +49,19 @@ the same two buttons, and they open the Rig Builder with the walk ready to start
    Red" on one model and "Colour wheel: Blue" on another are separate steps, each with one
    plain instruction.
 3. Watch the rig. **Tick each light that did not do it**, then press **Save: N failed, the rest
-   passed**, or **Pass all** if nothing is ticked. A note typed with lights ticked goes with
-   those lights. **Skip step** skips it for every light.
+   passed**, or **Pass all** if nothing is ticked. A light that does not respond at all gets
+   **No response** beside its tick ("Save: 1 failed, 1 no response, the rest passed"): it is
+   not lit or listed for any later step, and a step left with no light (its own strobe
+   step) is passed over. A note typed with lights named goes with those lights. **Skip
+   step** skips it for every light.
 4. At the end, a table lists each light with its passes, failures and skips, and what failed,
-   with notes. Two buttons sit under it:
+   with notes. A light that did not respond reads **No response** (with the note), and its
+   row offers **Find address** first, **Check DMX mode** second and **Re-walk this
+   fixture**. Two buttons sit under it:
    - **Retry failed** walks again only the lights that failed, and only the steps they failed,
-     in the same order as before. A light that passed is left out. A step the retry did not
-     reach (because you pressed Stop) keeps its earlier failure.
+     in the same order as before. A light that passed is left out, and so is a light that did
+     not respond (a step walked again will not light it: find its address, then re-walk it).
+     A step the retry did not reach (because you pressed Stop) keeps its earlier failure.
    - **Download CSV**: the whole rig's results for the venue handoff (see below).
 
 The Walk button on a single light still opens that light's walk. "Every light in &lt;group&gt;"
@@ -120,7 +132,8 @@ The walk lets go of the fixture, and the show gets it back, when:
   is lit; every light the walk holds goes back), even straight after Start or after Back from
   the summary: the walk's task has begun before either call returns, and one stopped before it
   could begin is released there, so the release never depends on the task having run;
-- **two minutes pass with no answer**. Only Pass, Fail, Skip, Back and Next count as answers.
+- **two minutes pass with no answer**. Only Pass, Fail, No response, Skip, Back and Next count
+  as answers.
   The panel's background status reads do not, so a tab left open does not hold a light.
 
 In dark mode the show's own levels come back exactly as they were. In "leave as they are"
@@ -136,6 +149,14 @@ Re-addressing the fixture or changing its mode retires the record: it no longer 
 A group walk saves one record per light, with the same stamp, so readiness reads it the same
 way. A retry's answers are laid over the earlier ones, so the record is still the whole walk.
 
+No response is saved as the step's result `no_response`, on the step it was given on, with
+its note. The light's later steps have no answer (any this walk had given them are dropped).
+The record also says `no_response: true`, but everything reads it from the steps, so a
+record saved before No response existed loads as it always did. **Re-walk this fixture**
+clears it: the re-walk's first answer replaces the record. A no response walk taken before
+the light was re-addressed or its mode changed is stale, by the same rule as any other walk:
+shown, marked STALE, and not counted.
+
 ## The handoff summary and CSV
 
 `GET /rigs/{rig}/function-walk/summary` lists every light in the rig in patch order. For each
@@ -145,19 +166,24 @@ Lights never walked are listed as well.
 
 **Download CSV** (`/summary.csv`) has one row per light per step, with these columns:
 Fixture, Group, Universe, Address, Mode, Walked at, Patch unchanged since walk, Step, Result,
-Note. A light never walked gets one row that reads "not walked". A cell that starts with `=`,
+Note. A light never walked gets one row that reads "not walked". A light that did not
+respond has rows only for the steps it was asked, and its Result reads "no response". A cell that starts with `=`,
 `+`, `-` or `@` gets a leading `'`, so a spreadsheet shows a note as text and never runs it as
 a formula. The file is fetched with the operator's token, like every walk route.
 
-The summary also gives, per light, `outcome` (pass, fail, skipped, not walked), `stale` and
-`taken_on` (the universe, address and mode id it was walked on), and for the rig `total`,
-`not_walked`, `stale`, `failed_fixtures` and `line` ("Walked X of Y, N failed, M not walked",
-plus how many are stale; or "No function walk was done on this rig.").
+The summary also gives, per light, `outcome` (no response, fail, pass, skipped, not walked;
+in that order of precedence, so a light with a failed step that then did not respond is no
+response), `no_response` (the step and note, or null), `stale` and `taken_on` (the universe,
+address and mode id it was walked on), and for the rig `total`, `not_walked`, `stale`,
+`failed_fixtures`, `no_response`, `no_response_fixtures` and `line` ("Walked X of Y, N
+failed, M no response, K not walked", plus how many are stale; or "No function walk was done
+on this rig."). A light that did not respond was walked, so it is in X; it is in M and never
+in N, and its `failed` is empty.
 
 ### In the venue handoff pack
 
 The [handoff pack](HANDOFF_PACK.md#function-walk) carries the walk: a FUNCTION WALK section
-in README.txt (the line, then every failed or stale light), `function-walk.md` (one line per
+in README.txt (the line, then every failed, no response or stale light), `function-walk.md` (one line per
 light), `function-walk.csv` (one row per light per step, console fixture ids, universes from
 1, the patch it was walked on) and a Function walk section on the printable patch sheet. A
 walk taken before the light was re-patched is shown and marked **STALE**, and does not count,
@@ -166,8 +192,10 @@ handoff pack** the summary line shows with **Open function walk**.
 
 Readiness has a **Function walk** check. It warns, naming the fixtures and the functions
 that failed for the patch as it is now, and suggests checking that the DMX mode set on each
-unit matches the mode in the patch, then walking it again. With nothing walked, or nothing
-failed, it is OK. A walk is optional, so this check never fails the rig.
+unit matches the mode in the patch, then walking it again. A light that did not respond is
+named apart, in its own sentence ("did not respond at all ... no response"), with Find
+address first, then the DMX cable and power, then the mode. With nothing walked, or nothing
+failed and nothing silent, it is OK. A walk is optional, so this check never fails the rig.
 
 ## Check DMX mode
 
@@ -212,7 +240,8 @@ confirm.
 
 At a new venue a unit often sits at a different start address than the patch says, so it
 stays dark through the walk. Next to **Check DMX mode**, on a failed step and on the summary,
-the panel offers **Find address** for the light. Nothing is lit until you press **Light the
+the panel offers **Find address** for the light. On a light marked **No response** it comes
+first, before Check DMX mode, in the panel and in its summary row. Nothing is lit until you press **Light the
 first address**, and nothing in the patch changes until you confirm.
 
 1. **The candidates.** Every start address where the light's channels (its present mode's
@@ -282,10 +311,10 @@ All routes are under `/api` and need an operator token.
 | --- | --- | --- |
 | POST | `/rigs/{rig}/function-walk/start` | `{fixture_id}` or `{fixture_ids}` or `{group}` or `{whole_rig: true}`, plus `others: "dark" \| "current"`, `order: "fixture" (default) \| "step"`, `retry_failed?: true` (only failed steps of fixtures with a failure that still counts, within the selection or the whole rig) |
 | GET | `/rigs/{rig}/function-walk` | the current step, progress and results so far (not an answer); a step walk adds `stage` with the lit fixtures |
-| POST | `/rigs/{rig}/function-walk/mark` | `{result: "pass" \| "fail" \| "skip", note?, walk_id?, fixtures?: [{fixture_id, result, note?}]}`: `result` for every light in the step except those listed; a listed light not lit in the step is refused (422) |
+| POST | `/rigs/{rig}/function-walk/mark` | `{result: "pass" \| "fail" \| "skip" \| "no_response", note?, walk_id?, fixtures?: [{fixture_id, result, note?}]}`: `result` for every light in the step except those listed; a listed light not lit in the step is refused (422). `no_response`: that light's later steps are not lit or asked (the state's `no_response_fixtures`, and each result's `no_response`) |
 | POST | `/rigs/{rig}/function-walk/back`, `/next` | move without answering |
 | POST | `/rigs/{rig}/function-walk/stop` | always safe; returns the stopped walk's summary |
-| GET | `/rigs/{rig}/function-walk/results` | each fixture's last saved walk, and whether it still counts |
+| GET | `/rigs/{rig}/function-walk/results` | each fixture's last saved walk, whether it still counts, and `no_response` (for the patch as it is now) |
 | GET | `/rigs/{rig}/function-walk/summary` | every fixture in patch order, per step, with notes |
 | GET | `/rigs/{rig}/function-walk/summary.csv` | the same as CSV, one row per fixture per step |
 | GET | `/rigs/{rig}/function-walk/mode-check/{fixture}` | Check DMX mode: `current`, `failed`, `next_fixture`, `candidates` (each `name`, `channel_count`, `likelihood`, `reason`, `evidence`, `collides`, `collisions`, `footprint`), `message`; reads only |

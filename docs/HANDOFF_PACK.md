@@ -11,8 +11,9 @@ dialog. One press, no confirm step.
   nothing in the rig changes, nothing is written to disk on the server, and
   nothing is sent to a device or a console.
 - Under the button, the **function walk** summary line the pack carries
-  ("Walked 30 of 36, 1 failed, 5 not walked", or "No function walk was done on
-  this rig."), in the warning colour when a fixture failed or a walk is stale.
+  ("Walked 30 of 36, 1 failed, 2 no response, 5 not walked", or "No function
+  walk was done on this rig."), in the warning colour when a fixture failed,
+  did not respond, or a walk is stale.
   **Open function walk** opens the whole-rig walk (in the rig builder it closes
   Readiness and opens the walk panel; elsewhere it goes to the builder with
   `?walk=rig`). Nothing is lit until Start is pressed there. If the summary does
@@ -27,7 +28,7 @@ alone: `GET /api/rigs/{rig_id}/patch-sheet` (see below). Code:
 
 | File | What it is |
 | --- | --- |
-| `README.txt` | What each file is, which positions are guessed or missing, every **Fail** check, the **FUNCTION WALK** summary line with every failed or stale fixture, any missing file and why, and the export notes. Read it first. |
+| `README.txt` | What each file is, which positions are guessed or missing, every **Fail** check, the **FUNCTION WALK** summary line with every failed, no response or stale fixture, any missing file and why, and the export notes. Read it first. |
 | `patch.csv` | One row per fixture (columns below). |
 | `groups.csv` | `group`, `fixture_ids`: every group, its fixture ids in patch order, space separated. |
 | `readiness.md` | The readiness report in words, worst first, with the time it was read (UTC). |
@@ -65,14 +66,18 @@ sends nothing. README.txt, `function-walk.md`, `function-walk.csv` and the
 patch sheet's **Function walk** section all read the same summary
 (`backend/app/services/fixture_test/walk_report.py`), so they agree.
 
-- **Summary line:** "Walked X of Y, N failed, M not walked", plus "K stale
-  (re-patched since the walk, walk again)" when any walk is stale. X and N count
-  only walks that still count. A rig with no saved walk says **No function walk
-  was done on this rig.** in each place, with no table.
+- **Summary line:** "Walked X of Y, N failed, M no response, K not walked",
+  plus "S stale (re-patched since the walk, walk again)" when any walk is
+  stale. X, N and M count only walks that still count. A light that did not
+  respond is in X and M, never in N. A rig with no saved walk says **No
+  function walk was done on this rig.** in each place, with no table.
 - **Per fixture** (console fixture id and name): **PASS** (with "(n step(s)
   skipped)" when some were skipped), **FAIL:** each failed step with its note
-  in brackets, **SKIPPED** (every step skipped), or **NOT WALKED**; the
-  universe (from 1), address and mode it was walked on; when (UTC).
+  in brackets, **NO RESPONSE:** the light did not respond at all (find its
+  address, then check its DMX mode), with the note in brackets; **SKIPPED**
+  (every step skipped), or **NOT WALKED**; the universe (from 1), address and
+  mode it was walked on; when (UTC). README.txt lists every FAIL, NO RESPONSE
+  and STALE fixture under "Failed, no response or stale:".
 - **STALE:** the fixture was re-addressed or its mode changed since the walk:
   the same rule readiness uses. The line says "STALE: re-patched since the walk
   (now universe U address A, mode M); this result does not count, walk it
@@ -82,10 +87,12 @@ patch sheet's **Function walk** section all read the same summary
 
 `function-walk.csv` columns: `fixture_id` (console id), `name`, `group`,
 `universe` (from 1), `address`, `mode` (as patched now), `result` (pass, fail,
-skipped, not walked), `stale` (yes, no, blank if never walked), `walked_at`,
+no response, skipped, not walked), `stale` (yes, no, blank if never walked), `walked_at`,
 `walked_on_universe` (from 1), `walked_on_address`, `walked_in_mode`, `step`,
-`step_result`, `note`, `rig_fixture_id`. A fixture never walked gets one row
-with `step_result` "not walked". Cells that start with `=`, `+`, `-` or `@` get a
+`step_result` (pass, fail, skip, no response), `note`, `rig_fixture_id`. A
+fixture never walked gets one row with `step_result` "not walked". A fixture
+that did not respond has rows only for the steps it was asked. A result saved
+before no response existed reads as it always did. Cells that start with `=`, `+`, `-` or `@` get a
 leading `'`. The walk panel's own **Download CSV** keeps its columns and the
 rig's universes (from 0); this one counts from 1, as the rest of the pack.
 
@@ -120,7 +127,8 @@ HTML-escaped. 404 for an unknown rig. Reads only. Code:
   worst first, with its console fixture ids. OK checks are left out.
 - **Function walk:** the summary line, then (once anything is walked) a table:
   console fixture id, name, result, walked on, walked at, and since the walk
-  (`unchanged`, or the **STALE** marker). Failed and stale results are bold.
+  (`unchanged`, or the **STALE** marker). Failed, no response and stale results
+  are bold; a no response row has `data-walk-outcome="no response"`.
 
 `?universe=N` (from 1) prints that universe's table only; the summary, groups,
 readiness and function walk still describe the whole rig. A universe with no fixtures says
