@@ -4,7 +4,8 @@
  *
  * Everything per frame lives in refs, so the tour costs no React render. A
  * drag (or wheel zoom) on the controls pauses it; ten seconds after the user
- * lets go it eases back in from wherever they left the camera.
+ * lets go it eases back in from wherever they left the camera, by a way
+ * planned round the truss when it (re)starts (planTourEntry).
  *
  * While it drives the camera (or a ?tourView pin holds it) the controls'
  * maxPolarAngle is lifted if a view looks up (Movers close in a room), and put
@@ -15,9 +16,11 @@
 import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, pinnedTourIndex, polarClamp, releasePolarClamp, stepPolarClamp, tourPose } from './tourViews';
-import type { TourPose } from './tourViews';
-import { SceneRoomContext, tourViewsFor } from './roomForTour';
+import {
+  RESUME_AFTER_MS, pinnedTourIndex, planTourEntry, polarClamp, releasePolarClamp, stepPolarClamp, tourPose,
+} from './tourViews';
+import type { TourEntry, TourPose } from './tourViews';
+import { SceneRoomContext, tourPlanFor } from './roomForTour';
 
 /** The part of drei's OrbitControls the tour uses. */
 type TourControls = {
@@ -39,7 +42,8 @@ export default function CameraTour({ rig }: { rig: Rig }) {
   // The room as the scene draws it; null for a rig with no room shell, or the venue hidden.
   const sceneRoom = useContext(SceneRoomContext);
 
-  const views = useMemo(() => tourViewsFor(sceneRoom, rig.fixtures ?? []), [rig, sceneRoom]);
+  const plan = useMemo(() => tourPlanFor(sceneRoom, rig.fixtures ?? []), [rig, sceneRoom]);
+  const { views } = plan;
   // Dev only: ?tourView=<id> holds the camera still on one view, for a screen check.
   const pinned = useMemo(
     () => ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV ? pinnedTourIndex(views, window.location.search) : -1),
@@ -54,8 +58,15 @@ export default function CameraTour({ rig }: { rig: Rig }) {
     elapsed: 0,
     startIndex: 0,
     index: 0,
-    from: null as TourPose | null,
+    from: null as TourEntry | null,
   });
+
+  // A new rig, or the room arriving after the tour started (it was planned
+  // without walls): start again from the live camera, on the first view.
+  useEffect(() => {
+    state.current.restart = true;
+    state.current.from = null;
+  }, [plan]);
   // The controls' polar clamp as the tour found it, and what it last set.
   const clamp = useRef(polarClamp());
 
@@ -109,10 +120,14 @@ export default function CameraTour({ rig }: { rig: Rig }) {
       s.elapsed = 0;
       s.startIndex = s.from ? (s.index + 1) % views.length : 0;
       const t = controls.target;
-      s.from = {
+      const live: TourPose = {
         position: [camera.position.x, camera.position.y, camera.position.z],
         target: [t.x, t.y, t.z],
       };
+      // In a room, round the truss and inside the walls, as the lap goes; from
+      // outside them (the default camera) or against a truss, it cuts to the
+      // nearest clear point first.
+      s.from = planTourEntry(plan.room, plan.cruise, views, s.startIndex, live);
     } else {
       s.elapsed += Math.min(delta * 1000, MAX_STEP_MS);
     }

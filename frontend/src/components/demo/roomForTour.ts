@@ -16,7 +16,7 @@ import type { ClubLayout, TrussRow } from '../rig/previs/layout';
 import type { OutlinePoint } from '../rig/previs/outline';
 import { outlineClearance } from '../rig/previs/outline';
 import type { ScanBooth } from '../rig/previs/scanFloor';
-import { boxRoom, rigTourBounds, roomTourViews, tourViews } from './tourViews';
+import { boxRoom, rigTourBounds, roomTourViews, tourCruise, tourViews } from './tourViews';
 import type { TourBooth, TourFixture, TourRing, TourRoom, TourSolid, TourView } from './tourViews';
 
 /** What the scene draws the room from. */
@@ -151,12 +151,28 @@ export function tourRoomFromScene(scene: SceneRoom, fixtures: TourFixture[]): To
 }
 
 /**
+ * The tour for a rig: its views, and the room (null for none) and lift height
+ * the way in from the live camera is planned with (planTourEntry).
+ */
+export interface TourPlan {
+  views: TourView[];
+  room: TourRoom | null;
+  cruise: number;
+}
+
+export function tourPlanFor(sceneRoom: SceneRoom | null, fixtures: TourFixture[]): TourPlan {
+  const { rig, movers } = rigTourBounds(fixtures);
+  const fromFixtures = tourViews(rig, movers);
+  const cruise = tourCruise(movers);
+  if (!sceneRoom) return { views: fromFixtures, room: null, cruise };
+  const room = tourRoomFromScene(sceneRoom, fixtures);
+  return { views: roomTourViews(room, rig, movers, fromFixtures), room, cruise };
+}
+
+/**
  * The tour's five views for a rig: from the room when the scene draws one
  * (`sceneRoom`), from the fixtures alone when it does not.
  */
 export function tourViewsFor(sceneRoom: SceneRoom | null, fixtures: TourFixture[]): TourView[] {
-  const { rig, movers } = rigTourBounds(fixtures);
-  const fromFixtures = tourViews(rig, movers);
-  if (!sceneRoom) return fromFixtures;
-  return roomTourViews(tourRoomFromScene(sceneRoom, fixtures), rig, movers, fromFixtures);
+  return tourPlanFor(sceneRoom, fixtures).views;
 }

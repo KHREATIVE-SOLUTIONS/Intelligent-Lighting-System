@@ -260,8 +260,23 @@ and the DJ booth → Overhead crossing):
   metre under the trim half way), and keeps the first that stays in the room,
   off the balcony's plan and 1 m from every truss. It checks every 10 cm, at
   both ends of the next view's orbit swing. `tourPose` takes the camera along
-  those points by length. The ease from the live camera (tour start, or
-  resuming after you let go) still goes straight.
+  those points by length.
+- **The way in from the live camera** (tour start, or resuming 10 s after
+  you let go) is planned the same way, when the tour (re)starts
+  (`planTourEntry`). A camera left outside the room (the default camera sits
+  outside the house wall), on the balcony or within 1 m of a truss first cuts
+  to the nearest clear point (`nearestClearPoint`: straight up first, then
+  towards the view, then round the plan), with the look point moved the same
+  amount so it still looks the same way. The way is then planned from there
+  (`planEntryVia`: `planVia`'s three, then the other corner, a lift where it
+  stands, or down under the low truss). If none is clear, it starts from the
+  view before's end, where the lap's own way applies. The fixture-only tour
+  (no room) still eases straight in over 3.5 s.
+- **Pan cap.** No ease turns the view faster than 90 degrees a second
+  (`MAX_TURN_DEG_S`). `planMove` samples the turn and lengthens that ease
+  (up to 9 s, `MAX_EASE_MS`) instead of whipping. DJ booth → Overhead, about
+  150 degrees a second at its corner over 3.5 s, now has a longer ease. No
+  view moved.
 
 The new lap, sampled at 121 points per ease (`sampleTourPath`):
 
@@ -273,8 +288,10 @@ The new lap, sampled at 121 points per ease (`sampleTourPath`):
 | Overhead → Movers close | Straight, down through the same gap | about 1.25 m (wash truss end) | about 50 degrees a second |
 | Movers close → Front of house | Lift to 5.5 m half way, over the wash truss | about 1.09 m (wash truss) | about 65 degrees a second |
 
-The turn figures are hand estimates. The tests hold every ease under 200
-degrees a second, and the old Movers close → Side over 400.
+The turn figures are hand estimates from before the pan cap. The tests now
+hold every ease, and every entry and resume, at or under 90 degrees a second.
+They also check that DJ booth → Overhead at the old 3.5 s would break that,
+and that the old Movers close → Side went over 400.
 
 **Polar clamp.** The camera looks up only in the ease into Movers close, its
 hold, and the ease out. A test checks every other ease stays at or below
@@ -294,10 +311,16 @@ written without being run (no `node_modules` in the worktree). Run
 `cd frontend; npx vitest run src --reporter=dot -t tour` and
 `npx tsc --noEmit -p .`.
 
+"The way in from the live camera" tests the same checks at 121 points for
+the first ease from the default camera (`cameraPreset('iso')`) and for
+resumes into every view from seven left positions: outside the house wall,
+on the balcony, touching a mover truss, just over a wash truss, between the
+rows, in the crowd and by the LED wall. It also checks the pan cap on all of
+them, and that the fixture-only tour's entry is unchanged.
+
 **Not covered:**
-- The first ease, from the visualizer's default camera outside the back wall
-  into Front of house.
-- The ease back in from wherever you left the camera after a grab. Both go
-  straight and can cross truss or walls.
+- The cut to the nearest clear point is a jump, not an ease. It is small
+  from the positions tested (under 6 m), but it is visible from the default
+  camera.
 - Not shot. Re-take `?tourView=movers-close` with the demo track on a
   section with beams lit, and watch one lap.

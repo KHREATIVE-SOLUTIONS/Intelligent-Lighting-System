@@ -3,13 +3,14 @@
 // fallback to the fixture-based views. Pure maths, no WebGL.
 import { describe, expect, it } from 'vitest';
 import {
-  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, ROOM_TOUR_ORDER, TOUR_MAX_POLAR, boxRoom, clearSight, domeLidAt,
-  easeInOutCubic, frameOf, inRingPlan, insideRoom, orbit, pointAlong, polarClamp, polarOf, releasePolarClamp, rigTourBounds,
-  pinnedTourIndex, roomTourViews, sampleTourPath, stepPolarClamp, tourMaxPolar, tourPose, tourViewId, tourViews,
-  viewFits,
+  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, MAX_EASE_MS, MAX_TURN_DEG_S, ROOM_TOUR_ORDER, TOUR_MAX_POLAR, boxRoom,
+  clearSight, domeLidAt, easeInOutCubic, easeMsOf, frameOf, inRingPlan, insideRoom, orbit, planTourEntry, pointAlong,
+  polarClamp, polarOf, releasePolarClamp, rigTourBounds, pinnedTourIndex, roomTourViews, sampleEntryPath,
+  sampleTourPath, stepPolarClamp, tourMaxPolar, tourPose, tourViewId, tourViews, viewFits,
 } from '../components/demo/tourViews';
 import type { TourDome, TourFixture, TourPose, TourRoom, TourSolid, TourView, Vec3 } from '../components/demo/tourViews';
-import { tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
+import { tourPlanFor, tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
+import { cameraPreset } from '../components/rig/previs/layout';
 import type { SceneRoom } from '../components/demo/roomForTour';
 
 // --- A LIV-shaped room (backend venue_presets.py _liv_room_shell) ----------
@@ -496,9 +497,9 @@ function degreesBetween(a: Vec3, b: Vec3): number {
   return (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI;
 }
 
-/** The fastest the look turns along a path of poses evenly spaced across the ease, in degrees a second. */
-function fastestTurn(path: TourPose[]): number {
-  const seconds = EASE_MS / (path.length - 1) / 1000;
+/** The fastest the look turns along a path of poses evenly spaced across an ease of `ms`, in degrees a second. */
+function fastestTurn(path: TourPose[], ms: number): number {
+  const seconds = ms / (path.length - 1) / 1000;
   let fastest = 0;
   for (let s = 1; s < path.length; s += 1) {
     fastest = Math.max(fastest, degreesBetween(lookDirection(path[s - 1]), lookDirection(path[s])) / seconds);
@@ -522,7 +523,7 @@ describe('one unpinned lap of the LIV room tour', () => {
   /** The start of view i's orbit, where the ease into it heads. */
   const holdStart = (i: number) => orbit(views[i], -half(views[i])).position;
   /** Where the ease into view i ends: its orbit runs on through the ease. */
-  const easeEnd = (i: number) => orbit(views[i], -half(views[i]) + (2 * half(views[i]) * EASE_MS) / HOLD_MS).position;
+  const easeEnd = (i: number) => orbit(views[i], -half(views[i]) + (2 * half(views[i]) * easeMsOf(views[i])) / HOLD_MS).position;
   const nearestTruss = (p: Vec3) => Math.min(...truss.map((box) => boxGap(box, p)));
 
   it('has the six truss rows the scene builds: four for the movers, two for the washes', () => {
@@ -581,10 +582,19 @@ describe('one unpinned lap of the LIV room tour', () => {
     expect(v['Front of house'].via![0][1]).toBeCloseTo(5.5);
   });
 
-  it('turns the view like a pan, never a whip: under 200 degrees a second at the fastest', () => {
+  it('turns the view like a pan, never a whip: 90 degrees a second at the fastest, the ease lengthened where needed', () => {
     for (let i = 0; i < n; i += 1) {
-      expect(fastestTurn(sampleTourPath(views, i, SAMPLES))).toBeLessThan(200);
+      const ease = easeMsOf(views[i]);
+      expect(ease).toBeGreaterThanOrEqual(EASE_MS);
+      expect(ease).toBeLessThanOrEqual(MAX_EASE_MS);
+      expect(fastestTurn(sampleTourPath(views, i, SAMPLES), ease)).toBeLessThanOrEqual(MAX_TURN_DEG_S);
     }
+    // At the old 3.5 s, DJ booth to Overhead's corner turned the view at
+    // about 150 degrees a second; its ease is lengthened.
+    const overhead = ROOM_TOUR_ORDER.indexOf('Overhead');
+    expect(v.Overhead.ease).toBeGreaterThan(EASE_MS);
+    const quick = views.map((view, i) => (i === overhead ? { ...view, ease: undefined } : view));
+    expect(fastestTurn(sampleTourPath(quick, overhead, SAMPLES), EASE_MS)).toBeGreaterThan(MAX_TURN_DEG_S);
     // In the old order Movers close went on to Side, on the far side of the
     // movers' middle: the camera passed under its own look point and the view
     // swung half a turn in about a third of a second.
@@ -596,7 +606,7 @@ describe('one unpinned lap of the LIV room tour', () => {
       const k = easeInOutCubic(s / SAMPLES);
       return { position: pointAlong([before.position, here.position], k), target: pointAlong([before.target, here.target], k) };
     });
-    expect(fastestTurn(old)).toBeGreaterThan(400);
+    expect(fastestTurn(old, EASE_MS)).toBeGreaterThan(400);
   });
 
   it('looks up only on the way into Movers close, its hold and the way out, under the lifted clamp', () => {
@@ -630,6 +640,121 @@ describe('one unpinned lap of the LIV room tour', () => {
     controls = stepPolarClamp(clamp, controls, views, true); // resumed
     expect(controls).toBe(lifted);
     expect(releasePolarClamp(clamp, controls)).toBe(LEVEL); // tour switched off
+  });
+});
+
+// --- The way in from the live camera: tour start and resume ---------------
+
+describe('the LIV room tour\'s way in from the live camera', () => {
+  const SAMPLES = 120;
+  const fixtures = livFixtures();
+  const scene = livScene();
+  const plan = tourPlanFor(scene, fixtures);
+  const { views, cruise } = plan;
+  const room = plan.room!;
+  const n = views.length;
+  const truss = room.solids.filter((solid) => solid.truss);
+  const nearestTruss = (p: Vec3) => Math.min(...truss.map((box) => boxGap(box, p)));
+  /** Every point in the room, off the balcony's plan and a metre from every truss. */
+  const clearOfAll = (p: Vec3) => insideRoom(room, p)
+    && !room.rings.some((ring) => inRingPlan(ring, p[0], p[2], CAMERA_MARGIN))
+    && nearestTruss(p) >= 1;
+  const expectClear = (path: TourPose[], label: string) => {
+    expect(path).toHaveLength(SAMPLES + 1);
+    path.forEach(({ position }, s) => {
+      expect({ label, s, position, clear: clearOfAll(position) }).toEqual({ label, s, position, clear: true });
+    });
+  };
+
+  // The visualizer's default camera, as the demo opens: outside the house wall.
+  const preset = cameraPreset('iso', scene.layout, scene.outline);
+  const DEFAULT: TourPose = { position: preset.position, target: preset.target };
+
+  // Where a user might leave the camera after a drag or zoom, looking at the floor under the rig.
+  const LEFT: Array<{ name: string; position: Vec3 }> = [
+    { name: 'outside the house wall', position: [2, 5, 16] },
+    { name: 'on the balcony', position: [11.5, 4.6, 3] },
+    { name: 'touching a mover truss', position: [3, 6.6, -2.5] },
+    { name: 'just over a wash truss', position: [0, 4, 1.5] },
+    { name: 'between the rows under the dome', position: [-1, 6, 0] },
+    { name: 'down in the crowd', position: [-4, 1.7, 5] },
+    { name: 'behind the booth, by the LED wall', position: [3, 3.5, -13.2] },
+  ];
+  const LOOK: Vec3 = [0, 2, 0];
+
+  it('starts outside the room, so the first move starts at the nearest clear point', () => {
+    expect(clearOfAll(DEFAULT.position)).toBe(false);
+    const entry = planTourEntry(room, cruise, views, 0, DEFAULT);
+    expect(clearOfAll(entry.from.position)).toBe(true);
+    // Looking the same way as the camera it replaces.
+    lookDirection(entry.from).forEach((value, k) => expect(value).toBeCloseTo(lookDirection(DEFAULT)[k], 6));
+  });
+
+  it(`first move, default camera into ${ROOM_TOUR_ORDER[0]}: in the room, off the balcony, a metre from every truss`, () => {
+    const entry = planTourEntry(room, cruise, views, 0, DEFAULT);
+    expectClear(sampleEntryPath(views, 0, entry, SAMPLES), 'default');
+  });
+
+  for (const left of LEFT) {
+    it(`resume from ${left.name}, into every view: in the room, off the balcony, a metre from every truss`, () => {
+      for (let i = 0; i < n; i += 1) {
+        const entry = planTourEntry(room, cruise, views, i, { position: left.position, target: LOOK });
+        expectClear(sampleEntryPath(views, i, entry, SAMPLES), `${left.name} -> ${views[i].name}`);
+      }
+    });
+  }
+
+  it('lifts or pulls a camera left where the way may not go, and leaves one in the clear where it is', () => {
+    for (const name of ['outside the house wall', 'on the balcony', 'touching a mover truss', 'just over a wash truss']) {
+      const left = LEFT.find((l) => l.name === name)!;
+      expect(clearOfAll(left.position)).toBe(false);
+      const entry = planTourEntry(room, cruise, views, 0, { position: left.position, target: LOOK });
+      expect(entry.from.position).not.toEqual(left.position);
+      // Moved to the nearest clear point, not all the way to the view.
+      const moved = Math.hypot(...[0, 1, 2].map((k) => entry.from.position[k] - left.position[k]));
+      expect(moved).toBeLessThan(6);
+    }
+    const crowd = LEFT.find((l) => l.name === 'down in the crowd')!;
+    expect(clearOfAll(crowd.position)).toBe(true);
+    expect(planTourEntry(room, cruise, views, 0, { position: crowd.position, target: LOOK }).from.position).toEqual(crowd.position);
+  });
+
+  it('never turns the view faster than 90 degrees a second, on the lap, the first move or a resume', () => {
+    for (let i = 0; i < n; i += 1) {
+      expect(fastestTurn(sampleTourPath(views, i, SAMPLES), easeMsOf(views[i]))).toBeLessThanOrEqual(MAX_TURN_DEG_S);
+    }
+    const starts = [DEFAULT, ...LEFT.map((l) => ({ position: l.position, target: LOOK }))];
+    for (const from of starts) {
+      for (let i = 0; i < n; i += 1) {
+        const entry = planTourEntry(room, cruise, views, i, from);
+        expect(entry.ease).toBeGreaterThanOrEqual(EASE_MS);
+        expect(entry.ease).toBeLessThanOrEqual(MAX_EASE_MS);
+        const turn = fastestTurn(sampleEntryPath(views, i, entry, SAMPLES), entry.ease);
+        expect({ from: from.position, i, turn: turn <= MAX_TURN_DEG_S }).toEqual({ from: from.position, i, turn: true });
+      }
+    }
+  });
+
+  it('ends where the lap would have the view after the ease, and holds on from there', () => {
+    const entry = planTourEntry(room, cruise, views, 2, DEFAULT);
+    const end = tourPose(views, entry.ease, 2, entry);
+    const held = tourPose(views, entry.ease + 1, 2, entry);
+    expect(end.index).toBe(2);
+    end.position.forEach((value, k) => expect(value).toBeCloseTo(held.position[k], 2));
+  });
+});
+
+describe('the fixture tour\'s way in (no room)', () => {
+  const { rig, movers } = rigTourBounds([]);
+  const views = tourViews(rig, movers);
+  it('goes straight in over the usual ease, exactly as before', () => {
+    const from: TourPose = { position: [0, 20, 40], target: [0, 0, 0] };
+    const entry = planTourEntry(null, 4, views, 1, from);
+    expect(entry).toEqual({ from, via: [], ease: EASE_MS });
+    for (const t of [0, 500, 1750, 3000, EASE_MS, 6000]) {
+      expect(tourPose(views, t, 1, entry)).toEqual(tourPose(views, t, 1, from));
+    }
+    expect(tourPlanFor(null, [])).toEqual({ views, room: null, cruise: 4 });
   });
 });
 
