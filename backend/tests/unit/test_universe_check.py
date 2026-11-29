@@ -85,7 +85,8 @@ def test_every_patched_universe_one_below_the_node_is_off_by_one():
     assert hint is not None
     assert hint["shift"] == 1 and hint["suggested_universes"] == [1, 2] and hint["both_ways"] is False
     assert "one below" in hint["message"]
-    assert "no universe offset setting" in hint["message"]
+    assert "(Shift patch)" in hint["message"] and "(Offset output)" in hint["message"]
+    assert hint["offset_before"] == 0 and hint["offset_after"] == 1
     assert "Art-Net 0:0:0, 0:0:1" in hint["message"]
 
 

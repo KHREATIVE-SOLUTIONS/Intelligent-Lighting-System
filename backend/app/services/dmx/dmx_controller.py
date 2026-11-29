@@ -50,29 +50,34 @@ class ArtNetProtocol:
         subnet: int = 0,
     ) -> bytes:
         """Create an ArtNet DMX packet."""
-        # Ensure data is 512 bytes
+        port_address = ArtNetProtocol.encode_port_address(universe, net, subnet)
+        return ArtNetProtocol.packet_for_port_address(port_address, data, sequence)
+
+    @staticmethod
+    def wire_port_address(universe: int, net: int = 0, subnet: int = 0, offset: int = 0) -> Optional[int]:
+        """The Port-Address an app universe goes out on, or None if the offset puts it out of range.
+
+        The one mapping: encode as the engine always has, then add the
+        universe offset. ``app_universe_for(address - offset)`` undoes it.
+        """
+        address = ArtNetProtocol.encode_port_address(int(universe), net, subnet) + int(offset or 0)
+        if address < 0 or address > 0x7FFF:
+            return None
+        return address
+
+    @staticmethod
+    def packet_for_port_address(port_address: int, data: bytes, sequence: int = 0) -> bytes:
+        """An ArtDmx packet for an already worked out 15-bit Port-Address."""
         if len(data) < 512:
             data = data + bytes(512 - len(data))
         elif len(data) > 512:
             data = data[:512]
-
-        # ArtNet header
         packet = bytearray(ArtNetProtocol.ARTNET_HEADER)
-
-        # OpCode (little endian)
-        packet.extend(struct.pack('<H', ArtNetProtocol.OPCODE_DMX))
-
-        # Protocol version (big endian)
+        packet.extend(struct.pack('<H', ArtNetProtocol.OPCODE_DMX))   # OpCode, little endian
         packet.extend(struct.pack('>H', ArtNetProtocol.PROTOCOL_VERSION))
-
-        # Sequence (0 = disabled)
-        packet.append(sequence)
-
-        # Physical port
-        packet.append(0)
-
+        packet.append(sequence)   # 0 = sequencing off
+        packet.append(0)          # physical port
         # Port-Address: SubUni (Sub-Net + Universe) then Net
-        port_address = ArtNetProtocol.encode_port_address(universe, net, subnet)
         packet.append(port_address & 0xFF)
         packet.append((port_address >> 8) & 0x7F)
 
@@ -138,6 +143,10 @@ class DMXController:
         # ArtDmx sequence runs 1-255 per Port-Address; 0 means "sequencing off",
         # so a shared counter wrapping through 0 made nodes drop reordering checks.
         self._sequences: Dict[int, int] = {}
+        # A universe offset waiting for the transmitter to switch to it between
+        # two frames (see set_universe_offset). None when there is none.
+        self._pending_offset: Optional[int] = None
+        self.offset_switches = 0
         self._universe_errors: Dict[int, str] = {}
         self.blackout_on_stop = settings.DMX_BLACKOUT_ON_STOP
         self.target_fps = settings.DMX_FPS
@@ -170,6 +179,59 @@ class DMXController:
     def active_universes(self) -> List[int]:
         """Get list of active universe numbers."""
         return list(self.universes.keys())
+
+    UNIVERSE_OFFSET_MIN = -16
+    UNIVERSE_OFFSET_MAX = 16
+
+    @property
+    def universe_offset(self) -> int:
+        """The offset output uses, or is about to switch to on the next frame."""
+        pending = self._pending_offset
+        return int(pending if pending is not None else (self.config.universe_offset or 0))
+
+    def offset_problem(self, offset: Any, universes: Optional[List[int]] = None) -> Optional[str]:
+        """Why ``offset`` cannot be used, or None. Checks the range and every driven universe."""
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            return f"The universe offset must be a whole number, not {offset!r}."
+        if not self.UNIVERSE_OFFSET_MIN <= offset <= self.UNIVERSE_OFFSET_MAX:
+            return (f"The universe offset must be between {self.UNIVERSE_OFFSET_MIN} and "
+                    f"{self.UNIVERSE_OFFSET_MAX}, not {offset}.")
+        check = self.active_universes if universes is None else universes
+        for universe in sorted(set(check)):
+            if ArtNetProtocol.wire_port_address(universe, self.config.net, self.config.subnet, offset) is None:
+                return (f"An offset of {offset:+d} would put universe {universe} below Art-Net 0:0:0 "
+                        "(or above the last Port-Address), so it cannot go out.")
+        return None
+
+    def set_universe_offset(self, offset: int, universes: Optional[List[int]] = None) -> int:
+        """Move output to a new universe offset without a flash. Sends nothing itself.
+
+        Not live: the config changes at once. Live: the transmitter makes the
+        switch at the start of its next frame. It sends that frame dark on the
+        old mapping (so a node left behind is not holding the last look),
+        switches, and sends it dark on the new mapping too, so no node gets
+        one frame of another universe's levels at full. The frame after is the
+        show on the new mapping. Raises ValueError for an offset that
+        ``offset_problem`` refuses.
+        """
+        problem = self.offset_problem(offset, universes)
+        if problem:
+            raise ValueError(problem)
+        current = int(self.config.universe_offset or 0)
+        if not self.is_connected:
+            self._pending_offset = None
+            self.config = self.config.model_copy(update={"universe_offset": offset})
+        elif offset == current:
+            self._pending_offset = None
+        else:
+            self._pending_offset = offset
+        return offset
+
+    def _take_pending_offset(self) -> Optional[int]:
+        pending, self._pending_offset = self._pending_offset, None
+        if pending is not None and pending != (self.config.universe_offset or 0):
+            return pending
+        return None
 
     @property
     def packets_sent(self) -> int:
@@ -264,6 +326,12 @@ class DMXController:
                     "on its own", self.THREAD_JOIN_TIMEOUT
                 )
 
+        # A switch the transmitter never got to: nothing is on the wire to
+        # switch any more, so the config simply takes the new offset.
+        pending = self._take_pending_offset()
+        if pending is not None:
+            self.config = self.config.model_copy(update={"universe_offset": pending})
+
         # Close only the socket this disconnect owned, never one a later connect made.
         if sock is not None:
             sock.close()
@@ -329,6 +397,10 @@ class DMXController:
         a stage that cannot vouch for a frame does not get to pass it.
         """
         requested = {number: entry.data for number, entry in list(self.universes.items())}
+        switch_to = self._take_pending_offset()
+        if switch_to is not None:
+            self._switch_offset(switch_to, list(requested), stop)
+            return
         try:
             staged = self.output_stage.process(requested, now)
         except Exception as e:
@@ -354,6 +426,29 @@ class DMXController:
                     logger.warning("ArtNet output error (suppressing repeats): %s", e)
                     self._send_error_logged = True
 
+    def _switch_offset(self, offset: int, universes: List[int], stop: Optional[threading.Event]) -> None:
+        """One dark frame on the old mapping, the switch, one dark frame on the new.
+
+        Runs in the transmitter's own frame, so no show frame can go out
+        between the two halves. Dark is the stage's own dark frame, the same
+        one a failed stage or a final blackout sends.
+        """
+        dark = dark_frame()
+        old = int(self.config.universe_offset or 0)
+        for current in (old, offset):
+            if current == offset:
+                self.config = self.config.model_copy(update={"universe_offset": offset})
+            for universe in universes:
+                if stop is not None and stop.is_set():
+                    return
+                try:
+                    self._send_universe(universe, dark, offset=current)
+                except Exception as e:
+                    self.send_error_count += 1
+                    self.last_send_error = str(e)
+        self.offset_switches += 1
+        logger.info("Art-Net universe offset %+d -> %+d (one dark frame on each)", old, offset)
+
     def _note_watchdog(self) -> None:
         """Say so once when the watchdog starts fading the rig, and once when it lets go."""
         tripped = self.output_stage.watchdog_level < 1.0
@@ -367,19 +462,26 @@ class DMXController:
         else:
             logger.warning("The show engine is producing frames again; output follows it")
 
-    def _put_on_wire(self, sock: socket.socket, universe: int, frame: StagedFrame) -> None:
+    def _put_on_wire(self, sock: socket.socket, universe: int, frame: StagedFrame,
+                     offset: Optional[int] = None) -> None:
         """Send one ArtDmx packet. The only place in the application a packet leaves.
 
         It takes a frame the output stage produced and nothing else, so a new
         write path cannot reach the wire without going through the stage.
+        ``universe`` is the app's; the universe offset (the config's unless
+        given) is added here and nowhere else. A universe the offset would put
+        out of range is refused, never wrapped onto another one.
         """
         if not isinstance(frame, StagedFrame):
             raise TypeError("only a frame from the output stage may be sent")
-        packet = ArtNetProtocol.create_dmx_packet(
-            universe, frame, self._next_sequence(universe),
-            net=self.config.net, subnet=self.config.subnet,
-        )
-        sock.sendto(packet, (self.target_ip, self.config.port))
+        config = self.config
+        if offset is None:
+            offset = config.universe_offset or 0
+        address = ArtNetProtocol.wire_port_address(universe, config.net, config.subnet, offset)
+        if address is None:
+            raise ValueError(f"universe {universe} with offset {offset:+d} is not a Port-Address")
+        packet = ArtNetProtocol.packet_for_port_address(address, frame, self._next_sequence(address))
+        sock.sendto(packet, (self.target_ip, config.port))
 
     FINAL_BLACKOUT_REPEATS = 3
     RELEASE_FRAMES = 3
@@ -441,6 +543,8 @@ class DMXController:
             for universe_num in list(self.universes):
                 try:
                     self._put_on_wire(sock, universe_num, zeros)
+                except ValueError:
+                    continue   # not a Port-Address at this offset: nothing went out there
                 except OSError as e:
                     logger.warning("ArtNet blackout-on-stop failed for universe %s: %s",
                                    universe_num, e)
@@ -472,7 +576,7 @@ class DMXController:
         self._sequences[universe] = seq
         return seq
 
-    def _send_universe(self, universe: int, data: StagedFrame):
+    def _send_universe(self, universe: int, data: StagedFrame, offset: Optional[int] = None):
         """Send a single universe the output stage has passed."""
         sock = self.socket
         if not sock or not self.is_connected:
@@ -480,7 +584,7 @@ class DMXController:
 
         target = (self.target_ip, self.config.port)
         try:
-            self._put_on_wire(sock, universe, data)
+            self._put_on_wire(sock, universe, data, offset)
             self.frames_sent += 1
             self.last_send_time = time.time()
             # Healthy only once every universe is: one good universe must not
@@ -519,6 +623,7 @@ class DMXController:
             "target_ip": self.target_ip,
             "port": self.config.port,
             "broadcast": self.is_broadcast,
+            "universe_offset": self.universe_offset,
             "frames_sent": self.frames_sent,
             "send_error_count": self.send_error_count,
             "last_send_error": self.last_send_error,
@@ -539,6 +644,12 @@ class DMXController:
             if was_connected:
                 await self._disconnect()
 
+            # A caller that did not say what offset it wants keeps the current
+            # one: rebuilding the config to change the target must not move
+            # every universe back by the offset.
+            if "universe_offset" not in config.model_fields_set:
+                config = config.model_copy(update={"universe_offset": self.universe_offset})
+            self._pending_offset = None
             self.config = config
 
             if was_connected:

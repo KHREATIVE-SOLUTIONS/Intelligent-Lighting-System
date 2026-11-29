@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from app.services.dmx.artnet_discovery import ArtNetNode, app_universe_for
+from app.services.dmx.dmx_controller import ArtNetProtocol
 
 STATUS_OK = "ok"                 # every patched universe goes out of the node
 STATUS_MISMATCH = "mismatch"     # at least one patched universe does not
@@ -45,13 +46,23 @@ NUMBERING = (
 )
 
 
-def art_net_label(app_universe: int, net: int, subnet: int) -> str:
+def art_net_label(app_universe: int, net: int, subnet: int, offset: int = 0) -> str:
     """The Net:Sub-Net:Universe an app universe goes out as (the engine's own rule)."""
-    if app_universe > 0x0F:
-        address = app_universe & 0x7FFF
-    else:
-        address = ((net & 0x7F) << 8) | ((subnet & 0x0F) << 4) | (app_universe & 0x0F)
+    address = ArtNetProtocol.wire_port_address(app_universe, net, subnet, offset)
+    if address is None:
+        return "none"
     return f"{address >> 8}:{(address >> 4) & 0x0F}:{address & 0x0F}"
+
+
+def app_universe_on(port_address: int, net: int, subnet: int, offset: int = 0) -> Optional[int]:
+    """The app universe that lands on a node's ``port_address``: the inverse of the sender.
+
+    The sender adds ``offset`` after encoding, so take it off first.
+    """
+    unshifted = int(port_address) - int(offset or 0)
+    if unshifted < 0:
+        return None
+    return app_universe_for(unshifted, net, subnet)
 
 
 def is_broadcast(ip: Optional[str]) -> bool:
@@ -83,17 +94,18 @@ def _universe_word(universes: Sequence[int]) -> str:
     return "universe" if len(universes) == 1 else "universes"
 
 
-def node_outputs(nodes: Sequence[ArtNetNode], net: int, subnet: int) -> Dict[str, Any]:
+def node_outputs(nodes: Sequence[ArtNetNode], net: int, subnet: int, offset: int = 0) -> Dict[str, Any]:
     """What a set of replies from one node output, in app numbers.
 
     ``universes``: app universe -> the node's Net:Sub-Net:Universe label.
-    ``unreachable``: output ports the engine cannot reach from its Net/Sub-Net.
+    ``unreachable``: output ports the engine cannot reach from its Net/Sub-Net
+    (and universe offset).
     """
     universes: Dict[int, str] = {}
     unreachable: List[str] = []
     for node in nodes:
         for port in node.output_ports:
-            app = app_universe_for(port.port_address, net, subnet)
+            app = app_universe_on(port.port_address, net, subnet, offset)
             if app is None:
                 if port.label not in unreachable:
                     unreachable.append(port.label)
@@ -102,12 +114,15 @@ def node_outputs(nodes: Sequence[ArtNetNode], net: int, subnet: int) -> Dict[str
     return {"universes": dict(sorted(universes.items())), "unreachable": unreachable}
 
 
-def off_by_one(patched: Sequence[int], node_set: Iterable[int], net: int, subnet: int) -> Optional[Dict[str, Any]]:
+def off_by_one(
+    patched: Sequence[int], node_set: Iterable[int], net: int, subnet: int, offset: int = 0,
+) -> Optional[Dict[str, Any]]:
     """The hint when every patched universe sits exactly one away from a node universe.
 
     Only asked when something is missing. The shift must be the same for every
     patched universe (all one up, or all one down); a patch that is merely a
-    subset of the node's universes is not off by one.
+    subset of the node's universes is not off by one. ``offset_after`` is the
+    output universe offset the Offset output fix would set.
     """
     nodes = set(node_set)
     if not patched or not nodes:
@@ -120,17 +135,21 @@ def off_by_one(patched: Sequence[int], node_set: Iterable[int], net: int, subnet
     shift = shifts[0]
     moved = [u + shift for u in patched]
     direction = "below" if shift == 1 else "above"
-    labels = ", ".join(art_net_label(u, net, subnet) for u in patched)
+    labels = ", ".join(art_net_label(u, net, subnet, offset) for u in patched)
+    way = "up" if shift == 1 else "down"
     message = (
         f"Probably off by one: the rig is patched on {_universe_word(patched)} {_list(patched)} and the node "
         f"outputs {_list(moved)}, so every patched universe is exactly one {direction} one the node outputs. "
-        "One side is counting universes from 1 and the other from 0. There is no universe offset setting in "
-        f"this app: either move the rig's patch one universe {'up' if shift == 1 else 'down'}, or set the "
-        f"node's output ports to Art-Net {labels}."
+        "One side is counting universes from 1 and the other from 0. Fix it one of three ways: move the rig's "
+        f"patch one universe {way} (Shift patch), send this app's Art-Net output one universe {way} and keep "
+        f"the patch (Offset output), or set the node's output ports to Art-Net {labels}."
     )
     if len(shifts) == 2:
         message += " (The node's universes are one away in both directions, so check which way.)"
-    return {"shift": shift, "both_ways": len(shifts) == 2, "suggested_universes": moved, "message": message}
+    return {
+        "shift": shift, "both_ways": len(shifts) == 2, "suggested_universes": moved, "message": message,
+        "offset_before": offset, "offset_after": offset + shift,
+    }
 
 
 def compare_universes(
@@ -140,13 +159,15 @@ def compare_universes(
     nodes: Optional[Sequence[ArtNetNode]],
     net: int = 0,
     subnet: int = 0,
+    offset: int = 0,
 ) -> Dict[str, Any]:
     """Compare the patch with the output target's node.
 
     ``patched``: universe -> fixtures. ``nodes``: every node the last scan
-    heard, or None when no scan has run. Returns ``status`` (ok, mismatch,
-    unknown, no_patch), a ``reason`` in a sentence, and one row per universe
-    that is patched or that the node outputs.
+    heard, or None when no scan has run. ``offset``: the output's universe
+    offset, added after Net/Sub-Net on the way out. Returns ``status`` (ok,
+    mismatch, unknown, no_patch), a ``reason`` in a sentence, and one row per
+    universe that is patched or that the node outputs.
     """
     patched = {int(u): int(n) for u, n in sorted(patched.items()) if int(n) > 0}
     patched_list = list(patched)
@@ -163,13 +184,14 @@ def compare_universes(
         "off_by_one": None,
         "engine_net": net,
         "engine_subnet": subnet,
+        "universe_offset": offset,
         "numbering": NUMBERING,
     }
 
     def unknown_rows() -> List[Dict[str, Any]]:
         return [
             {"universe": u, "fixtures": patched[u], "node_outputs": None, "status": ROW_UNKNOWN,
-             "art_net": art_net_label(u, net, subnet)}
+             "art_net": art_net_label(u, net, subnet, offset)}
             for u in patched_list
         ]
 
@@ -183,7 +205,7 @@ def compare_universes(
     node_info: Optional[Dict[str, Any]] = None
     node_map: Dict[int, str] = {}
     if replies:
-        outputs = node_outputs(replies, net, subnet)
+        outputs = node_outputs(replies, net, subnet, offset)
         node_map = outputs["universes"]
         first = replies[0]
         node_info = {
@@ -246,7 +268,7 @@ def compare_universes(
             "fixtures": patched.get(u, 0),
             "node_outputs": u in node_map,
             "status": status,
-            "art_net": node_map.get(u) or art_net_label(u, net, subnet),
+            "art_net": node_map.get(u) or art_net_label(u, net, subnet, offset),
         })
     missing = [u for u in patched_list if u not in node_map]
     node_only = [u for u in node_map if u not in patched]
@@ -258,7 +280,7 @@ def compare_universes(
             reason += f" It also outputs {_list(node_only)}, where nothing is patched."
         return answer(STATUS_OK, reason, rows, **extra)
 
-    hint = off_by_one(patched_list, node_map, net, subnet)
+    hint = off_by_one(patched_list, node_map, net, subnet, offset)
     fixtures_dark = sum(patched[u] for u in missing)
     if node_map:
         outs = f"it outputs {_universe_word(list(node_map))} {_list(list(node_map))}"

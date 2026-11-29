@@ -56,6 +56,11 @@ class ArtNetConfig(BaseModel):
 
     ``net`` and ``subnet`` are packed with a 0-15 ``universe`` into the 15-bit
     Port-Address; a ``universe`` above 15 is itself a full Port-Address.
+
+    ``universe_offset`` is added to that Port-Address on the way out, so +1
+    sends app universe 0 as Art-Net 0:0:1. It exists for a node that counts
+    one off from this app; Net/Sub-Net cannot do that, since one Sub-Net step
+    moves 16 universes.
     """
     ip_address: str = "255.255.255.255"
     port: int = Field(default=6454, ge=1, le=65535)
@@ -63,6 +68,7 @@ class ArtNetConfig(BaseModel):
     net: int = Field(default=0, ge=0, le=127)
     subnet: int = Field(default=0, ge=0, le=15)
     universes: List[int] = Field(default_factory=lambda: [0])
+    universe_offset: int = Field(default=0, ge=-16, le=16)
 
 
 class DMXFixtureState(BaseModel):

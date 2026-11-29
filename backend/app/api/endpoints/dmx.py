@@ -7,10 +7,11 @@ Endpoints for DMX/ArtNet control operations.
 
 import asyncio
 import ipaddress
+import secrets
 import time
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import get_db
@@ -20,6 +21,7 @@ from app.schemas.dmx import (
     DMXCueCommand, DMXBlackoutCommand,
 )
 from app.services.dmx import artnet_discovery, artnet_target, universe_check
+from app.services.rig import universe_shift
 
 router = APIRouter()
 
@@ -80,9 +82,20 @@ def universe_check_for(app_state, patched: dict) -> dict:
         nodes=scan["nodes"] if scan is not None else None,
         net=controller.config.net if controller is not None else 0,
         subnet=controller.config.subnet if controller is not None else 0,
+        offset=output_offset(controller),
     )
     result["scanned_at"] = scan["at"] if scan is not None else None
     return result
+
+
+def output_offset(controller) -> int:
+    """The universe offset output uses (or is switching to); 0 without a controller."""
+    if controller is None:
+        return 0
+    value = getattr(controller, "universe_offset", None)
+    if value is None:
+        value = getattr(getattr(controller, "config", None), "universe_offset", 0)
+    return int(value or 0)
 
 
 UNIVERSE_CHECK_MAX_SCAN = 2.0
@@ -117,6 +130,211 @@ async def get_universe_check(
     return result
 
 
+# ---------------------------------------------------------------------------
+# Off-by-one fixes. Both are operator-confirmed (the UI dry-runs first) and
+# neither sends DMX: a patch shift goes through the rig rebuild Activate uses,
+# an output offset is switched by the transmitter between two frames.
+# ---------------------------------------------------------------------------
+
+
+class ShiftPatchRequest(BaseModel):
+    shift: StrictInt
+    dry_run: bool = True
+
+
+class UndoShiftRequest(BaseModel):
+    token: StrictStr
+
+
+class OffsetOutputRequest(BaseModel):
+    # Either a shift on top of the current offset (the hint's +1 or -1), or
+    # the offset itself (0 puts output back to plain numbering).
+    shift: Optional[StrictInt] = None
+    offset: Optional[StrictInt] = Field(default=None, ge=-16, le=16)
+
+
+def _valid_shift(shift: int) -> int:
+    if shift not in universe_shift.VALID_SHIFTS:
+        raise HTTPException(status_code=422, detail=f"shift must be 1 or -1, not {shift}")
+    return shift
+
+
+def _live_rig_id(request: Request) -> int:
+    live = getattr(request.app.state, "live_rig", None) or {}
+    if live.get("demo") or live.get("id") is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The rig on stage is the demo rig, which has no saved patch to shift. "
+                   "Activate the venue's rig first, or use Offset output.",
+        )
+    return int(live["id"])
+
+
+def _patch_rows(rig) -> List[dict]:
+    from app.api.endpoints.rigs import _rig_fixture_footprint
+
+    return [
+        {"id": rf.id, "name": rf.name, "universe": rf.universe, "dmx_address": rf.dmx_address,
+         "footprint": _rig_fixture_footprint(rf), "mode_id": rf.mode_id, "is_active": rf.is_active}
+        for rf in rig.fixtures
+    ]
+
+
+async def _load_live_patch(db: AsyncSession, rig_id: int):
+    from app.services.rig.rig_loader import load_rig_for_engine
+
+    rig = await load_rig_for_engine(db, rig_id)
+    if rig is None:
+        raise HTTPException(status_code=404, detail=f"The rig on stage (id {rig_id}) is not in the database.")
+    return rig
+
+
+async def _apply_universes(request: Request, db: AsyncSession, rig_id: int, universes: dict) -> List[dict]:
+    """Patch ``universes`` (fixture id -> universe) and put the rebuilt rig on stage.
+
+    The Activate path: write, rebuild, refuse with nothing changed if the
+    rebuilt rig has a problem, commit, install between two engine frames.
+    Groups, positions and every export read the same rows, so they follow.
+    """
+    from app.services.rig.live_rig import install_patched_rig, rig_problems
+    from app.services.rig.rig_loader import build_manager_from_rig
+
+    rig = await _load_live_patch(db, rig_id)
+    for rf in rig.fixtures:
+        if rf.id in universes:
+            rf.universe = universes[rf.id]
+    await db.flush()
+    rig = await _load_live_patch(db, rig_id)
+    manager = build_manager_from_rig(rig)
+    problems = rig_problems(manager)
+    if problems:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="The patch was not changed: the moved rig would not run. " + "; ".join(problems[:5]),
+        )
+    rows = _patch_rows(rig)
+    name = rig.name
+    await db.commit()
+    # No await from here to the return: the engine changes rig between two frames.
+    install_patched_rig(request.app, manager, rig_id=rig_id, name=name)
+    return rows
+
+
+def _check_now(request: Request) -> dict:
+    return universe_check_for(request.app.state, live_patch_counts(request.app.state))
+
+
+@router.post("/universe-check/shift-patch")
+async def shift_patch(body: ShiftPatchRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Move every fixture the show drives one universe up or down, addresses unchanged.
+
+    ``dry_run`` (the default) changes nothing and lists each fixture's old and
+    new universe with any problem: a universe below 0 or above 15, or channels
+    landing on a switched-off fixture that stays put. A real run is refused
+    with 409 while any problem stands; otherwise it applies in one step and
+    returns an ``undo_token`` for POST /universe-check/undo-shift. Only the
+    last shift can be undone. Sends no DMX.
+    """
+    from app.services.rig.live_rig import live_rig_version
+
+    shift = _valid_shift(body.shift)
+    rig_id = _live_rig_id(request)
+    rig = await _load_live_patch(db, rig_id)
+    rows = _patch_rows(rig)
+    plan = universe_shift.plan_shift(rows, shift)
+    answer = {"rig": {"id": rig_id, "name": rig.name}, **plan, "dry_run": body.dry_run}
+    if body.dry_run:
+        return answer
+    if not plan["moves"]:
+        raise HTTPException(status_code=409, detail="Nothing in the rig on stage is switched on, so nothing moves.")
+    if plan["problems"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The patch was not shifted: " + " ".join(plan["problems"][:5]),
+        )
+
+    previous = {m["id"]: m["old_universe"] for m in plan["moves"]}
+    after = await _apply_universes(request, db, rig_id, {m["id"]: m["new_universe"] for m in plan["moves"]})
+    token = secrets.token_urlsafe(16)
+    request.app.state.universe_shift_undo = {
+        "token": token, "rig_id": rig_id, "shift": shift, "previous": previous,
+        "fingerprint": universe_shift.fingerprint(after),
+    }
+    return {
+        **answer, "applied": True, "undo_token": token,
+        "live_rig_version": live_rig_version(request.app), "check": _check_now(request),
+    }
+
+
+@router.post("/universe-check/undo-shift")
+async def undo_shift(body: UndoShiftRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Put every fixture back on the universe it had before the last patch shift.
+
+    Refused with 409 for any token but the last shift's, once it has been
+    used, or when the patch has changed since (a fixture moved, added,
+    removed or switched). Sends no DMX.
+    """
+    from app.services.rig.live_rig import live_rig_version
+
+    saved = getattr(request.app.state, "universe_shift_undo", None)
+    if not isinstance(saved, dict) or not secrets.compare_digest(str(saved.get("token")), body.token):
+        raise HTTPException(status_code=409, detail="Only the last patch shift can be undone, and this is not it.")
+    live = getattr(request.app.state, "live_rig", None) or {}
+    if live.get("id") != saved["rig_id"]:
+        raise HTTPException(status_code=409, detail="Another rig is on stage now, so the shift cannot be undone.")
+    rig = await _load_live_patch(db, saved["rig_id"])
+    rows = _patch_rows(rig)
+    if universe_shift.fingerprint(rows) != saved["fingerprint"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The patch has changed since the shift, so undoing it could move the wrong fixtures. "
+                   "Shift it back by hand or with Shift patch.",
+        )
+    moves = universe_shift.undo_moves(saved["previous"], rows)
+    await _apply_universes(request, db, saved["rig_id"], {m["id"]: m["new_universe"] for m in moves})
+    request.app.state.universe_shift_undo = None
+    return {
+        "undone": True, "moves": moves,
+        "live_rig_version": live_rig_version(request.app), "check": _check_now(request),
+    }
+
+
+@router.post("/universe-check/offset-output")
+async def offset_output(body: OffsetOutputRequest, request: Request):
+    """Keep the patch and send Art-Net with a universe offset (-16..16).
+
+    ``shift`` adds the hint's +1 or -1 to the current offset; ``offset`` sets
+    it outright. Goes out through the one sender and the output stage: while
+    live, the transmitter switches between two frames with one dark frame on
+    the old and the new mapping, so no node gets another universe's levels.
+    Saved with the remembered Art-Net target. Sends nothing itself.
+    """
+    controller = getattr(request.app.state, "dmx_controller", None)
+    if controller is None:
+        raise HTTPException(status_code=500, detail="DMX controller not initialized")
+    if (body.shift is None) == (body.offset is None):
+        raise HTTPException(status_code=422, detail="Give either shift (1 or -1) or offset (-16..16), not both.")
+    before = output_offset(controller)
+    new = body.offset if body.offset is not None else before + _valid_shift(body.shift)
+    universes = sorted(set(live_patch_counts(request.app.state)) | set(controller.active_universes))
+    problem = controller.offset_problem(new, universes)
+    if problem:
+        raise HTTPException(status_code=409, detail=f"The output was not changed: {problem}")
+    controller.set_universe_offset(new, universes)
+
+    target = controller.target_ip
+    mode = "broadcast" if target.endswith(".255") else "unicast"
+    memory = _target_memory(request)
+    node_name = memory.saved.node_name if memory.saved is not None and memory.saved.ip == target else None
+    remembered = _remember(request, target, mode, node_name)
+    return {
+        "universe_offset": new, "previous_offset": before,
+        "switching": controller.is_connected and new != before,
+        **remembered, "target_info": _target_info(request), "check": _check_now(request),
+    }
+
+
 @router.get("/artnet/discover")
 async def discover_artnet_nodes(
     request: Request,
@@ -143,7 +361,8 @@ async def discover_artnet_nodes(
     result = await _scan(request, artnet_discovery.clamp_timeout(timeout))
 
     warnings = list(result.warnings)
-    warnings.extend(artnet_discovery.map_universes(result.nodes, net, subnet))
+    offset = output_offset(controller)
+    warnings.extend(artnet_discovery.map_universes(result.nodes, net, subnet, offset))
 
     nodes = []
     for node in result.nodes:
@@ -166,9 +385,11 @@ async def discover_artnet_nodes(
         "target_info": _target_info(request),
         "engine_net": net,
         "engine_subnet": subnet,
+        "universe_offset": offset,
         "universe_numbering": (
             "app_universe 0-15 = Port-Address engine Net:Sub-Net:0-15; "
-            "above 15 = the full 15-bit Port-Address; null = out of reach"
+            "above 15 = the full 15-bit Port-Address; null = out of reach; "
+            "the universe offset is taken off the Port-Address first"
         ),
     }
 
@@ -194,9 +415,10 @@ def _target_memory(request: Request) -> artnet_target.TargetMemory:
 
 
 def _remember(request: Request, ip: str, mode: str, node_name: Optional[str] = None) -> dict:
-    """Save the target just applied and say whether a restart will keep it."""
+    """Save the target just applied, with the output's universe offset, and say whether a restart will keep it."""
     memory = _target_memory(request)
-    ok, error = memory.remember(ip, mode, node_name)
+    offset = output_offset(getattr(request.app.state, 'dmx_controller', None))
+    ok, error = memory.remember(ip, mode, node_name, offset)
     return {"remembered": ok, "remember_error": error}
 
 
@@ -209,9 +431,10 @@ def _target_info(request: Request) -> dict:
 async def use_artnet_node(body: UseNodeRequest, request: Request):
     """Send Art-Net to one discovered node, through the existing unicast path.
 
-    Keeps the configured universes and the rig's Net/Sub-Net. There is no
-    universe offset setting in this app, so none is taken. The choice is
-    saved and survives a restart; ``remembered`` says whether the save worked.
+    Keeps the configured universes, the rig's Net/Sub-Net and the output's
+    universe offset (the universe check says if the new node needs another).
+    The choice is saved and survives a restart; ``remembered`` says whether
+    the save worked.
     """
     controller = getattr(request.app.state, 'dmx_controller', None)
     if controller is None:
@@ -251,7 +474,8 @@ async def forget_saved_artnet_target(request: Request):
     """Forget the saved target and send output back to ARTNET_IP or the default.
 
     Removes the file even when it was unreadable. Keeps the rig's Net/Sub-Net
-    and universes. Safe to call when nothing is saved.
+    and universes. The universe offset went with the saved node, so it goes
+    back to 0. Safe to call when nothing is saved.
     """
     memory = _target_memory(request)
     try:
@@ -272,6 +496,7 @@ async def forget_saved_artnet_target(request: Request):
             net=controller.config.net,
             subnet=controller.config.subnet,
             universes=list(controller.config.universes or [0]),
+            universe_offset=0,
         ))
     info = _target_info(request)
     return {

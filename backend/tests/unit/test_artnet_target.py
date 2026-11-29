@@ -91,7 +91,8 @@ def test_artnet_use_node_saves_the_target_with_its_name():
     raw = json.loads(_saved_file().read_text())
     assert raw["ip"] == "2.0.0.50" and raw["mode"] == "unicast"
     assert raw["node_name"] == "MA NODE4" and raw["version"] == 1
-    assert set(raw) == {"version", "ip", "mode", "node_name", "saved_at"}, "nothing else stored"
+    assert set(raw) == {"version", "ip", "mode", "node_name", "saved_at", "universe_offset"}, "nothing else stored"
+    assert raw["universe_offset"] == 0
 
 
 def test_artnet_use_node_without_a_name_still_saves():

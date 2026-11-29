@@ -60,6 +60,8 @@ class SavedTarget:
     mode: str  # "unicast" | "broadcast"
     node_name: Optional[str] = None
     saved_at: Optional[float] = None
+    # The output's universe offset for this node (0 when the file has none).
+    universe_offset: int = 0
 
     @property
     def broadcast(self) -> bool:
@@ -79,7 +81,19 @@ class SavedTarget:
             "mode": self.mode,
             "node_name": self.node_name,
             "saved_at": self.saved_at,
+            "universe_offset": self.universe_offset,
         }
+
+
+UNIVERSE_OFFSET_MIN = -16
+UNIVERSE_OFFSET_MAX = 16
+
+
+def clean_offset(value: object) -> Optional[int]:
+    """A saved universe offset, or None when it is not a whole number in range."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if UNIVERSE_OFFSET_MIN <= value <= UNIVERSE_OFFSET_MAX else None
 
 
 def settings_path(data_dir: Optional[Path] = None) -> Path:
@@ -151,12 +165,20 @@ def load(data_dir: Optional[Path] = None) -> Tuple[Optional[SavedTarget], Option
     if problem:
         return None, _warn(path, problem)
     saved_at = raw.get("saved_at")
+    # An older file has no offset (0). A bad one is ignored, not the whole
+    # target: the node is still the right node, only the offset is unknown.
+    warning = None
+    offset = clean_offset(raw.get("universe_offset", 0))
+    if offset is None:
+        warning = _warn(path, f"universe_offset {raw.get('universe_offset')!r} is not -16..16; using 0")
+        offset = 0
     return SavedTarget(
         ip=str(ipaddress.IPv4Address(ip.strip())),
         mode=mode,
         node_name=clean_node_name(raw.get("node_name")),
         saved_at=float(saved_at) if isinstance(saved_at, (int, float)) and not isinstance(saved_at, bool) else None,
-    ), None
+        universe_offset=offset,
+    ), warning
 
 
 def _warn(path: Path, reason: str) -> str:
@@ -170,16 +192,20 @@ def save(
     mode: str,
     node_name: Optional[str] = None,
     data_dir: Optional[Path] = None,
+    universe_offset: int = 0,
 ) -> SavedTarget:
     """Write the target atomically. Raises ValueError for a bad target, OSError on disk trouble."""
     problem = validate_target(ip, mode)
     if problem:
         raise ValueError(problem)
+    if clean_offset(universe_offset) is None:
+        raise ValueError(f"universe offset must be {UNIVERSE_OFFSET_MIN}..{UNIVERSE_OFFSET_MAX}, not {universe_offset!r}")
     target = SavedTarget(
         ip=str(ipaddress.IPv4Address(ip.strip())),
         mode=mode,
         node_name=clean_node_name(node_name),
         saved_at=round(time.time(), 3),
+        universe_offset=universe_offset,
     )
     path = settings_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -262,10 +288,12 @@ class TargetMemory:
             return self.env_ip, SOURCE_ENV
         return self.default, SOURCE_DEFAULT
 
-    def remember(self, ip: str, mode: str, node_name: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    def remember(
+        self, ip: str, mode: str, node_name: Optional[str] = None, universe_offset: int = 0,
+    ) -> Tuple[bool, Optional[str]]:
         """Save, best effort: a read-only disk must not fail the switch itself."""
         try:
-            self.saved = save(ip, mode, node_name, self.data_dir)
+            self.saved = save(ip, mode, node_name, self.data_dir, universe_offset=universe_offset)
         except (OSError, ValueError) as e:
             self.last_save_error = f"Could not save the Art-Net target: {e}"
             logger.warning(self.last_save_error)
@@ -328,11 +356,13 @@ def apply_at_startup(controller, memory: TargetMemory) -> str:
     ip, broadcast, source = resolve_startup(memory.saved, memory.env_ip, memory.default)
     if source == SOURCE_SAVED:
         controller.config = controller.config.model_copy(
-            update={"ip_address": ip, "broadcast": broadcast}
+            update={"ip_address": ip, "broadcast": broadcast,
+                    "universe_offset": memory.saved.universe_offset}
         )
         logger.info(
-            "Art-Net output: saved target %s (%s%s)", ip, memory.saved.mode,
+            "Art-Net output: saved target %s (%s%s%s)", ip, memory.saved.mode,
             f", node {memory.saved.node_name}" if memory.saved.node_name else "",
+            f", universe offset {memory.saved.universe_offset:+d}" if memory.saved.universe_offset else "",
         )
     else:
         logger.info("Art-Net output: %s from %s", controller.target_ip, source)

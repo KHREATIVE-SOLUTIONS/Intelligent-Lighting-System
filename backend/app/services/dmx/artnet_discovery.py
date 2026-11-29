@@ -253,19 +253,25 @@ def app_universe_for(port_address: int, net: int, subnet: int) -> Optional[int]:
     return None
 
 
-def map_universes(nodes: Iterable[ArtNetNode], net: int, subnet: int) -> List[str]:
-    """Fill every port's ``app_universe``; warn about output ports out of reach."""
+def map_universes(nodes: Iterable[ArtNetNode], net: int, subnet: int, offset: int = 0) -> List[str]:
+    """Fill every port's ``app_universe``; warn about output ports out of reach.
+
+    ``offset`` is the output's universe offset: the sender adds it after
+    encoding, so it comes off the node's Port-Address first.
+    """
     warnings: List[str] = []
     for node in nodes:
         unreachable = []
         for port in node.ports:
-            port.app_universe = app_universe_for(port.port_address, net, subnet)
+            unshifted = port.port_address - int(offset or 0)
+            port.app_universe = app_universe_for(unshifted, net, subnet) if unshifted >= 0 else None
             if port.can_output and port.app_universe is None:
                 unreachable.append(port.label)
         if unreachable:
             warnings.append(
                 f"{node.short_name or node.ip} outputs Art-Net {', '.join(unreachable)}, "
-                f"which this box cannot reach while its Net/Sub-Net is {net}:{subnet}."
+                f"which this box cannot reach while its Net/Sub-Net is {net}:{subnet}"
+                + (f" and its universe offset {offset:+d}." if offset else ".")
             )
     return warnings
 
