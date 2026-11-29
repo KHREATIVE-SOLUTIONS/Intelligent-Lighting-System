@@ -5,11 +5,17 @@
  * Everything per frame lives in refs, so the tour costs no React render. A
  * drag (or wheel zoom) on the controls pauses it; ten seconds after the user
  * lets go it eases back in from wherever they left the camera.
+ *
+ * While it drives the camera (or a ?tourView pin holds it) the controls'
+ * maxPolarAngle is lifted if a view looks up (Movers close in a room), and put
+ * back to the scene's own value when the user grabs the camera, while the tour
+ * waits to resume, and when the tour is switched off. The visualizer's prop is
+ * left as it is, so the normal 3D view and the editor never see the change.
  */
 import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Rig } from '../../types';
-import { RESUME_AFTER_MS, pinnedTourIndex, tourPose } from './tourViews';
+import { RESUME_AFTER_MS, pinnedTourIndex, polarClamp, releasePolarClamp, stepPolarClamp, tourPose } from './tourViews';
 import type { TourPose } from './tourViews';
 import { SceneRoomContext, tourViewsFor } from './roomForTour';
 
@@ -17,6 +23,7 @@ import { SceneRoomContext, tourViewsFor } from './roomForTour';
 type TourControls = {
   target: { x: number; y: number; z: number; set: (x: number, y: number, z: number) => void };
   enabled: boolean;
+  maxPolarAngle: number;
   update: () => void;
   addEventListener: (type: string, listener: () => void) => void;
   removeEventListener: (type: string, listener: () => void) => void;
@@ -49,10 +56,21 @@ export default function CameraTour({ rig }: { rig: Rig }) {
     index: 0,
     from: null as TourPose | null,
   });
+  // The controls' polar clamp as the tour found it, and what it last set.
+  const clamp = useRef(polarClamp());
 
   useEffect(() => {
     if (!controls) return undefined;
-    const onStart = () => { state.current.dragging = true; };
+    clamp.current = polarClamp();
+    const restorePolar = () => {
+      const normal = releasePolarClamp(clamp.current, controls.maxPolarAngle);
+      if (normal !== null) controls.maxPolarAngle = normal;
+    };
+    const onStart = () => {
+      state.current.dragging = true;
+      // The user has the camera: the scene's own clamp, before they move it.
+      restorePolar();
+    };
     const onEnd = () => {
       state.current.dragging = false;
       state.current.releasedAt = performance.now();
@@ -62,13 +80,19 @@ export default function CameraTour({ rig }: { rig: Rig }) {
     return () => {
       controls.removeEventListener('start', onStart);
       controls.removeEventListener('end', onEnd);
+      // The tour switched off, or the controls replaced: put the clamp back.
+      restorePolar();
     };
   }, [controls]);
 
   useFrame((_, delta) => {
     const s = state.current;
-    if (!controls || !controls.enabled) return;
-    if (s.dragging || performance.now() - s.releasedAt < RESUME_AFTER_MS) {
+    if (!controls) return;
+    const driving = controls.enabled && !s.dragging && performance.now() - s.releasedAt >= RESUME_AFTER_MS;
+    const maxPolar = stepPolarClamp(clamp.current, controls.maxPolarAngle, views, driving);
+    if (controls.maxPolarAngle !== maxPolar) controls.maxPolarAngle = maxPolar;
+    if (!controls.enabled) return;
+    if (!driving) {
       s.restart = true;
       return;
     }

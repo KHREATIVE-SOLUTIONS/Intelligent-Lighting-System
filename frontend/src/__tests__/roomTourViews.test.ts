@@ -3,8 +3,9 @@
 // fallback to the fixture-based views. Pure maths, no WebGL.
 import { describe, expect, it } from 'vitest';
 import {
-  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, boxRoom, domeLidAt, frameOf, inRingPlan, insideRoom, orbit,
-  rigTourBounds, pinnedTourIndex, roomTourViews, tourPose, tourViewId, tourViews, viewFits,
+  ABOVE_CROWD, CAMERA_MARGIN, EASE_MS, HOLD_MS, TOUR_MAX_POLAR, boxRoom, clearSight, domeLidAt, frameOf, inRingPlan,
+  insideRoom, orbit, polarClamp, polarOf, releasePolarClamp, rigTourBounds, pinnedTourIndex, roomTourViews,
+  stepPolarClamp, tourMaxPolar, tourPose, tourViewId, tourViews, viewFits,
 } from '../components/demo/tourViews';
 import type { TourDome, TourFixture, TourRoom, TourView, Vec3 } from '../components/demo/tourViews';
 import { tourRoomFromScene, tourViewsFor } from '../components/demo/roomForTour';
@@ -177,7 +178,9 @@ describe('room tour views of the LIV-shaped room', () => {
         const p = orbit(view, half * (-1 + i / 10)).position;
         expect(inShell(room, p)).toBe(true);
       }
-      expect(view.position[1]).toBeGreaterThanOrEqual(view.target[1]);
+      // Only Movers close looks up (the tour lifts the controls' clamp for it).
+      if (view.name === 'Movers close') expect(view.aimUp).toBe(true);
+      else expect(view.position[1]).toBeGreaterThanOrEqual(view.target[1]);
     }
   });
 
@@ -262,22 +265,45 @@ describe('room tour views of the LIV-shaped room', () => {
     }
   });
 
-  it('frames the movers from under the trim off their end, their middle in the middle of the frame', () => {
+  it('stands movers close 4 to 7 m from the movers\' middle, under the truss, looking up at them', () => {
+    // On-screen check: 11.4 m off and not allowed to look up, the heads were
+    // a thin band at the top of the frame.
     const m = v['Movers close'];
-    expect(m.target[0]).toBeCloseTo(0);
-    expect(m.target[2]).toBeCloseTo(0);
-    // Clear under the truss (chord at 6.7), not level with it as before.
+    expect(m.aimUp).toBe(true);
+    m.target.forEach((value, i) => expect(value).toBeCloseTo(MOVERS_MIDDLE[i]));
+    // Clear under the truss (chord at 6.7) and over the crowd.
     expect(m.position[1]).toBeLessThanOrEqual(6.7 - 2);
     expect(m.position[1]).toBeGreaterThanOrEqual(ABOVE_CROWD);
-    // Off the left end of the rows (they run to x = -9), not a second front of house.
-    expect(m.position[0]).toBeLessThan(-9);
+    expect(m.position[1]).toBeLessThan(m.target[1]);
+    // Over the open floor, short of the balcony's inner edge (10 m).
+    expect(Math.hypot(m.position[0], m.position[2])).toBeLessThan(10 - CAMERA_MARGIN - 1);
     for (const pose of orbitEnds(m)) {
+      expect(insideRoom(room, pose.position)).toBe(true);
+      expect(pose.position[1]).toBeLessThanOrEqual(6.7 - 2);
+      expect(clearSight(room, pose.position, MOVERS_MIDDLE)).toBe(true);
       const middle = frameOf(pose, MOVERS_MIDDLE)!;
+      expect(middle.distance).toBeGreaterThan(4);
+      expect(middle.distance).toBeLessThan(7);
+      // The movers' middle in the middle of the frame, not on the top edge.
       expect(Math.abs(middle.x)).toBeLessThan(0.1);
-      expect(middle.y).toBeGreaterThan(0);
-      expect(middle.y).toBeLessThan(0.7);
-      expect(middle.distance).toBeGreaterThan(6);
-      expect(middle.distance).toBeLessThan(13);
+      expect(Math.abs(middle.y)).toBeLessThan(0.1);
+    }
+  });
+
+  it('fills the movers close frame with heads, not a thin band at the top', () => {
+    const m = v['Movers close'];
+    const heads: Vec3[] = fixtures
+      .filter((f) => f.fixture?.fixture_type === 'moving_head')
+      .map((f): Vec3 => [f.position_x, f.position_y, f.position_z]);
+    expect(heads).toHaveLength(22);
+    for (const pose of orbitEnds(m)) {
+      const seen = heads.filter((p) => onScreen(pose, p)).map((p) => frameOf(pose, p)!.y);
+      // The two middle rows from just left of the middle to their far end, at least.
+      expect(seen.length).toBeGreaterThanOrEqual(6);
+      // Spread up and down the frame round its middle, not bunched at the top.
+      expect(Math.max(...seen) - Math.min(...seen)).toBeGreaterThan(0.5);
+      const meanY = seen.reduce((sum, y) => sum + y, 0) / seen.length;
+      expect(Math.abs(meanY)).toBeLessThan(0.5);
     }
   });
 
@@ -354,6 +380,69 @@ describe('frameOf', () => {
   });
   it('gives null for a point behind the camera', () => {
     expect(frameOf(view, [0, 2, 12])).toBeNull();
+  });
+  it('frames a camera looking up: the target in the middle, higher up the frame above it', () => {
+    const up: TourView = { name: 'up', position: [0, 0, 10], target: [0, 5, 0] };
+    const middle = frameOf(up, [0, 5, 0])!;
+    expect(middle.x).toBeCloseTo(0);
+    expect(middle.y).toBeCloseTo(0);
+    expect(frameOf(up, [0, 6, 0])!.y).toBeGreaterThan(0);
+    expect(frameOf(up, [0, 4, 0])!.y).toBeLessThan(0);
+    expect(frameOf(up, [1, 5, 0])!.x).toBeGreaterThan(0);
+  });
+});
+
+describe('the orbit controls\' polar clamp during the tour', () => {
+  const LEVEL = Math.PI / 2;
+  const fixtures = livFixtures();
+  const livViews = tourViewsFor(livScene(), fixtures);
+  const { rig, movers } = rigTourBounds(fixtures);
+  const fromFixtures = tourViews(rig, movers);
+
+  it('measures the polar angle as the controls do: down, level, up', () => {
+    expect(polarOf({ position: [0, 10, 0.001], target: [0, 0, 0] })).toBeCloseTo(0, 3);
+    expect(polarOf({ position: [0, 2, 10], target: [0, 2, 0] })).toBeCloseTo(LEVEL);
+    expect(polarOf(byName(livViews)['Movers close'])).toBeGreaterThan(LEVEL + 0.2);
+  });
+
+  it('is lifted only while the tour drives a set of views that looks up', () => {
+    expect(tourMaxPolar(livViews, LEVEL, true)).toBe(TOUR_MAX_POLAR);
+    expect(tourMaxPolar(livViews, LEVEL, false)).toBe(LEVEL);
+    // The fixture tour never looks up: the clamp is left alone even while it drives.
+    expect(tourMaxPolar(fromFixtures, LEVEL, true)).toBe(LEVEL);
+  });
+
+  it('is lifted while driving, put back while the user has the camera, and restored when the tour lets go', () => {
+    const clamp = polarClamp();
+    let controls = LEVEL;
+    // The tour drives: lifted, and lifting again changes nothing.
+    controls = stepPolarClamp(clamp, controls, livViews, true);
+    expect(controls).toBe(TOUR_MAX_POLAR);
+    controls = stepPolarClamp(clamp, controls, livViews, true);
+    expect(controls).toBe(TOUR_MAX_POLAR);
+    // The user drags, or the tour waits to resume: the scene's own clamp.
+    controls = stepPolarClamp(clamp, controls, livViews, false);
+    expect(controls).toBe(LEVEL);
+    // The tour resumes, then is switched off: put back.
+    controls = stepPolarClamp(clamp, controls, livViews, true);
+    expect(controls).toBe(TOUR_MAX_POLAR);
+    expect(releasePolarClamp(clamp, controls)).toBe(LEVEL);
+    // Released twice, or never lifted: nothing to undo.
+    expect(releasePolarClamp(clamp, LEVEL)).toBeNull();
+    expect(releasePolarClamp(polarClamp(), LEVEL)).toBeNull();
+  });
+
+  it('follows a new camera preset, and leaves alone a clamp something else has set', () => {
+    const clamp = polarClamp();
+    stepPolarClamp(clamp, LEVEL, livViews, true);
+    // The scene sets its own value (a new preset) while the tour has it lifted.
+    const preset = Math.PI / 2.05;
+    expect(stepPolarClamp(clamp, preset, livViews, false)).toBe(preset);
+    stepPolarClamp(clamp, preset, livViews, true);
+    expect(releasePolarClamp(clamp, TOUR_MAX_POLAR)).toBe(preset);
+    // Set by something else since the tour last touched it: not undone.
+    stepPolarClamp(clamp, LEVEL, livViews, true);
+    expect(releasePolarClamp(clamp, 1.2)).toBeNull();
   });
 });
 

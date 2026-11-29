@@ -55,7 +55,7 @@ the frame.
 | View | Where the camera is | What it looks at |
 | --- | --- | --- |
 | Front of house | Over the crowd, 1.5 m downstage of the movers (at least 8 m from the booth, a metre clear of the wall) | The booth front, at half the trim height, so the rows over the floor are in the top of the frame |
-| Movers close | 2 m under the movers' trim, 1.5 m off the left end of the rows, a little upstage | Along the rows to the middle of the movers, near level |
+| Movers close | 2 m under the movers' trim, 5 m to the left of their middle on the plan (between the rows; about 5.4 m from the middle of the heads) | Up at the middle of the movers, about 22 degrees up, so they fill the middle of the frame |
 | Side | 2 m under the trim, towards the wall to the booth's right | The middle of the rig at half the trim: floor and truss both in frame |
 | DJ booth | Just behind the DJ and to their right, 2.4 m over the booth floor (smaller sway) | Out over the room nearly level, so the rows are in frame |
 | Overhead | Just under the ceiling or dome, out from the middle by 0.8 of the height (smaller sway) | The floor under the rig, about 50 degrees down |
@@ -169,3 +169,38 @@ The LIV-shaped test room in `roomTourViews.test.ts` now has the two wash
 trusses the scene builds (chord 3.5 m at z = +/-1.5 m), and a test locks front
 of house's nearest heads inside the frame (y under 0.92), which is why the
 wash truss over the DJ is kept.
+
+### Movers close: the tour camera may look up (Nov 28 2026)
+
+The fix for the failed movers-close still above.
+
+- **Tilt up during the tour only.** The 3D view's orbit controls stop the
+  camera at level (`maxPolarAngle` 90 degrees in the default preset). While
+  the camera tour drives the camera, or a `?tourView` pin holds it, and one
+  of its views looks up, `CameraTour.tsx` lifts that clamp on the controls
+  (to 180 degrees). It puts the scene's own value back as soon as you grab the
+  camera (drag or zoom), while the tour waits its 10 s to resume, and when
+  **Camera tour** is switched off. The visualizer's `maxPolar` prop and the
+  camera presets are unchanged, so the normal 3D view and the editor behave
+  as before. Grabbing the camera while it looks up lets the controls pull it
+  back to level at once; that is the normal clamp coming back.
+- **The view.** In a room, Movers close now stands 2 m under the trim, 5 m
+  to the booth's left of the movers' middle on the plan (in LIV: x = -5,
+  between rows B and C, 4.5 m up), about 5.4 m from the middle of the heads
+  (was 11.4 m), and aims at that middle. The fixture-based view (no room
+  shell, or the venue hidden) is unchanged and does not look up, so the
+  clamp is not lifted for those rigs.
+- **Tests** (`roomTourViews.test.ts`): 4 to 7 m from the movers' middle,
+  which sits within 0.1 of the frame's centre; inside the room, under the
+  truss, nothing solid in the way; at least 6 of the 22 heads on screen,
+  spread up and down the frame; no truss on screen nearer than 2.5 m (the
+  wash truss below the camera is off the bottom of the frame); and the
+  clamp helpers (`stepPolarClamp`, `releasePolarClamp`) lift the clamp only
+  while the tour drives and put back the scene's own value afterwards.
+- **Not yet shot.** The view was worked out from the room's numbers.
+  Re-take the `?tourView=movers-close` still with the demo track playing,
+  and watch one unpinned lap: grab the camera on Movers close (it should
+  lift to level at once and the tour resume 10 s later), switch **Camera
+  tour** off there, and watch the ease from Movers close to Side, which
+  passes close under the movers' middle with a fast turn (the old view did
+  too).

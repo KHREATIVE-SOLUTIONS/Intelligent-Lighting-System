@@ -9,7 +9,10 @@
  *
  * World axes match the previs (layout.ts boxCameraPreset): y up, the audience
  * at +z, the DJ booth upstage at -z. Every view stands above its target, so
- * the orbit controls' maxPolarAngle never clamps it.
+ * the orbit controls' maxPolarAngle never clamps it, except a view marked
+ * `aimUp` (the room's Movers close, under the truss looking up at the heads).
+ * For that one CameraTour relaxes the clamp while the tour drives the camera
+ * (stepPolarClamp below) and puts it back when the user takes over.
  */
 
 export type Vec3 = [number, number, number];
@@ -23,6 +26,12 @@ export interface TourView extends TourPose {
   name: string;
   /** Half the orbit swept during the hold, in radians; ORBIT_HALF_ANGLE when absent. */
   orbit?: number;
+  /**
+   * The camera stands below its target, looking up. The visualizer's orbit
+   * controls stop the camera at level (maxPolarAngle 90 degrees), so the tour
+   * relaxes that clamp while it runs; see stepPolarClamp.
+   */
+  aimUp?: boolean;
 }
 
 export interface Bounds {
@@ -137,6 +146,71 @@ export function orbit(view: TourPose, angle: number): TourPose {
   };
 }
 
+// ---------------------------------------------------------------------------
+// The orbit controls' polar clamp. The visualizer's controls stop the camera
+// at level (maxPolarAngle, 90 degrees in the demo's 'iso' preset), so a camera
+// below what it looks at is pulled up to level by the controls' update. While
+// the tour drives the camera, and a view needs to look up, the clamp is lifted;
+// it goes back to the scene's own value the moment the user takes the camera,
+// the tour waits or stops. CameraTour calls these every frame.
+// ---------------------------------------------------------------------------
+
+/** The clamp while the tour drives a view that looks up: none (the top preset's value). */
+export const TOUR_MAX_POLAR = Math.PI;
+
+/** A pose's polar angle as the orbit controls measure it: 0 straight down on the target, PI/2 level, more looking up. */
+export function polarOf(pose: TourPose): number {
+  const dx = pose.position[0] - pose.target[0];
+  const dy = pose.position[1] - pose.target[1];
+  const dz = pose.position[2] - pose.target[2];
+  return Math.atan2(Math.hypot(dx, dz), dy);
+}
+
+/**
+ * The maxPolarAngle the tour wants: the scene's own (`normal`) unless the tour
+ * is driving and one of its views looks up past it. Lifted for the whole tour,
+ * not per view, as the eases into and out of such a view pass under it too.
+ */
+export function tourMaxPolar(views: TourPose[], normal: number, driving: boolean): number {
+  if (!driving) return normal;
+  return views.some((view) => polarOf(view) > normal + 1e-6) ? Math.max(normal, TOUR_MAX_POLAR) : normal;
+}
+
+/** What the tour remembers of the clamp: the scene's own value, and the value it last put on the controls. */
+export interface PolarClamp {
+  normal: number | null;
+  applied: number | null;
+}
+
+export function polarClamp(): PolarClamp {
+  return { normal: null, applied: null };
+}
+
+/**
+ * One frame: the maxPolarAngle to put on the controls, given what they hold
+ * now (`current`). The scene's own value is read the first time, and again
+ * whenever something other than the tour has set it (a new camera preset).
+ */
+export function stepPolarClamp(clamp: PolarClamp, current: number, views: TourPose[], driving: boolean): number {
+  if (clamp.normal === null || current !== clamp.applied) clamp.normal = current;
+  const value = tourMaxPolar(views, clamp.normal, driving);
+  clamp.applied = value;
+  return value;
+}
+
+/**
+ * The tour lets go (the user grabs the camera, the tour is switched off): the
+ * scene's own value to put back, or null when there is nothing to undo (the
+ * tour never set it, or something else has set it since).
+ */
+export function releasePolarClamp(clamp: PolarClamp, current: number): number | null {
+  const { normal, applied } = clamp;
+  clamp.normal = null;
+  clamp.applied = null;
+  if (normal === null || current !== applied || current === normal) return null;
+  return normal;
+}
+
 function orbitAngle(view: TourView, holdElapsed: number): number {
   const half = view.orbit ?? ORBIT_HALF_ANGLE;
   return -half + (2 * half * holdElapsed) / HOLD_MS;
@@ -241,6 +315,12 @@ export const ABOVE_CROWD = 2.3;
  * below and the nearest is over the top of the frame.
  */
 export const UNDER_TRUSS = 2;
+/**
+ * How far out on the plan from the movers' middle the Movers close camera
+ * stands. 2 m under the trim, that is about 5.4 m from the middle of the
+ * heads, looking up at about 22 degrees.
+ */
+export const MOVERS_CLOSE_REACH = 5;
 
 /** The demo's camera: the visualizer's default ('iso') preset, on a 16:9 screen. */
 export const TOUR_FOV_DEG = 50;
@@ -377,7 +457,8 @@ export function reachToWall(room: TourRoom, x: number, z: number, dx: number, dz
  * Whether a view can be held in the room: the camera inside at every point of
  * its orbit, looking at a point in the room, with nothing solid in the way at
  * either end of the orbit or in the middle. And never below what it looks at,
- * which the orbit controls would not allow.
+ * which the orbit controls would not allow, unless the view is marked
+ * `aimUp` (the tour lifts the controls' clamp for it).
  *
  * Never over or under a balcony either, at any height: under it, its soffit
  * cuts across the top of the frame; over it, its deck and upstand fill the
@@ -388,7 +469,7 @@ export function reachToWall(room: TourRoom, x: number, z: number, dx: number, dz
 export function viewFits(room: TourRoom, view: TourView, minY = ABOVE_CROWD): boolean {
   const [tx, ty, tz] = view.target;
   if (!(room.clearance(tx, tz) >= 0) || ty < 0 || ty > room.ceilingAt(tx, tz)) return false;
-  if (view.position[1] < ty || view.position[1] < minY) return false;
+  if ((view.position[1] < ty && !view.aimUp) || view.position[1] < minY) return false;
   const half = view.orbit ?? ORBIT_HALF_ANGLE;
   for (const share of [-1, -0.5, 0, 0.5, 1]) {
     const pose = orbit(view, half * share);
@@ -431,8 +512,8 @@ export function fitView(room: TourRoom, wanted: TourView, minY = ABOVE_CROWD): T
  *
  * - Front of house: over the crowd just downstage of the movers, looking back
  *   at the booth with the rig over it.
- * - Movers close: under the movers' trim off their left end, looking along
- *   the rows to their middle.
+ * - Movers close: under the movers' trim, about 5 m to the left of their
+ *   middle (between the rows), looking up at the middle of them.
  * - Side: under the trim towards the wall to the booth's right, looking
  *   across the floor at the rig from the floor to the truss.
  * - DJ booth: behind the DJ and to one side, looking out over the room and up
@@ -483,18 +564,19 @@ export function roomTourViews(room: TourRoom, rig: Bounds, movers: Bounds, fallb
     target: [booth.x + fx * 0.5, fohLook, booth.z + fz * 0.5],
   };
 
-  // Movers close: under the trim, a metre and a half off the movers' left
-  // end and a little upstage of their middle, looking along the rows at the
-  // middle of them, near level. Off to the side, it is not a second front of
-  // house; under the trim, no row lies across the lens.
+  // Movers close: under the trim, to the booth's left of the movers' middle
+  // and level with it up and down stage (between the rows, not under one),
+  // looking up at the middle of the movers, so they fill the middle of the
+  // frame. 5 m out (a small rig: 1.5 m past its end); from 1.5 m off the end
+  // of the LIV rows, as before, the middle was 11.4 m off and, not allowed to
+  // look up, the heads were a thin band at the top (On-screen check, Nov 28
+  // 2026). The tour lifts the controls' polar clamp for it (aimUp).
+  const moverReach = Math.min(MOVERS_CLOSE_REACH, moverHalfAcross + 1.5);
   const moversView: TourView = {
     name: 'Movers close',
-    position: [
-      m[0] - rx * (moverHalfAcross + 1.5) - fx * moverHalfDeep * 0.6,
-      underTruss,
-      m[2] - rz * (moverHalfAcross + 1.5) - fz * moverHalfDeep * 0.6,
-    ],
-    target: [m[0], underTruss - 0.3, m[2]],
+    position: [m[0] - rx * moverReach, underTruss, m[2] - rz * moverReach],
+    target: [m[0], m[1], m[2]],
+    aimUp: true,
   };
 
   // Side: under the trim towards the wall to the booth's right, looking at
