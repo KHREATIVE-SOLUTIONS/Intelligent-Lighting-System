@@ -262,7 +262,8 @@ first address**, and nothing in the patch changes until you confirm.
 **Release.** As the walk: **Stop**, **That one lit**, closing the dialog, the dialog's socket
 closing, `/test/stop` on the light, another test taking the lights (a walk, a setup check,
 the walkthrough), and two minutes with no Next, Back or answer all let go of the light and
-give the show back. Reading where it is does not count as an answer. Start refuses, as the
+give the show back. A `/test/stop` straight after Start, or already queued ahead of it, still
+lets go, as it does for the walk and for a setup check that has just lit a fixture. Reading where it is does not count as an answer. Start refuses, as the
 walk does, while blackout is on or the grand master or venue limit is at zero.
 
 **What it cannot see.** A candidate that does not line up with the lost unit's start puts
