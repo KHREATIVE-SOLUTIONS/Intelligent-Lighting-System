@@ -8,7 +8,7 @@ import { fixturesApi } from '../services/api';
 import type { OflImportResult } from '../services/api';
 
 vi.mock('../services/api', () => ({
-  fixturesApi: { importOFL: vi.fn() },
+  fixturesApi: { importOFL: vi.fn(), rematchPreview: vi.fn(), rematchApply: vi.fn() },
 }));
 
 const api = vi.mocked(fixturesApi);
@@ -48,6 +48,9 @@ const openAndChoose = (names: string[]) => {
 beforeEach(() => {
   vi.clearAllMocks();
   api.importOFL.mockResolvedValue(RESULT);
+  api.rematchPreview.mockImplementation(async (id: number) => ({
+    profile: { id, manufacturer: 'Testco', model: 'X' }, modes: [], fixtures: [], fixture_count: 0,
+  }));
 });
 afterEach(cleanup);
 

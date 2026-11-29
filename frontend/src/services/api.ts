@@ -825,6 +825,44 @@ export interface GdtfLibraryImportResult {
   total_skipped: number;
 }
 
+/** A mode of a library profile, as re-match lists it. */
+export interface RematchMode {
+  id: number;
+  name: string;
+  channel_count: number;
+}
+
+/** A rig fixture on a stand-in profile whose type name matches the imported profile. */
+export interface RematchFixture {
+  id: number;
+  name: string;
+  rig_id: number;
+  rig_name: string | null;
+  universe: number;
+  dmx_address: number;
+  footprint: number | null;
+  type_name: string;
+  current_profile: { id: number; manufacturer: string | null; model: string | null; stand_in: boolean };
+  /** The mode with the fixture's patched channel count, when exactly one has it. */
+  proposed_mode_id: number | null;
+  candidate_modes: RematchMode[];
+  reason: string | null;
+}
+
+export interface RematchPreview {
+  profile: { id: number; manufacturer: string; model: string };
+  modes: RematchMode[];
+  fixtures: RematchFixture[];
+  fixture_count: number;
+}
+
+export interface RematchApplyResult {
+  profile_id: number;
+  moved: Array<{ id: number; name: string; mode_id: number; mode_name: string; channel_count: number }>;
+  moved_count: number;
+  message: string;
+}
+
 /**
  * OFL search results arrive either as flat "manufacturer/fixture" strings
  * (the shape of the upstream OFL API) or as pre-expanded objects.
@@ -985,6 +1023,21 @@ export const fixturesApi = {
     const response = await api.post('/fixtures/import/ofl', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    return response.data;
+  },
+
+  /** Rig fixtures on a stand-in profile that the given library profile could replace (reads only). */
+  rematchPreview: async (profileId: number): Promise<RematchPreview> => {
+    const response = await api.get('/fixtures/rematch/preview', { params: { profile_id: profileId } });
+    return response.data;
+  },
+
+  /** Move the chosen rig fixtures onto the profile; a 400 names an address clash and nothing moves. */
+  rematchApply: async (
+    profileId: number,
+    moves: Array<{ rig_fixture_id: number; mode_id: number }>
+  ): Promise<RematchApplyResult> => {
+    const response = await api.post('/fixtures/rematch/apply', { profile_id: profileId, moves });
     return response.data;
   },
 

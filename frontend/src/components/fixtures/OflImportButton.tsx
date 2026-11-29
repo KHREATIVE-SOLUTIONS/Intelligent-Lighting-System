@@ -21,6 +21,7 @@ import {
 import { UploadFile as UploadFileIcon } from '@mui/icons-material';
 import axios from 'axios';
 import { fixturesApi } from '../../services/api';
+import RematchStep from './RematchStep';
 import type { OflImportResult } from '../../services/api';
 
 interface Props {
@@ -170,6 +171,9 @@ export default function OflImportButton({ onImported, defaultOpen = false }: Pro
                 ))}
               </List>
             </Box>
+          )}
+          {result && result.created.length > 0 && (
+            <RematchStep libraryProfileIds={result.created.map((entry) => entry.fixture_id)} />
           )}
         </DialogContent>
         <DialogActions>

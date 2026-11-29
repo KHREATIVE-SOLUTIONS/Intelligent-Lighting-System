@@ -8,7 +8,7 @@ import { fixturesApi } from '../services/api';
 import type { GdtfLibraryImportResult } from '../services/api';
 
 vi.mock('../services/api', () => ({
-  fixturesApi: { importGDTFFiles: vi.fn() },
+  fixturesApi: { importGDTFFiles: vi.fn(), rematchPreview: vi.fn(), rematchApply: vi.fn() },
 }));
 
 const api = vi.mocked(fixturesApi);

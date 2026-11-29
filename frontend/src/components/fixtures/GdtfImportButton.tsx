@@ -1,4 +1,4 @@
-// Import .gdtf files into the fixture library only (docs/GDTF_IMPORT.md); no rig is changed. The
+// Import .gdtf files into the fixture library (docs/GDTF_IMPORT.md); no rig changes unless a re-match is applied. The
 // rig Import/Export dialog still imports one GDTF at a time; this is the library's multi-file path.
 // Every created profile is listed with its modes and warnings; skipped files say why; a refused
 // upload (nothing written) shows the server's reason naming the file.
@@ -21,6 +21,7 @@ import {
 import { UploadFile as UploadFileIcon } from '@mui/icons-material';
 import axios from 'axios';
 import { fixturesApi } from '../../services/api';
+import RematchStep from './RematchStep';
 import type { GdtfLibraryImportResult } from '../../services/api';
 
 interface Props {
@@ -97,7 +98,8 @@ export default function GdtfImportButton({ onImported, defaultOpen = false }: Pr
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             Pick one or more .gdtf files (from GDTF Share or the manufacturer). Their profiles are
-            added to the fixture library only; no rig is changed. Nothing is fetched online.
+            added to the fixture library; a rig changes only if you then apply a re-match below. Nothing
+            is fetched online.
           </Typography>
 
           <input
@@ -166,6 +168,9 @@ export default function GdtfImportButton({ onImported, defaultOpen = false }: Pr
                 ))}
               </List>
             </Box>
+          )}
+          {result && result.created.length > 0 && (
+            <RematchStep libraryProfileIds={result.created.map((entry) => entry.fixture_id)} />
           )}
         </DialogContent>
         <DialogActions>
