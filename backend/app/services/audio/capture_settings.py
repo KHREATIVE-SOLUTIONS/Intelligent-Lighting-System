@@ -124,7 +124,7 @@ def load_midi_clock_port(data_dir: Optional[Path] = None) -> Optional[str]:
 
 
 def load_beat_source(data_dir: Optional[Path] = None) -> dict:
-    """{"beat_source": "audio"|"prodjlink"|"midiclock"|"auto", "prodjlink_bind": str}.
+    """{"beat_source": "audio"|"prodjlink"|"midiclock"|"tap"|"auto", "prodjlink_bind": str}.
 
     The MIDI port is saved in the same record; read it with
     `load_midi_clock_port`."""

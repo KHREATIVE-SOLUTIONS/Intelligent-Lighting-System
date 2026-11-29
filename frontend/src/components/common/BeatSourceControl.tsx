@@ -28,8 +28,9 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
-  // MUI menus and selects use the letter keys to jump between options.
-  return !!target.closest('[role="listbox"], [role="combobox"], [role="menu"]');
+  // An open MUI menu uses the letter keys to jump between options. A closed
+  // select keeps focus after a choice (Tap, say), and T must work there.
+  return !!target.closest('[role="listbox"], [role="menu"]');
 }
 
 // The port picker's value for "no MIDI input chosen".

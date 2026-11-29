@@ -59,7 +59,8 @@ smoothly. They never jump and never play a beat twice.
   clock. This is useful when the lights land a little late or early against
   the music. The control shows it (for example **Beat +20 ms**; positive
   means earlier). Click it to go back to 0. The offset is limited to 150 ms
-  either way and is reset when you change the beat source.
+  either way and is reset when you change the beat source. It is not saved:
+  after a restart it is back to 0.
 - **Resync on Audio:** the analyser can move the bar line back, but only if
   it disagrees for many bars. **On Pro DJ Link and MIDI clock**, the
   players' own bar count is usually right. A resync there holds until that

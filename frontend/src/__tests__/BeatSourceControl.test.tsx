@@ -385,6 +385,27 @@ describe('Tap tempo', () => {
     now.mockRestore();
   });
 
+  it('taps on T straight after choosing Tap in the menu', async () => {
+    api.get.mockResolvedValue(audioOnly);
+    api.set.mockImplementation(async () => {
+      api.get.mockResolvedValue(tapUntapped);
+      return tapUntapped;
+    });
+    api.tap.mockResolvedValue(tapping);
+    render(<BeatSourceControl />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    const select = screen.getByRole('combobox');
+    fireEvent.mouseDown(select);
+    const listbox = await screen.findByRole('listbox');
+    fireEvent.click(within(listbox).getByRole('option', { name: 'Tap' }));
+    await waitFor(() => expect(api.set).toHaveBeenCalledWith('tap'));
+    await screen.findByTestId('tap-button');
+    // Focus is back on the closed select: T must still tap.
+    select.focus();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 't' });
+    await waitFor(() => expect(api.tap).toHaveBeenCalledTimes(1));
+  });
+
   it('ignores the T key while typing in a text input', async () => {
     api.get.mockResolvedValue(tapUntapped);
     render(
