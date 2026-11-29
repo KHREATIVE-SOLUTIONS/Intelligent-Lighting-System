@@ -85,7 +85,8 @@ does not disagree with the rest of the system:
 
 Four checks offer a button. The three that write ask first, and each answer
 lists what it changed. After any of them writes, the editor reads the rig
-again and the panel checks again.
+again and the panel checks again. Fixture profiles also offers two links,
+Import OFL file and Import GDTF file; they write nothing and have no Undo.
 
 ### Undo
 
@@ -277,5 +278,8 @@ Readiness is a check of the rig as stored, not of the venue. It does not:
 - choose between DMX modes: Set modes sets only a mode that is the one
   possible answer; where a profile has more than one that could fit, the
   mode is picked by hand;
-- fix the Fixture profiles, Inside the room, Room scan edits or export checks
-  from the panel: Select on plan finds the fixtures, the fix is by hand.
+- fix the Inside the room, Room scan edits or export checks from the panel:
+  Select on plan finds the fixtures, the fix is by hand;
+- choose a profile for an unmatched fixture: Fixture profiles only links to
+  the OFL and GDTF import, which adds to the library; pick the profile in the
+  patch editor.
