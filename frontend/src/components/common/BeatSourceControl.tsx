@@ -142,6 +142,14 @@ export default function BeatSourceControl() {
             {live && link?.bpm != null && (
               <Chip size="small" label={`${link.bpm.toFixed(1)} BPM`} />
             )}
+            {live && status?.phase_locked && (
+              <Chip
+                size="small"
+                color="success"
+                label="Phase locked"
+                title="Effects land on the CDJ beat, not the beat heard in the audio"
+              />
+            )}
             <BarDots beat={live ? link?.beat_in_bar ?? null : null} />
           </>
         )}

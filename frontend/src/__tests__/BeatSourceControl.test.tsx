@@ -19,8 +19,19 @@ const audioOnly: BeatSourceStatus = {
   error: null,
   status_error: null,
   in_use: 'audio',
+  phase_locked: false,
   receive_only: true,
-  link: { active: false, following: null, master: null, bpm: null, beat_in_bar: null, devices: [], packets: 0, ignored: 0 },
+  link: {
+    active: false,
+    following: null,
+    master: null,
+    bpm: null,
+    beat_in_bar: null,
+    phase_locked: false,
+    devices: [],
+    packets: 0,
+    ignored: 0,
+  },
 };
 
 const booth: BeatSourceStatus = {
@@ -34,6 +45,7 @@ const booth: BeatSourceStatus = {
     master: 2,
     bpm: 128.0,
     beat_in_bar: 3,
+    phase_locked: false,
     devices: [
       { device: 2, name: 'CDJ-3000', bpm: 128, beat_in_bar: 3, is_master: true, age_s: 0.1 },
       { device: 3, name: 'CDJ-3000', bpm: 124, beat_in_bar: 1, is_master: false, age_s: 0.3 },
@@ -85,6 +97,33 @@ describe('BeatSourceControl', () => {
 
     expect(await screen.findByText('Waiting for players')).toBeTruthy();
     expect(screen.queryByText('Following audio')).toBeNull();
+  });
+
+  it('marks the beat clock phase locked only while the booth steers it', async () => {
+    const locked: BeatSourceStatus = {
+      ...booth,
+      phase_locked: true,
+      link: { ...booth.link!, phase_locked: true },
+    };
+    api.get.mockResolvedValue(locked);
+    render(<BeatSourceControl />);
+    expect(await screen.findByText('Phase locked')).toBeTruthy();
+    cleanup();
+
+    // On the booth's tempo but not locked (a deck just stopped): no marker.
+    api.get.mockResolvedValue(booth);
+    render(<BeatSourceControl />);
+    expect(await screen.findByText('128.0 BPM')).toBeTruthy();
+    expect(screen.queryByText('Phase locked')).toBeNull();
+    cleanup();
+
+    // Audio never shows it, whatever the network last said.
+    api.get.mockClear();
+    api.get.mockResolvedValue({ ...locked, beat_source: 'audio' });
+    render(<BeatSourceControl />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the status land
+    expect(screen.queryByText('Phase locked')).toBeNull();
   });
 
   it('reports a listener that could not bind', async () => {

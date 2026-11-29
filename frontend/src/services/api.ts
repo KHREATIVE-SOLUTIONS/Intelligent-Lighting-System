@@ -978,6 +978,9 @@ export interface BeatSourceStatus {
   status_error: string | null;
   // Which source supplied the last analysis block: Auto shows the live one.
   in_use: 'audio' | 'prodjlink';
+  // The engine's beat clock is phase-locked to the booth's beats right now
+  // (never on Audio, and not while capture is stopped).
+  phase_locked: boolean;
   receive_only: boolean;
   link: {
     active: boolean;
@@ -985,6 +988,7 @@ export interface BeatSourceStatus {
     master: number | null;
     bpm: number | null;
     beat_in_bar: number | null;
+    phase_locked: boolean;
     devices: ProDJLinkDevice[];
     packets: number;
     ignored: number;
