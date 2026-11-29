@@ -24,12 +24,52 @@ from the audio.
 | Beat events                              | Energy and intensity                     |
 | BPM                                      | Bass / mid / high bands, onsets          |
 | Downbeat / beat in the bar               | Mood, sections, drops, track changes     |
+| Beat phase of the engine's clock         |                                          |
 
 The booth network does not carry the sound, so **audio capture still has to
 run**. The beat source only swaps the beat fields of each audio analysis
-block. With capture stopped, nothing reaches the engine. The engine's
-musical clock still phase-locks to the audio's onsets. The booth gives it the
-tempo, the metrical level and where beat one is.
+block. With capture stopped, nothing reaches the engine.
+
+## Phase lock
+
+While the booth is in use (Pro DJ Link, or Auto with a deck beating), the
+engine's musical clock is phase-locked to the CDJ beat instead of the beat it
+hears in the audio. Chases, bumps and bar-line look changes land on the
+players' beat, without the audio detector's latency.
+
+- **The beat grid.** Each beat packet from the followed deck is timed when
+  it arrives. The deck's next-beat timing gives the beat length (when it
+  agrees with BPM x pitch within 4 %, else BPM x pitch is used). Together
+  they make a grid: where each beat falls, and where beat one is.
+- **Jitter is smoothed.** A beat landing within 35 ms of where the grid said
+  is network or scheduler jitter. The grid moves 30 % of the way towards it,
+  so a few ms of jitter does not reach the lights. A dropped packet is
+  measured against the nearest grid beat and is not a miss.
+- **Real changes are taken at once.** A new deck (master handoff, or the
+  follow moving), a tempo change over 3 %, or a beat more than 35 ms off the
+  grid (a jog nudge, a hot cue) re-anchors the grid on that beat. The clock
+  takes the new tempo at once, slews onto the new phase within about a beat,
+  and moves which beat is one on the new grid's next downbeat.
+- **No jumps.** Every phase move goes through the clock's slew limit (at most
+  half a beat per beat), so the clock never runs backwards. No beat plays
+  twice and none is skipped.
+- **Handing back to audio.** When the followed deck misses about two of its
+  beats (a deck stopped, a cable pulled), the phase goes back to the audio,
+  well before the 2 s stale drop. The clock keeps its lock, tempo, phase and
+  bar line, and the audio loop carries on from there. The audio's own
+  downbeat count has to disagree clearly for a phrase before it may move the
+  bar line. In Auto the beat events and BPM stay on the booth until the 2 s
+  drop (no beats are sent in that gap, so none can double).
+- **Audio** behaves exactly as before: no phase reference is passed and the
+  clock follows the audio's onsets.
+- The audio's onset comb keeps listening while the booth steers, so a
+  handback does not start the tempo search again.
+
+The control shows a green **Phase locked** marker while the clock is being
+steered. `GET /api/audio/beat-source` reports it as `phase_locked`. It is true
+only when an analysis block handed the engine the booth's phase in the last
+0.5 s: never on Audio, and not while capture is stopped. `link.phase_locked`
+is the network side alone (the followed deck is beating on its grid).
 
 ## Choosing the source
 
@@ -124,6 +164,17 @@ set the bind address to the booth interface.
   x100 at 0x5a, beat in bar at 0x5c; master flag 0x20 at 0x89 in CDJ status
   (0x0a) and 0x27 in mixer status (0x29). They are named constants at the top
   of `prodjlink.py`.
+- Phase lock: `ProDJLinkSource._update_grid` (the grid, jitter and
+  re-anchor), `LinkSnapshot.phase_position` / `phase_period`, and
+  `beat_source.PhaseRef`. That is handed to
+  `EffectsEngine.update_audio(beat_phase_ref=...)`, which steers the clock in
+  `_beat_clock_follow` and hands back in `_beat_clock_release`. `PhaseRef.at`
+  is the `time.monotonic()` reading the position is for. The engine compares
+  it with its clock at the frame's `last_update`, so the ~16 ms tick of the
+  Windows monotonic clock never shows up as phase error. The clock's tempo
+  range is 60-190 BPM; outside it the phase stays with the audio.
 - Tests: `backend/tests/unit/test_prodjlink_*.py` build packets in the test.
+  `test_prodjlink_phase_lock.py` drives the engine at the live block and frame
+  rates.
   The one socket test binds 127.0.0.1 on a free port and sends only to
   itself.
