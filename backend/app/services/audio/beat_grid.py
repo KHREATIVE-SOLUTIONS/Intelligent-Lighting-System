@@ -67,12 +67,17 @@ class BeatGrid:
                 return
         # A new source, a real tempo change, or the beat landed somewhere the
         # grid did not expect: take this beat as the grid at once.
+        self.anchor(key, count, now, target)
+
+    def anchor(self, key: Hashable, count: int, t: float, period: float) -> None:
+        """Beat `count` is at `t`, `period` seconds apart, from now on. A
+        source that already knows its grid (tap tempo) sets it directly."""
         if self.t is not None:
             self.epoch += 1
         self.key = key
-        self.t = now
+        self.t = t
         self.n = count
-        self.period = target
+        self.period = period
 
     def forget(self) -> None:
         """Drop the grid (the source stopped). The next beat anchors afresh

@@ -205,6 +205,10 @@ class LinkSnapshot:
     phase_position: Optional[float] = None
     phase_period: Optional[float] = None
     phase_epoch: int = 0  # bumped by every re-anchor (new deck, tempo, jump)
+    # Bumped when the operator says where beat one is (a tap series starting,
+    # a resync): the engine may move its bar line at once, not only on the
+    # source's next downbeat. None for sources that never do this.
+    bar_epoch: Optional[int] = None
 
 
 @dataclass
