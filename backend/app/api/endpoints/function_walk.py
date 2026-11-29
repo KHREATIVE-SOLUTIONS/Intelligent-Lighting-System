@@ -22,8 +22,6 @@ function. See docs/FUNCTION_WALK.md and services/fixture_test/function_walk.py.
 
 from __future__ import annotations
 
-import csv
-import io
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,8 +38,9 @@ from app.db.database import get_db
 from app.models.fixture import FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.services.fixture_test import function_walk as fw
-from app.services.fixture_test import setup_check
+from app.services.fixture_test import setup_check, walk_report
 from app.services.fixture_test.function_walk import walk_runner
+from app.services.fixture_test.walk_report import SUMMARY_NOT_WALKED, summary_csv  # noqa: F401 - re-exported
 from app.services.fixture_test.setup_check import setup_hold
 
 logger = logging.getLogger(__name__)
@@ -374,67 +373,9 @@ async def saved_results(rig_id: int, db: AsyncSession = Depends(get_db)):
     return {"rig_id": rig_id, "fixtures": out}
 
 
-SUMMARY_NOT_WALKED = "not walked"
-
-
 def _summary(rig: Rig, rows: List[RigFixture]) -> Dict[str, Any]:
-    """Every fixture in patch order, with each saved step's answer and note."""
-    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
-    totals = {r: 0 for r in fw.RESULTS}
-    fixtures = []
-    for rf in rows:
-        record = walks.get(str(rf.id))
-        signature = setup_check.patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
-        entry: Dict[str, Any] = {
-            "fixture_id": rf.id, "label": _label(rf), "universe": rf.universe or 0,
-            "dmx_address": rf.dmx_address, "mode": rf.mode.name if rf.mode else None,
-            "group": rf.group_name, "walked": False, "walked_at": None, "current": False,
-            "steps": [], "counts": {r: 0 for r in fw.RESULTS}, "failed": [],
-        }
-        if isinstance(record, dict) and isinstance(record.get("results"), dict):
-            current = record.get("signature") == signature
-            steps = []
-            for key, value in record["results"].items():
-                if not isinstance(value, dict):
-                    continue
-                result = value.get("result")
-                steps.append({"key": key, "function": value.get("function"),
-                              "title": value.get("title") or key, "result": result,
-                              "note": value.get("note")})
-                if current and result in entry["counts"]:
-                    entry["counts"][result] += 1
-                    totals[result] += 1
-            entry.update(walked=True, walked_at=record.get("walked_at"), current=current,
-                         steps=steps, failed=fw.current_failures(record, signature))
-        fixtures.append(entry)
-    return {
-        "rig_id": rig.id, "rig_name": rig.name, "fixtures": fixtures, "counts": totals,
-        "walked": sum(1 for f in fixtures if f["walked"] and f["current"]),
-        "with_failures": [f["fixture_id"] for f in fixtures if f["failed"]],
-    }
-
-
-def _cell(value: Any) -> str:
-    """A CSV cell a spreadsheet will show as text, never run as a formula."""
-    text = "" if value is None else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
-
-
-def summary_csv(summary: Dict[str, Any]) -> str:
-    """One row per fixture per step, for the venue handoff."""
-    out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow(["Fixture", "Group", "Universe", "Address", "Mode", "Walked at",
-                     "Patch unchanged since walk", "Step", "Result", "Note"])
-    for f in summary["fixtures"]:
-        head = [f["label"], f["group"], f["universe"], f["dmx_address"], f["mode"],
-                f["walked_at"], ("yes" if f["current"] else "no") if f["walked"] else ""]
-        if not f["steps"]:
-            writer.writerow([_cell(v) for v in head + ["", SUMMARY_NOT_WALKED, ""]])
-            continue
-        for step in f["steps"]:
-            writer.writerow([_cell(v) for v in head + [step["title"], step["result"], step["note"]]])
-    return out.getvalue()
+    """Every fixture in patch order, with each saved step's answer and note (services/fixture_test/walk_report.py)."""
+    return walk_report.walk_summary(rig, rows)
 
 
 @router.get("/rigs/{rig_id}/function-walk/summary")
