@@ -15,10 +15,11 @@ takes, so the engine never knows which source is live.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Optional
 
-from app.services.audio.prodjlink import ProDJLinkSource
+from app.services.audio.prodjlink import ProDJLinkListener, ProDJLinkSource
 
 AUDIO = "audio"
 PRODJLINK = "prodjlink"
@@ -112,3 +113,54 @@ class BeatSelector:
             tempo_confidence=1.0,
             source=PRODJLINK,
         )
+
+
+async def apply_beat_source(state, mode: str, bind: str = DEFAULT_BIND) -> dict:
+    """Make `state` (the app state) match a beat source choice.
+
+    Keeps one selector on `state.beat_selector` and the listener on
+    `state.prodjlink_listener`. The listener runs only for Pro DJ Link or Auto,
+    and is rebound when the address changes. Returns `beat_source_status`.
+    """
+    selector = getattr(state, "beat_selector", None)
+    if selector is None:
+        selector = BeatSelector()
+        state.beat_selector = selector
+    mode = selector.set_mode(mode)
+    bind = (bind or DEFAULT_BIND).strip() or DEFAULT_BIND
+
+    listener = getattr(state, "prodjlink_listener", None)
+    if listener is not None and (not listener_wanted(mode) or listener.bind != bind):
+        listener.stop()
+        listener = None
+        state.prodjlink_listener = None
+    if listener_wanted(mode):
+        if listener is None:
+            listener = ProDJLinkListener(selector.source, bind=bind)
+            state.prodjlink_listener = listener
+        if not listener.running:
+            await listener.start()
+    return beat_source_status(state)
+
+
+def beat_source_status(state, now: Optional[float] = None) -> dict:
+    now = time.monotonic() if now is None else now
+    selector = getattr(state, "beat_selector", None)
+    listener = getattr(state, "prodjlink_listener", None)
+    return {
+        "beat_source": selector.mode if selector is not None else DEFAULT_MODE,
+        "prodjlink_bind": listener.bind if listener is not None else None,
+        "listening": bool(listener is not None and listener.running),
+        "error": listener.error if listener is not None else None,
+        "status_error": listener.status_error if listener is not None else None,
+        "in_use": selector.last_source if selector is not None else AUDIO,
+        "receive_only": True,
+        "link": selector.source.status(now) if selector is not None else None,
+    }
+
+
+def stop_beat_source(state) -> None:
+    listener = getattr(state, "prodjlink_listener", None)
+    if listener is not None:
+        listener.stop()
+        state.prodjlink_listener = None

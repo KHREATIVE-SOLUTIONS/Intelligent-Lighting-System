@@ -5,8 +5,10 @@ Audio Analysis API Endpoints
 Endpoints for audio analysis operations.
 """
 
+import ipaddress
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -18,7 +20,7 @@ from app.schemas.audio import (
 )
 from app.services.lighting.section_manager import SongSection
 from app.services.lighting.pro_effects import ACCENT_OFF_POLICIES
-from app.services.audio import capture_settings
+from app.services.audio import beat_source, capture_settings
 from app.services.audio.system_audio_capture import capture_refusal
 
 router = APIRouter()
@@ -430,6 +432,42 @@ async def stop_capture(request: Request):
     if engine is not None:
         engine.audio_input_stopped()
     return {"status": "stopped"}
+
+
+# === Beat Source (audio / Pro DJ Link, receive only) ===
+
+
+class BeatSourceRequest(BaseModel):
+    beat_source: str = Field(..., description="audio, prodjlink or auto")
+    prodjlink_bind: Optional[str] = Field(
+        None, description="Local IPv4 address to listen on; 0.0.0.0 for every interface"
+    )
+
+
+@router.get("/beat-source")
+async def get_beat_source(request: Request):
+    """Which source drives the beat, and what the booth network is sending."""
+    status = beat_source.beat_source_status(request.app.state)
+    if status["prodjlink_bind"] is None:
+        status["prodjlink_bind"] = capture_settings.load_beat_source()["prodjlink_bind"]
+    return status
+
+
+@router.post("/beat-source")
+async def set_beat_source(body: BeatSourceRequest, request: Request):
+    """Choose the beat source. Pro DJ Link only ever listens; it sends nothing."""
+    mode = str(body.beat_source or "").strip().lower()
+    if mode not in beat_source.MODES:
+        raise HTTPException(422, "beat_source must be audio, prodjlink or auto")
+    bind = (body.prodjlink_bind or "").strip() or capture_settings.load_beat_source()["prodjlink_bind"]
+    try:
+        ipaddress.IPv4Address(bind)
+    except ValueError:
+        raise HTTPException(422, "prodjlink_bind must be an IPv4 address such as 0.0.0.0")
+    capture_settings.save_beat_source(mode, bind)
+    status = await beat_source.apply_beat_source(request.app.state, mode, bind)
+    status["prodjlink_bind"] = bind
+    return status
 
 
 @router.post("/reactive/disable")

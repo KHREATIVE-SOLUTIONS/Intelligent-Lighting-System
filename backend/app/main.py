@@ -39,6 +39,14 @@ from app.services.midi.midi_controller import MIDIController, set_midi_controlle
 from app.services.effects.lfo_engine import LFOEngine
 from app.api.endpoints.lfo import set_lfo_engine
 from app.services.audio.system_audio_capture import SystemAudioCapture
+from app.services.audio.beat_source import (
+    BeatSelector,
+    apply_beat_source,
+    stop_beat_source,
+)
+
+# Used when the beat selector failed to start: plain audio beats, as before.
+_AUDIO_BEATS = BeatSelector()
 from app.schemas.audio import engine_energy, programme_level
 
 logger = logging.getLogger(__name__)
@@ -508,6 +516,18 @@ async def lifespan(app: FastAPI):
         print(f"Warning: Could not initialize MIDI controller: {e}")
         app.state.midi_controller = None
 
+    # Beat source: audio by default. Pro DJ Link (receive only) listens only
+    # when the operator chose it or Auto, and a busy port never stops boot.
+    try:
+        from app.services.audio import capture_settings as _beat_settings
+
+        chosen = _beat_settings.load_beat_source()
+        app.state.beat_selector = BeatSelector()
+        await apply_beat_source(app.state, chosen["beat_source"], chosen["prodjlink_bind"])
+        print(f" Beat source: {app.state.beat_selector.mode}")
+    except Exception as e:
+        print(f"Warning: Could not set up the beat source: {e}")
+
     # Initialize System Audio Capture (WASAPI loopback for clean signal)
     # Auto-starts via a delayed async task after the server is listening,
     # so the blocking soundcard COM init never stalls the event loop.
@@ -563,6 +583,12 @@ async def lifespan(app: FastAPI):
                                 mid_energy = bands.get("mid", 0.0) + bands.get("low_mid", 0.0)
                                 high_energy = bands.get("high", 0.0) + bands.get("high_mid", 0.0)
 
+                                # Beat, tempo and bar line from the chosen
+                                # source (audio, or the booth's Pro DJ Link);
+                                # everything else stays from the audio.
+                                selector = getattr(app.state, "beat_selector", None) or _AUDIO_BEATS
+                                beats = selector.select(beat, time.monotonic())
+
                                 app.state.effects_engine.update_audio(
                                     energy=engine_energy(freq.get("rms_energy", 0.0)),
                                     programme_level=programme_level(
@@ -571,13 +597,13 @@ async def lifespan(app: FastAPI):
                                     bass=min(1.0, float(bass_energy)),
                                     mid=min(1.0, float(mid_energy)),
                                     high=min(1.0, float(high_energy)),
-                                    is_beat=bool(beat.get("is_beat", False)),
-                                    beat_number=int(beat.get("beat_count", beat.get("beat_position", 1))),
+                                    is_beat=beats.is_beat,
+                                    beat_number=beats.beat_number,
                                     valence=float(mood.get("valence", 0.0)),
                                     arousal=float(mood.get("arousal", 0.0)),
                                     spectral_flux=min(1.0, float(freq.get("spectral_flux", 0.0)) * 10.0),
-                                    bpm=float(beat.get("bpm", 128.0)),
-                                    tempo_confidence=beat.get("tempo_confidence"),
+                                    bpm=beats.bpm,
+                                    tempo_confidence=beats.tempo_confidence,
                                     track_id=(result.get("track") or {}).get("id"),
                                     track_transition=(result.get("track") or {}).get("transition"),
                                     ml_data=ml_data,
@@ -656,6 +682,7 @@ async def lifespan(app: FastAPI):
         app.state.broadcast_task.cancel()
     if hasattr(app.state, 'audio_capture') and app.state.audio_capture:
         app.state.audio_capture.stop()
+    stop_beat_source(app.state)
     print("Shutting down Intelligent Lighting System...")
     if hasattr(app.state, 'effects_engine') and app.state.effects_engine:
         app.state.effects_engine.stop()
