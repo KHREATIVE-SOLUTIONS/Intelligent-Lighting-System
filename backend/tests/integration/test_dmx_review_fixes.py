@@ -140,7 +140,8 @@ def _stalled_frames(seconds):
     while t < seconds:
         times.append(t)
         n = len(times)
-        t += 0.2 if n % 17 == 0 else (0.002 if n % 17 < 4 else 0.025)
+        # Stalls shorter than the pattern's 0.1 s on-time, so no flash is skipped.
+        t += 0.06 if n % 17 == 0 else (0.002 if n % 17 < 4 else 0.025)
     return times
 
 
