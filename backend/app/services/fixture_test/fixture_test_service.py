@@ -21,6 +21,13 @@ IDENTIFY_HOLD_S = 3.0
 # How often a test's hold re-asks the output guard. A blackout pressed during
 # the hold ends the test this soon (the stage has the wire dark already).
 HOLD_POLL_S = 0.1
+# A test's level with no venue intensity limit.
+FULL = 255
+
+
+def _scaled(value: int, level: int) -> int:
+    """``value`` (a full-level byte) under ``level``."""
+    return int(round(value * max(0, min(FULL, level)) / FULL))
 
 
 class OutputBlocked(Exception):
@@ -160,19 +167,13 @@ class FixtureTestService:
         ch_map: Dict[str, int],
         channel_count: int,
         open_values: Optional[Dict[str, int]] = None,
+        level: int = FULL,
     ):
-        """Identify test: full white at full brightness for IDENTIFY_HOLD_S."""
+        """Identify test: white at ``level`` (the venue intensity limit) for IDENTIFY_HOLD_S."""
         values = {}
-        if "dimmer" in ch_map:
-            values[ch_map["dimmer"]] = 255
-        if "red" in ch_map:
-            values[ch_map["red"]] = 255
-        if "green" in ch_map:
-            values[ch_map["green"]] = 255
-        if "blue" in ch_map:
-            values[ch_map["blue"]] = 255
-        if "white" in ch_map:
-            values[ch_map["white"]] = 255
+        for name in ("dimmer", "red", "green", "blue", "white"):
+            if name in ch_map:
+                values[ch_map[name]] = level
         self._open_light(values, ch_map, open_values)
 
         await self._set_fixture_channels(universe, base_address, values)
@@ -186,8 +187,9 @@ class FixtureTestService:
         ch_map: Dict[str, int],
         channel_count: int,
         open_values: Optional[Dict[str, int]] = None,
+        level: int = FULL,
     ):
-        """Cycle through colors: R, G, B, Yellow, Magenta, Cyan, White."""
+        """Cycle through colors: R, G, B, Yellow, Magenta, Cyan, White, under ``level``."""
         colors = [
             (255, 0, 0),    # Red
             (0, 255, 0),    # Green
@@ -201,10 +203,11 @@ class FixtureTestService:
         # Ensure dimmer and shutter open
         base_values = {}
         if "dimmer" in ch_map:
-            base_values[ch_map["dimmer"]] = 255
+            base_values[ch_map["dimmer"]] = level
         self._open_light(base_values, ch_map, open_values)
 
         for r, g, b in colors:
+            r, g, b = (_scaled(c, level) for c in (r, g, b))
             values = dict(base_values)
             if "red" in ch_map:
                 values[ch_map["red"]] = r
@@ -224,20 +227,22 @@ class FixtureTestService:
         ch_map: Dict[str, int],
         channel_count: int,
         open_values: Optional[Dict[str, int]] = None,
+        level: int = FULL,
     ):
-        """Movement test: sweep pan 0-255, tilt 0-255, then center."""
+        """Movement test: sweep pan 0-255, tilt 0-255, then center; lit under ``level``."""
         # Turn on light first
         base_values = {}
+        colour = _scaled(200, level)
         if "dimmer" in ch_map:
-            base_values[ch_map["dimmer"]] = 255
+            base_values[ch_map["dimmer"]] = level
         if "white" in ch_map:
-            base_values[ch_map["white"]] = 200
+            base_values[ch_map["white"]] = colour
         elif "red" in ch_map:
-            base_values[ch_map["red"]] = 200
+            base_values[ch_map["red"]] = colour
             if "green" in ch_map:
-                base_values[ch_map["green"]] = 200
+                base_values[ch_map["green"]] = colour
             if "blue" in ch_map:
-                base_values[ch_map["blue"]] = 200
+                base_values[ch_map["blue"]] = colour
         self._open_light(base_values, ch_map, open_values)
 
         await self._set_fixture_channels(universe, base_address, base_values)
@@ -278,13 +283,15 @@ class FixtureTestService:
         ch_map: Dict[str, int],
         channel_count: int,
         open_values: Optional[Dict[str, int]] = None,
+        level: int = FULL,
     ):
         """Run all tests sequentially."""
-        await self.identify(universe, base_address, ch_map, channel_count, open_values)
+        args = (universe, base_address, ch_map, channel_count, open_values, level)
+        await self.identify(*args)
         await self._hold(0.5)
-        await self.color_cycle(universe, base_address, ch_map, channel_count, open_values)
+        await self.color_cycle(*args)
         await self._hold(0.5)
-        await self.movement_test(universe, base_address, ch_map, channel_count, open_values)
+        await self.movement_test(*args)
 
     async def run_test(
         self,
@@ -295,11 +302,17 @@ class FixtureTestService:
         channel_count: int,
         test_type: str = "identify",
         open_values: Optional[Dict[str, int]] = None,
+        *,
+        level: int = FULL,
+        app_state: Any = None,
     ):
         """Run a test, managing the active test task.
 
         `open_values` is `_build_open_values` for the fixture's mode: the bytes
         its profile says open the shutter and rest the strobe channel.
+        `level` is the brightest the test may light it: the route passes the
+        function walk's level (the venue intensity limit, as a byte). The
+        shutter and strobe stay at their open values, as in the walk.
         """
         # A second test on this fixture replaces the first, as a second walk
         # replaces the first: stop, then start. The route refuses before this
@@ -323,7 +336,7 @@ class FixtureTestService:
             # made: a task a /test/stop cancels before it begins has lit
             # nothing, so it needs no let_task_begin (see setup_check).
             try:
-                await func(universe, base_address, ch_map, channel_count, open_values)
+                await func(universe, base_address, ch_map, channel_count, open_values, level)
             except asyncio.CancelledError:
                 pass  # stopped: zeroed below
             except OutputBlocked as blocked:

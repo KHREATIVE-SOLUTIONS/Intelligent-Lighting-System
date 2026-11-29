@@ -81,6 +81,22 @@ def refuse_unless_output_free(request: Request, universe: Optional[int] = None,
         raise HTTPException(status_code=409, detail=reason)
 
 
+def test_level(request: Request) -> int:
+    """The brightest a fixture test may light a fixture: the function walk's level.
+
+    The venue intensity limit as a byte, worked out as the walk does
+    (function_walk.start_walk). 409 when it is zero: the test would show nothing.
+    """
+    from app.api.endpoints import rig_identify
+
+    level = int(round(255 * rig_identify._venue_intensity_cap(request.app.state)))
+    if level <= 0:
+        raise HTTPException(status_code=409, detail=(
+            "The venue intensity limit is set to zero, so the light would not be seen. "
+            "Raise it first."))
+    return level
+
+
 async def _get_fixture_test_context(rig_id: int, fixture_id: int, db: AsyncSession):
     """Load a rig fixture with its mode channels for testing."""
     result = await db.execute(select(Rig).where(Rig.id == rig_id))
@@ -120,9 +136,11 @@ async def test_fixture(
     Refused (409) as the function walk is: during a blackout, with the grand
     master at zero, while the watchdog has faded the rig, for a strobe held
     off, and while a walk, Find address, a setup check or Identify Lights holds
-    the output. A second test on the same fixture replaces the first. However
-    the test ends (done, /test/stop, a blackout during it, an error) the
-    fixture is zeroed.
+    the output, and while the venue intensity limit is zero. Lit no brighter
+    than that limit, as the walk is. A second test on the same fixture
+    replaces the first. However the test ends (done, /test/stop, a blackout
+    during it, an error) the fixture goes back to what the show was sending,
+    as a walk's fixture does (function_walk.ShowOverlay).
     """
     service = get_test_service(request)
     rf = await _get_fixture_test_context(rig_id, fixture_id, db)
@@ -130,6 +148,7 @@ async def test_fixture(
     ch_map = service._build_channel_map(rf.mode.channels)
     channel_count = rf.mode.channel_count
     refuse_unless_output_free(request, rf.universe or 0, rf.dmx_address, channel_count)
+    level = test_level(request)
 
     await service.run_test(
         rig_fixture_id=rf.id,
@@ -139,6 +158,8 @@ async def test_fixture(
         channel_count=channel_count,
         test_type=test_type,
         open_values=service._build_open_values(rf.mode.channels),
+        level=level,
+        app_state=request.app.state,
     )
 
     return {
@@ -233,6 +254,7 @@ async def test_all_fixtures(
         return {"message": "No active fixtures to test", "tested": 0}
     # Rig-wide first: a blackout or another holder refuses the lot.
     refuse_unless_output_free(request)
+    level = test_level(request)
 
     tested = 0
     for rf in rig_fixtures:
@@ -247,6 +269,8 @@ async def test_all_fixtures(
             channel_count=rf.mode.channel_count,
             test_type="identify",
             open_values=service._build_open_values(rf.mode.channels),
+            level=level,
+            app_state=request.app.state,
         )
         tested += 1
 
