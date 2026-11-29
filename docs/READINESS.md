@@ -36,7 +36,7 @@ printed page in a new tab. See [HANDOFF_PACK.md](HANDOFF_PACK.md).
 | Fixtures | the rig has no fixtures | never |
 | Positions | never | a fixture stands where a layout guessed and nobody confirmed it (`position_unconfirmed`), or has no position at all and sits at 0,0,0 (`unplaced`). Offers **Locate these** |
 | DMX addresses | two fixtures with known footprints share a channel, or a fixture runs past channel 512 | the only clashes involve a fixture with no DMX mode (see below). Either way, offers **Re-address** |
-| Fixture profiles | a fixture matched no profile, or has the import's placeholder profile | never |
+| Fixture profiles | a fixture matched no profile, or has the import's placeholder profile. Names each venue fixture type and offers **Import OFL file** and **Import GDTF file** | never |
 | DMX modes | a matched fixture's mode is not one of its own profile's modes (another profile's, or one that no longer exists) | a matched fixture has no DMX mode, so its footprint is guessed as 16 channels. Either way, offers **Set modes** |
 | Inside the room | never | a placed fixture is more than 0.25 m outside the scanned room's walls, floor or ceiling, or outside its outline (an L or a notch) |
 | Groups | never | a fixture is in no group, so a console would put it in "Ungrouped". Offers **Make groups** |
@@ -60,6 +60,14 @@ does not disagree with the rest of the system:
   neighbour 12 channels on. Pick the mode and check again.
 - **Fixture profiles**: the `unmatched_type` tag and the import's placeholder
   profile. Unmatched fixtures are switched off and a console cannot patch them.
+  The check's `missing_types` lists each type the venue patch named (the
+  placeholder profile keeps the file's type label as its model), with its
+  fixtures and count, so you know which profile to download. The panel shows
+  them with two links, **Import OFL file** (`/fixtures?import=ofl`) and
+  **Import GDTF file** (`/fixtures?import=gdtf`), which open the Fixture
+  Library in a new tab with that import dialog open. Importing adds the
+  profile to the library only; choose it for the fixtures in the patch editor,
+  then Check again. See docs/OFL_IMPORT.md and docs/GDTF_IMPORT.md.
 - **DMX modes**: each matched fixture's `mode_id` against its profile's
   modes. Unmatched fixtures are left to Fixture profiles. A mode from another
   profile gives the wrong channel count and layout, so it fails; no mode warns,

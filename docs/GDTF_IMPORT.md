@@ -40,6 +40,13 @@ unchanged.
 A link to `/fixtures?import=gdtf` opens the Fixture Library with this dialog already
 open. `/fixtures?import=ofl` does the same for the OFL dialog.
 
+The venue readiness panel uses these links. When a patched fixture has no profile,
+its **Fixture profiles** check names the fixture type the venue patch used (for
+example "Robe MegaPointe (2 fixtures)") and offers **Import GDTF file** and
+**Import OFL file**, which open the Fixture Library in a new tab. Importing only adds
+the profile to the library: choose it for those fixtures in the patch editor, then
+press **Check again**. See docs/READINESS.md.
+
 ## What gets converted
 
 The import uses the same GDTF parser as the rig import and the venue import, so a

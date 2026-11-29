@@ -45,6 +45,13 @@ the venue on a laptop or USB stick.
 5. Click **Import**. The result list shows each profile that was created, with its
    modes, and every warning.
 
+`/fixtures?import=ofl` opens the Fixture Library with this dialog already open
+(`?import=gdtf` opens the GDTF one). The venue readiness panel links there: when a
+patched fixture has no profile, its **Fixture profiles** check names the fixture type
+the venue patch used and offers **Import OFL file** and **Import GDTF file**, each in
+a new tab. Importing only adds the profile to the library: choose it for those
+fixtures in the patch editor, then press **Check again**. See docs/READINESS.md.
+
 ### How the manufacturer is chosen
 
 The importer uses the first of these that is available:
