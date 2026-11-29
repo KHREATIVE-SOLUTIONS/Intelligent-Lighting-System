@@ -47,6 +47,10 @@ MAX_UPSCALE = 3.0
 # A page tilted less than this is read as it is.
 DESKEW_MIN_DEGREES = 0.7
 DESKEW_MAX_DEGREES = 15.0
+# Gaps between characters, as a share of the text height: wider than WORD_GAP is
+# a space between words, wider than CELL_GAP is two cells run together.
+WORD_GAP = 0.3
+CELL_GAP = 1.5
 
 NUMERIC_FIELDS = ("address", "universe", "channel_count", "number")
 _NUMERIC_TEXT = re.compile(r"^[0-9]+([./:\- ][0-9]+)?$")
@@ -139,34 +143,65 @@ def _spans(header: List[Word]) -> List[Tuple[float, float]]:
     return spans
 
 
-def _column_of(x0: float, x1: float, spans: List[Tuple[float, float]]) -> int:
-    best, best_overlap = 0, -math.inf
+def _column_of(word: Word, spans: List[Tuple[float, float]]) -> int:
+    """The column a piece starts in. Printed cells start under their heading; a
+    long value running on past the midpoint to the next heading still belongs here."""
+    x = word.x0 + min(word.x1 - word.x0, word.height) / 2
     for index, (left, right) in enumerate(spans):
-        overlap = min(x1, right) - max(x0, left)
-        if overlap > best_overlap:
-            best, best_overlap = index, overlap
-    return best
+        if left <= x < right:
+            return index
+    return len(spans) - 1
+
+
+def _split_at_gaps(word: Word) -> List[Word]:
+    """A box cut where its characters leave a gap far wider than a word space:
+    the engine ran two cells together. Without character boxes it stays whole."""
+    if len(word.chars) < 2:
+        return [word]
+    gap_limit = CELL_GAP * word.height
+    runs: List[List[Char]] = [[word.chars[0]]]
+    for previous, char in zip(word.chars, word.chars[1:]):
+        if char.x0 - previous.x1 > gap_limit:
+            runs.append([])
+        runs[-1].append(char)
+    if len(runs) == 1:
+        return [word]
+    pieces = []
+    for chars in runs:
+        text = _spaced(chars, word.height)
+        if text:
+            pieces.append(Word(
+                text=text, x0=chars[0].x0, x1=chars[-1].x1, y0=word.y0, y1=word.y1,
+                confidence=min(c.confidence for c in chars), chars=chars,
+            ))
+    return pieces
 
 
 def _cut(word: Word, spans: List[Tuple[float, float]]) -> List[Tuple[int, Word]]:
-    """A box placed in columns: whole when it sits in one, cut between characters when it spans two."""
-    if not word.chars:
-        return [(_column_of(word.x0, word.x1, spans), word)]
-    by_column: Dict[int, List[Char]] = {}
-    for char in word.chars:
-        by_column.setdefault(_column_of(char.x0, char.x1, spans), []).append(char)
-    if len(by_column) == 1:
-        return [(next(iter(by_column)), word)]
-    pieces = []
-    for column, chars in sorted(by_column.items()):
-        text = "".join(c.text for c in chars).strip()
-        if not text:
-            continue
-        pieces.append((column, Word(
-            text=text, x0=chars[0].x0, x1=chars[-1].x1, y0=word.y0, y1=word.y1,
-            confidence=min(c.confidence for c in chars), chars=chars,
-        )))
-    return pieces
+    """A box placed in columns, each piece whole."""
+    return [(_column_of(piece, spans), piece) for piece in _split_at_gaps(word)]
+
+
+def _spaced(chars: Sequence[Char], height: float) -> str:
+    """The characters as text, with the spaces the engine dropped put back.
+
+    The recogniser often reads "US Truss" as "USTruss"; the layout reads hang
+    positions word by word, so the space matters. A space goes where two letters
+    (or a letter and a digit) sit further apart than letters in a word do. Never
+    between two digits or next to punctuation: "1.17" stays one number.
+    """
+    out = ""
+    for index, char in enumerate(chars):
+        if index and out and not out.endswith(" ") and char.text.strip():
+            previous = chars[index - 1]
+            a, b = previous.text[-1:], char.text[:1]
+            if (
+                a.isalnum() and b.isalnum() and not (a.isdigit() and b.isdigit())
+                and char.x0 - previous.x1 > WORD_GAP * height
+            ):
+                out += " "
+        out += char.text
+    return " ".join(out.split())
 
 
 def _squash_header(text: str) -> str:
@@ -299,7 +334,10 @@ def _read(image) -> Tuple[List[Word], float]:
             for box, char, char_score in zip(item[3], item[4], item[5]):
                 chars.append(Char(char, min(p[0] for p in box), max(p[0] for p in box), float(char_score)))
         confidence = min([c.confidence for c in chars] or [score])
-        words.append(Word(str(text), min(xs), min(ys), max(xs), max(ys), confidence, chars))
+        text = str(text)
+        if chars and " " not in text:
+            text = _spaced(chars, max(ys) - min(ys)) or text
+        words.append(Word(text, min(xs), min(ys), max(xs), max(ys), confidence, chars))
     return words, (median(slopes) if slopes else 0.0)
 
 

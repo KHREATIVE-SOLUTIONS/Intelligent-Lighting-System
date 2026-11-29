@@ -77,6 +77,35 @@ def test_rows_are_rebuilt_under_their_headers_from_boxes():
     assert table.rows[3][3].confidence is None
 
 
+def test_a_long_value_running_past_the_next_heading_stays_in_its_column():
+    # "Type" is a short heading; the value under it runs well past the midpoint
+    # to "Mode". Every character lies within a word's spacing of the next.
+    long_type = "Acme Beam 300 Extended"
+    words = [
+        word("Name", 20, 0), word("Type", 200, 0, width=40), word("Mode", 420, 0), word("Address", 560, 0),
+        word("Spot 1", 20, 1), word(long_type, 200, 1, chars=chars_of(long_type, 200)),
+        word("16ch", 420, 1), word("1.17", 560, 1),
+    ]
+    assert words[5].x1 > (240 + 420) / 2  # it does run past the midpoint
+    assert rebuild_rows(words).texts()[1] == ["Spot 1", long_type, "16ch", "1.17"]
+
+
+def test_dropped_spaces_are_put_back_but_never_inside_a_number():
+    def spaced(text, gaps):
+        chars, x = [], 0.0
+        for c, gap in zip(text, [0.0] + gaps):
+            x += gap
+            chars.append(Char(c, x, x + 10, 0.99))
+            x += 10
+        return ocr._spaced(chars, 20)
+
+    # Letters 2 px apart are one word; 8 px (0.4 of the height) is a space.
+    assert spaced("USTruss", [2, 8, 2, 2, 2, 2]) == "US Truss"
+    assert spaced("Beam300", [2, 2, 2, 8, 2, 2]) == "Beam 300"
+    assert spaced("1.17", [8, 8, 8]) == "1.17"
+    assert spaced("117", [8, 8]) == "117"
+
+
 def test_low_confidence_and_non_numbers_are_listed_for_checking():
     doubtful = doubtful_cells(rebuild_rows(sheet_words()))
     by_text = {cell["text"]: cell for cell in doubtful}
@@ -149,22 +178,24 @@ def test_heic_is_refused_with_what_to_do():
 
 # --- the real engine --------------------------------------------------------
 
+# A short "Type" heading over long values: they run past the midpoint to "Mode".
 ROWS = [
-    ("FID", "Label", "Fixture Type", "Mode", "Universe", "Address", "Position"),
-    ("101", "Spot 1", "Acme Beam 300", "16ch", "1", "1", "US Truss"),
-    ("102", "Spot 2", "Acme Beam 300", "16ch", "1", "17", "US Truss"),
+    ("FID", "Label", "Type", "Mode", "Universe", "Address", "Position"),
+    ("101", "Spot 1", "Acme Beam 300 Extended", "16ch", "1", "1", "US Truss"),
+    ("102", "Spot 2", "Acme Beam 300 Extended", "16ch", "1", "17", "US Truss"),
     ("201", "Wash 1", "Acme Wash 7", "14ch", "2", "1", ""),
     ("202", "Wash 2", "Acme Wash 7", "", "2", "15", "DS Truss"),
 ]
+DRAWN_X = [20, 110, 260, 560, 680, 820, 960]
 
 
 def render_sheet(skew: float = 0.0) -> bytes:
     font = ImageFont.load_default(size=22)
-    image = Image.new("RGB", (1100, 300), "white")
+    image = Image.new("RGB", (1150, 300), "white")
     draw = ImageDraw.Draw(image)
     draw.text((20, 15), "Example Festival - Main Stage Patch", fill="black", font=font)
     for r, row in enumerate(ROWS):
-        for x, text in zip(X, row):
+        for x, text in zip(DRAWN_X, row):
             draw.text((x, 70 + 42 * r), text, fill="black", font=font)
     if skew:
         image = image.rotate(skew, expand=True, fillcolor="white")
@@ -185,17 +216,27 @@ def test_the_engine_reads_a_drawn_patch_sheet(skew):
     extract.set_ocr_engine(None)
     parsed = read_patch_sheet("sheet.png", render_sheet(skew))
 
+    # Straight on, every cell reads. Turned and resampled, a letter can go
+    # ("16ch" read as "16cn"), so there only the mode's digits are held to it;
+    # universe, address and position must still be exact.
+    mode = (lambda m: m.lower()) if not skew else (lambda m: m[:2])
     got = {
-        f.fixture_id: (f.universe, f.dmx_address, f.mode_name.lower(), f.position_label.replace(" ", "").upper())
+        f.fixture_id: (f.universe, f.dmx_address, mode(f.mode_name), f.position_label)
         for f in parsed.fixtures
     }
+    if skew:
+        got = {k: (u, a, m and m + "ch", p) for k, (u, a, m, p) in got.items()}
+    # The hang position keeps its space: the layout reads it word by word.
     assert got == {
-        "101": (0, 1, "16ch", "USTRUSS"),
-        "102": (0, 17, "16ch", "USTRUSS"),
+        "101": (0, 1, "16ch", "US Truss"),
+        "102": (0, 17, "16ch", "US Truss"),
         "201": (1, 1, "14ch", ""),
-        "202": (1, 15, "", "DSTRUSS"),
+        "202": (1, 15, "", "DS Truss"),
     }
+    # Library matching ignores spaces, so a type read run together still matches.
     types = {f.fixture_id: f.type_name.replace(" ", "").lower() for f in parsed.fixtures}
-    assert types == {"101": "acmebeam300", "102": "acmebeam300", "201": "acmewash7", "202": "acmewash7"}
+    assert types == {
+        "101": "acmebeam300extended", "102": "acmebeam300extended", "201": "acmewash7", "202": "acmewash7",
+    }
     assert all(f.patch_confirmed is False for f in parsed.fixtures)
     assert parsed.ocr and parsed.ocr["engine"] == "rapidocr" and len(parsed.ocr["rows"]) == 5

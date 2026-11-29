@@ -5,6 +5,7 @@
 #
 #   pip install -r requirements-ocr.txt
 #
-# Pulls onnxruntime (~15 MB), shapely and pyclipper; numpy, opencv-python, Pillow
-# and PyYAML come from requirements.txt already.
+# Into the backend venv this adds rapidocr-onnxruntime, onnxruntime (~17 MB),
+# shapely, pyclipper, protobuf and flatbuffers (pip --dry-run, 2026-11-29). It
+# upgrades nothing: numpy, opencv-python, Pillow and PyYAML already satisfy it.
 rapidocr-onnxruntime>=1.4,<2

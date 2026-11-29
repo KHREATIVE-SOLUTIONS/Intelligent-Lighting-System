@@ -27,7 +27,9 @@ cd backend
 pip install -r requirements-ocr.txt
 ```
 
-Then restart the server. Without the engine, a photo is refused with a 400
+This adds six packages (rapidocr-onnxruntime, onnxruntime, shapely, pyclipper,
+protobuf, flatbuffers) and upgrades none: numpy, OpenCV, Pillow and PyYAML from
+`requirements.txt` already satisfy it. Then restart the server. Without the engine, a photo is refused with a 400
 that gives this install line, and every other format still imports.
 `GET /api/import/patch-sheet/templates` reports `reads.image` true once the
 engine is installed.
@@ -38,8 +40,12 @@ How a photo is read:
    If its text lines slope by 0.7 to 15 degrees, it is turned straight and read again.
 2. Text boxes are grouped into lines by height. The header row (Name, Type,
    Universe, Address, ...) gives each column its span. Each piece of text goes
-   in the column it sits under, so an empty cell stays empty. A box that runs
-   across two columns is cut between its characters. A header the engine ran
+   in the column it starts under, so an empty cell stays empty, and a long value
+   that runs past the next heading stays in its own column. A box with a gap
+   wider than 1.5 times the text height between two of its characters is two
+   cells, and is cut at that gap. Spaces the engine dropped between words
+   ("USTruss") are put back from the gaps between letters, never inside a
+   number, because the layout reads hang positions word by word. A header run
    together ("DMXAddress") is read as the header it matches.
 3. The rows go through the same parser as a CSV, so type, mode, universe,
    address and position come out the same way.
@@ -66,6 +72,9 @@ Tips for a photo that reads well:
   the frame and the header row in it. Shoot one page per photo.
 - Use printed sheets. Handwriting reads poorly.
 - Then check every address against the paper before the rig drives real fixtures.
+  The engine can misread a letter with high confidence. In testing, a slanted
+  small render read "16ch" as "16cn". Being under the threshold is a hint, not a
+  guarantee. A 3000×4000 phone-sized image takes about 7 s to read.
 
 Tests: `backend/tests/unit/test_patch_sheet_ocr.py`. The rebuild runs on
 made-up boxes and always runs. The engine reads a table drawn with Pillow,
