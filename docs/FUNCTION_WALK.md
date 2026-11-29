@@ -319,7 +319,7 @@ The card's buttons open what already exists. Nothing new is sent:
 
 | Button | Shown when | Opens |
 |---|---|---|
-| **Identify** | always | The fixture test's identify (`POST /rigs/{id}/fixtures/{fid}/test`, `test_type=identify`), the same request the fixture test panel sends. It gives 3 s of white on that light and then zeroes it, through the same DMX controller and output stage as the flash-and-tap flash, and well inside that flash's 90 s limit. It follows the walk's safety rules (below). If the box refuses, its reason is shown on the card. |
+| **Identify** | always | The fixture test's identify (`POST /rigs/{id}/fixtures/{fid}/test`, `test_type=identify`), the same request the fixture test panel sends. It gives 3 s of white on that light, at the venue intensity limit, and then hands the light back to the show, through the same DMX controller and output stage as the flash-and-tap flash, and well inside that flash's 90 s limit. It follows the walk's safety rules (below). If the box refuses, its reason is shown on the card. |
 | **Walk this fixture** | always | This walk panel, on that light. Press Start to light it. |
 | **Find address** | failed or no response | The Find address dialog on that light. |
 | **Check DMX mode** | failed | The Check DMX mode dialog on that light. |
@@ -334,14 +334,29 @@ output: a walk, Find address, a setup check or Identify Lights (`output_holder_r
 take the wire from each other. Identify does not, because it is a quick look and must not end a
 setup step someone is in the middle of. Check DMX mode holds no output, so it does not block.
 A second Identify on the same light replaces the first and restarts its 3 s, as a second walk
-replaces the first. However the hold ends, the light is zeroed: done, `/test/stop`, an error,
-or a blackout pressed during it. The hold checks again every 0.1 s, so blackout does not just
+replaces the first. However the hold ends (done, `/test/stop`, an error, or a blackout pressed
+during it), the light goes back to the show, as a walked light does with the show left on
+(backlog #46). The hold checks again every 0.1 s, so blackout does not just
 darken the wire (the latch does that at once). It ends the Identify, and releasing the
 blackout inside the 3 s does not bring the white back. The fixture test panel and the card
 both show the refusal. Where the UI already knows the blackout, the button is off and says
 why, with no extra polling. The panel reads it from the Blackout control's own poll
 (`dmxStore.isBlackout`). The card reads the 3D view's output feed. The box still refuses on
 its own for what the UI cannot see (the watchdog, another test holding the output).
+
+**Identify lights no brighter than the walk, and hands the light back as the walk does
+(backlog #46).** The same tests and Test all light the dimmer and colour at the walk's level,
+the venue intensity limit as a byte (`rig_identify._venue_intensity_cap`). The colour cycle
+and movement levels are scaled to it. The shutter and strobe stay at their open values. A
+limit of zero refuses the test, with the walk's words. A test takes its light's slots off the
+show through the walk's own `ShowOverlay`, which all the service's tests share, so the show
+keeps running around it and cannot paint over it. However the test ends, the slots go back by
+the walk's rule: what the show was sending before, zero only on a universe made for the test.
+Never the test's white. Everything that parks the show stops the fixture tests first
+(`setup_check.stop_fixture_tests`): the walk's start and each light it takes, a setup check,
+Find address and Identify Lights. So none of them parks the room with an Identify's white in
+it and puts that white back when it finishes. A walk started during or right after an
+Identify hands back the show, not white.
 
 A stale walk offers only Walk this fixture: its old answer no longer counts, so walk it again
 before fixing anything. After any of these closes, the rig and the walk are read again, so
