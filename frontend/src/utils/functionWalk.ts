@@ -332,3 +332,117 @@ export const LIKELIHOOD_LABEL: Record<ModeCandidate['likelihood'], string> = {
   possible: 'Possible',
   unlikely: 'Unlikely',
 };
+
+// ---------------------------------------------------------------------------
+// Find address (POST /rigs/{id}/function-walk/address-find/...)
+// ---------------------------------------------------------------------------
+
+export type AddressCandidateKind =
+  | 'off_by_one'
+  | 'swapped_digits'
+  | 'same_type_neighbour'
+  | 'round_number'
+  | 'other_universe'
+  | 'free';
+
+export interface AddressCandidate {
+  universe: number;
+  dmx_address: number;
+  kind: AddressCandidateKind;
+  likely: boolean;
+  /** One plain line: why this address is worth trying. */
+  reason: string;
+  /** "1.002": universe counted from 1. */
+  address_label: string;
+  footprint: string;
+}
+
+export interface AddressSpot {
+  universe: number;
+  dmx_address: number;
+  address_label: string;
+  footprint: string;
+}
+
+export interface AddressFindState {
+  find_id: string;
+  rig_id: number;
+  fixture_id: number;
+  label: string;
+  status: 'running' | 'released';
+  released_reason: string | null;
+  holding: boolean;
+  patched: AddressSpot;
+  channel_count: number;
+  index: number;
+  count: number;
+  likely_count: number;
+  candidate: AddressCandidate | null;
+  chosen: AddressCandidate | null;
+  idle_timeout_s: number;
+  idle_seconds_left: number | null;
+}
+
+export interface AddressChangePlan {
+  rig_id: number;
+  dry_run: boolean;
+  fixture_id: number;
+  label: string;
+  channel_count: number;
+  before: AddressSpot;
+  after: AddressSpot;
+  collisions: ModeCollision[];
+  /** Would collide, or the address is locked: refused. */
+  refused: boolean;
+  locked: boolean;
+  walk_goes_stale: boolean;
+  undo: { token: string; label: string } | null;
+  message: string;
+}
+
+export interface AddressFindPayload {
+  rig_id: number;
+  find: AddressFindState | null;
+  output_blocked_reason: string | null;
+  idle_timeout_s: number;
+  stopped?: boolean;
+  /** Only from "That one lit": the change it would take (nothing written yet). */
+  plan?: AddressChangePlan;
+}
+
+export interface AddressUndoResult {
+  rig_id: number;
+  restored: Array<{
+    id: number;
+    name: string | null;
+    from: { universe: number; dmx_address: number };
+    to: { universe: number; dmx_address: number };
+  }>;
+  message: string;
+}
+
+export const ADDRESS_KIND_LABEL: Record<AddressCandidateKind, string> = {
+  off_by_one: 'Off by one',
+  swapped_digits: 'Digits swapped',
+  same_type_neighbour: 'Next to its twin',
+  round_number: 'Round number',
+  other_universe: 'Other universe',
+  free: 'Free address',
+};
+
+/** Why Find address let go of the light, in plain words; null while it holds it. */
+export const addressReleasedMessage = (find: AddressFindState | null): string | null => {
+  if (!find || find.holding) return null;
+  switch (find.released_reason) {
+    case 'idle':
+      return 'The light was let go after two minutes with nothing pressed. Start again to carry on.';
+    case 'taken':
+      return 'Another test took over the lights, so this one was let go.';
+    case 'found':
+      return null;
+    case 'disconnected':
+      return 'The connection was lost, so the light was let go.';
+    default:
+      return 'Find address has stopped and the light is back with the show.';
+  }
+};

@@ -27,6 +27,7 @@ import {
   CheckCircle as PassIcon,
   Download as DownloadIcon,
   ErrorOutline as FailIcon,
+  ManageSearch as FindIcon,
   Replay as RetryIcon,
   SettingsSuggest as ModeIcon,
   SkipNext as SkipIcon,
@@ -34,6 +35,7 @@ import {
 } from '@mui/icons-material';
 import { functionWalkApi } from '../../services/api';
 import ModeCheckDialog, { type ModeCheckTarget } from './ModeCheckDialog';
+import AddressFindDialog, { type AddressChange, type AddressFindTarget } from './AddressFindDialog';
 import {
   failedFixtures,
   failedFunctions,
@@ -126,6 +128,9 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   // (their walk no longer counts, so Retry failed leaves them to a full re-walk).
   const [modeTarget, setModeTarget] = useState<ModeCheckTarget | null>(null);
   const [changes, setChanges] = useState<Record<number, ModeChange>>({});
+  // Find address: the light being looked for, and the lights whose address was changed.
+  const [addressTarget, setAddressTarget] = useState<AddressFindTarget | null>(null);
+  const [moved, setMoved] = useState<Record<number, AddressChange>>({});
   const answeredRef = useRef(false);
   const holdingRef = useRef(false);
   holdingRef.current = walk?.holding ?? false;
@@ -359,9 +364,37 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     }
   };
 
-  /** After a mode change: walk that light again, in full (its earlier answers no longer count). */
+  /** The address was changed (or put back) from Find address. */
+  const addressChanged = (id: number, change: AddressChange | null) => {
+    answeredRef.current = true;
+    setMoved((c) => {
+      const next = { ...c };
+      if (change) next[id] = change;
+      else delete next[id];
+      return next;
+    });
+  };
+
+  const undoMove = async (id: number) => {
+    const token = moved[id]?.token;
+    if (!token) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await functionWalkApi.undoAddressChange(rigId, token);
+      addressChanged(id, null);
+      setNotice(result.message);
+    } catch (err) {
+      setError(errorText(err, 'Could not undo the address change.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** After a mode or address change: walk that light again, in full (its earlier answers no longer count). */
   const rewalk = (id: number) => {
     setModeTarget(null);
+    setAddressTarget(null);
     void start(false, id);
   };
 
@@ -372,15 +405,40 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const many = (walk?.fixture_count ?? 0) > 1 || (walk === null && scope !== 'fixture');
   // A light whose mode was changed is left to Re-walk: its failure no longer counts, so a retry has nothing to retry.
   const anyFailed = walk
-    ? walk.results.some((f) => !(f.fixture_id in changes) && f.steps.some((s) => s.result === 'fail'))
+    ? walk.results.some(
+        (f) => !(f.fixture_id in changes) && !(f.fixture_id in moved) && f.steps.some((s) => s.result === 'fail')
+      )
     : false;
 
   /** Each light whose mode was changed here: Undo, and Re-walk this fixture. */
   const renderChanges = () => {
     const ids = Object.keys(changes).map(Number);
-    if (!ids.length) return null;
+    const movedIds = Object.keys(moved).map(Number);
+    if (!ids.length && !movedIds.length) return null;
     return (
       <Stack spacing={1} data-testid="function-walk-mode-changes">
+        {movedIds.map((id) => (
+          <Alert
+            key={`moved-${id}`}
+            severity="info"
+            data-testid={`function-walk-address-changed-${id}`}
+            action={
+              <Stack direction="row" spacing={0.5}>
+                {moved[id].token && (
+                  <Button size="small" disabled={busy} onClick={() => void undoMove(id)}>
+                    Undo
+                  </Button>
+                )}
+                <Button size="small" disabled={busy} onClick={() => rewalk(id)}>
+                  Re-walk this fixture
+                </Button>
+              </Stack>
+            }
+          >
+            {moved[id].label} is now patched at {moved[id].addressLabel}. Its earlier walk no longer counts: walk it
+            again.
+          </Alert>
+        ))}
         {ids.map((id) => (
           <Alert
             key={id}
@@ -425,6 +483,20 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             data-testid={`function-walk-mode-check-${f.fixture_id}`}
           >
             {failed.length > 1 || w.fixture_count > 1 ? `Check DMX mode: ${f.label}` : 'Check DMX mode'}
+          </Button>
+        ))}
+        {failed.map((f) => (
+          <Button
+            key={`find-${f.fixture_id}`}
+            size="small"
+            variant="outlined"
+            color="warning"
+            startIcon={<FindIcon />}
+            disabled={busy}
+            onClick={() => setAddressTarget({ fixtureId: f.fixture_id, label: f.label })}
+            data-testid={`function-walk-address-find-${f.fixture_id}`}
+          >
+            {failed.length > 1 || w.fixture_count > 1 ? `Find address: ${f.label}` : 'Find address'}
           </Button>
         ))}
       </Stack>
@@ -866,6 +938,15 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             onStopWalk={stop}
             onClose={() => setModeTarget(null)}
             onChanged={modeChanged}
+            onRewalk={rewalk}
+          />
+          <AddressFindDialog
+            rigId={rigId}
+            target={addressTarget}
+            walkRunning={walk !== null && walk.status !== 'released'}
+            onStopWalk={stop}
+            onClose={() => setAddressTarget(null)}
+            onChanged={addressChanged}
             onRewalk={rewalk}
           />
         </>

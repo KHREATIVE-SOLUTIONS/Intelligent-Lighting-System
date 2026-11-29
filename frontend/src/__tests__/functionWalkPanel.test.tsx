@@ -32,6 +32,15 @@ vi.mock('../services/api', () => ({
     modeCheck: vi.fn(),
     changeMode: vi.fn(),
     undoModeChange: vi.fn(),
+    startAddressFind: vi.fn(),
+    addressFind: vi.fn(),
+    addressFindNext: vi.fn(),
+    addressFindBack: vi.fn(),
+    stopAddressFind: vi.fn(),
+    addressFindLit: vi.fn(),
+    changeAddress: vi.fn(),
+    undoAddressChange: vi.fn(),
+    addressFindSocketUrl: vi.fn(() => 'ws://test/ws/function-walk/3/address-find'),
   },
 }));
 

@@ -60,6 +60,9 @@ import type {
   SetupCheckState,
 } from '../utils/fixtureSetupChecks';
 import type {
+  AddressChangePlan,
+  AddressFindPayload,
+  AddressUndoResult,
   ModeChangePlan,
   ModeCheck,
   ModeUndoResult,
@@ -890,6 +893,72 @@ export const functionWalkApi = {
   undoModeChange: async (rigId: number, undoToken: string): Promise<ModeUndoResult> => {
     const response = await api.post(`${walkPath(rigId)}/mode-check/undo`, { undo_token: undoToken });
     return response.data;
+  },
+
+  /** Find address: light the footprint at the likeliest free address (otherUniverse counted from 0). */
+  startAddressFind: async (rigId: number, fixtureId: number, otherUniverse?: number | null): Promise<AddressFindPayload> => {
+    const body: Record<string, number> = { fixture_id: fixtureId };
+    if (otherUniverse != null) body.other_universe = otherUniverse;
+    const response = await api.post(`${walkPath(rigId)}/address-find/start`, body);
+    return response.data;
+  },
+
+  addressFind: async (rigId: number): Promise<AddressFindPayload> => {
+    const response = await api.get(`${walkPath(rigId)}/address-find`);
+    return response.data;
+  },
+
+  addressFindNext: async (rigId: number, findId: string): Promise<AddressFindPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/address-find/next`, { find_id: findId });
+    return response.data;
+  },
+
+  addressFindBack: async (rigId: number, findId: string): Promise<AddressFindPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/address-find/back`, { find_id: findId });
+    return response.data;
+  },
+
+  /** Light dark, show back. Always safe. */
+  stopAddressFind: async (rigId: number): Promise<AddressFindPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/address-find/stop`);
+    return response.data;
+  },
+
+  /** "That one lit": let go of the light and answer the change (nothing written). */
+  addressFindLit: async (rigId: number, findId: string): Promise<AddressFindPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/address-find/lit`, { find_id: findId });
+    return response.data;
+  },
+
+  /** Move the patch (dryRun: only answer the plan). Refused (409) on a collision or a locked address. */
+  changeAddress: async (
+    rigId: number,
+    fixtureId: number,
+    universe: number,
+    dmxAddress: number,
+    dryRun: boolean
+  ): Promise<AddressChangePlan> => {
+    const response = await api.post(
+      `${walkPath(rigId)}/address-find/${fixtureId}/apply`,
+      { universe, dmx_address: dmxAddress },
+      { params: dryRun ? { dry_run: true } : undefined }
+    );
+    return response.data;
+  },
+
+  /** Put back the address the change replaced; refused (409) if the patch changed since. */
+  undoAddressChange: async (rigId: number, undoToken: string): Promise<AddressUndoResult> => {
+    const response = await api.post(`${walkPath(rigId)}/address-find/undo`, { undo_token: undoToken });
+    return response.data;
+  },
+
+  /** Liveness: while this socket is open the light may be held; closing it lets go. */
+  addressFindSocketUrl: (rigId: number, findId: string): string => {
+    const token = useAuthStore.getState().token ?? '';
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${scheme}//${window.location.host}/ws/function-walk/${rigId}/address-find?find_id=${encodeURIComponent(
+      findId
+    )}&token=${encodeURIComponent(token)}`;
   },
 };
 
