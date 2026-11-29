@@ -179,7 +179,14 @@ async def forget_saved_artnet_target(request: Request):
     and universes. Safe to call when nothing is saved.
     """
     memory = _target_memory(request)
-    existed = memory.forget()
+    try:
+        existed = memory.forget()
+    except OSError as e:
+        # Locked or read-only: nothing changes, output stays where it is.
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not delete the saved Art-Net target: {e}. Output is unchanged.",
+        )
     controller = getattr(request.app.state, 'dmx_controller', None)
     if controller is not None:
         ip, _source = memory.fallback()
@@ -698,7 +705,10 @@ async def configure_for_unicast(
     else:
         remembered = {
             "remembered": False,
-            "remember_error": f"{target_ip} is not saved: only IPv4 targets are remembered",
+            "remember_error": (
+                f"{target_ip} is not saved: only an IPv4 node address or an "
+                "x.x.x.255 broadcast is remembered"
+            ),
         }
 
     return {

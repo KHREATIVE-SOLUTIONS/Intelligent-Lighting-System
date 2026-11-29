@@ -249,6 +249,22 @@ describe('ArtNetDiscoveryDialog', () => {
     expect(await screen.findByText('Could not save the Art-Net target: read-only disk')).toBeTruthy();
   });
 
+  it('shows a failed save once when the backend also lists it as a target warning', async () => {
+    const message = 'Could not save the Art-Net target: read-only disk';
+    api.discoverArtNetNodes.mockResolvedValue(found([MA]));
+    api.useArtNetNode.mockResolvedValue({
+      status: 'configured', target: '2.0.0.50', port: 6454, connected: true, output_held: false,
+      remembered: false, remember_error: message,
+      target_info: info({ source: 'session', saved: null, node_name: null, warnings: [message] }),
+    });
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use this node' }));
+    await screen.findByTestId('artnet-target-warning');
+    expect(screen.getAllByText(message)).toHaveLength(1);
+  });
+
   it('does not scan while closed', () => {
     render(<ArtNetDiscoveryDialog open={false} onClose={() => {}} />);
     expect(api.discoverArtNetNodes).not.toHaveBeenCalled();

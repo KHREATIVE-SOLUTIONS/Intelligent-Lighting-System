@@ -116,7 +116,12 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
           ? `Art-Net will go to ${applied.target} once the venue's rig is patched and activated.`
           : `Art-Net now goes to ${applied.target}.`
       );
-      if (applied.remembered === false) {
+      // The backend also lists a failed save in target_info.warnings, which
+      // already shows as an alert: only add it here when it is not there.
+      const alreadyShown = Boolean(
+        applied.remember_error && applied.target_info?.warnings.includes(applied.remember_error)
+      );
+      if (applied.remembered === false && !alreadyShown) {
         setError(applied.remember_error ?? 'The choice could not be saved: a restart goes back to the config.');
       }
       onTargetChanged?.(applied.target);

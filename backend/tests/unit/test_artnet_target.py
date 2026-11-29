@@ -389,6 +389,23 @@ def test_artnet_forget_removes_a_corrupt_file_and_clears_its_warning():
     assert not _saved_file().exists()
 
 
+def test_artnet_forget_on_a_locked_file_says_so_and_changes_nothing(monkeypatch):
+    controller = StubController()
+    client, app = _client(controller)
+    client.post("/api/dmx/artnet/use-node", json={"ip": "2.0.0.50"})
+    updates_before = len(controller.updates)
+
+    def locked(data_dir=None):
+        raise PermissionError("file is in use")
+
+    monkeypatch.setattr(store, "forget", locked)
+    res = client.delete("/api/dmx/artnet/saved-target")
+    assert res.status_code == 500 and "Output is unchanged" in res.json()["detail"]
+    assert len(controller.updates) == updates_before
+    assert app.state.artnet_target_memory.saved.ip == "2.0.0.50"
+    assert client.get("/api/dmx/artnet/target").json()["source"] == "saved"
+
+
 def test_artnet_after_forget_a_restart_uses_env():
     client, _ = _client(StubController())
     client.post("/api/dmx/artnet/use-node", json={"ip": "2.0.0.50"})
