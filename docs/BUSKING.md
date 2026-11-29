@@ -24,6 +24,9 @@ are lit. The 3D view shows exactly what is sent, overrides included.
 Keys are ignored while you are typing in a text field. Space on a focused TAP
 button still taps the tempo instead of flashing.
 
+A USB MIDI pad controller can drive the same controls: see
+[MIDI_BUSKING.md](MIDI_BUSKING.md).
+
 ## Safety
 
 * **Blackout always wins.** Flash and strobe cannot light a blacked-out rig.

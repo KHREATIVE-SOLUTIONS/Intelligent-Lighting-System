@@ -20,6 +20,7 @@ import {
 import { buskingApi, type BuskingHoldKind, type BuskingState, type BuskingSwatch } from '../../services/api';
 import { audioWebSocket } from '../../services/websocket';
 import { claimBlackoutKey, isTypingTarget } from './operatorKeys';
+import MidiBuskingSection from './MidiBuskingSection';
 
 export const BUSKING_POLL_MS = 1000;
 // Well inside the backend's two-second dead-man.
@@ -42,6 +43,9 @@ const swatchCss = (s: BuskingSwatch) =>
  * vanishes mid-press, the server lets go within two seconds by itself.
  *
  * Keys: B blackout, F freeze, Space held flash. Ignored while typing.
+ *
+ * A USB MIDI controller can be mapped to the same controls in the MIDI
+ * section at the bottom (docs/MIDI_BUSKING.md).
  */
 export default function BuskingPanel() {
   const [state, setState] = useState<BuskingState | null>(null);
@@ -412,6 +416,8 @@ export default function BuskingPanel() {
           {error}
         </Typography>
       )}
+
+      <MidiBuskingSection group={group} groups={groups} palette={state?.palette ?? []} />
     </Paper>
   );
 }

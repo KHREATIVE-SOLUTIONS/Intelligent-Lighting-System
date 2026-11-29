@@ -1554,6 +1554,77 @@ export const buskingApi = {
   reset: async (): Promise<BuskingState> => (await api.post('/busking/reset')).data,
 };
 
+export type MidiBuskingAction =
+  | 'grandmaster'
+  | 'blackout'
+  | 'freeze'
+  | 'flash'
+  | 'strobe'
+  | 'colour'
+  | 'colour_clear'
+  | 'reset_all';
+
+export interface MidiBuskingParams {
+  group?: string | null;
+  name?: string;
+}
+
+export interface MidiBuskingMapping {
+  channel: number; // 1-16
+  type: 'note' | 'cc';
+  number: number;
+  action: MidiBuskingAction;
+  params: MidiBuskingParams;
+}
+
+export interface MidiBuskingLearn {
+  learning: boolean;
+  action: MidiBuskingAction | null;
+  params: MidiBuskingParams | null;
+  waiting_s: number | null;
+  timeout_s: number;
+  learned: MidiBuskingMapping | null;
+}
+
+export interface MidiBuskingStatus {
+  available: boolean;
+  receive_only: boolean;
+  ports: string[];
+  ports_error: string | null;
+  port: string | null;
+  enabled: boolean;
+  listening: boolean;
+  connected: boolean;
+  shared_with_clock: boolean;
+  opened: string | null;
+  error: string | null;
+  mappings: MidiBuskingMapping[];
+  learn: MidiBuskingLearn;
+  activity: {
+    messages: number;
+    unmapped: number;
+    last_age_ms: number | null;
+    last: { channel: number; type: 'note' | 'cc'; number: number; value: number } | null;
+  };
+  held: { flash: boolean; strobe: boolean };
+  actions: { action: MidiBuskingAction; label: string; kind: string; types: string[] }[];
+  debounce_ms: number;
+}
+
+// A USB pad controller on the busking controls. Receive only.
+export const midiBuskingApi = {
+  get: async (): Promise<MidiBuskingStatus> => (await api.get('/busking/midi')).data,
+  setPort: async (port: string | null): Promise<MidiBuskingStatus> =>
+    (await api.post('/busking/midi', { port })).data,
+  setEnabled: async (enabled: boolean): Promise<MidiBuskingStatus> =>
+    (await api.post('/busking/midi', { enabled })).data,
+  learn: async (action: MidiBuskingAction, params: MidiBuskingParams = {}): Promise<MidiBuskingStatus> =>
+    (await api.post('/busking/midi/learn', { action, params })).data,
+  cancelLearn: async (): Promise<MidiBuskingStatus> => (await api.post('/busking/midi/learn/cancel')).data,
+  remove: async (m: Pick<MidiBuskingMapping, 'channel' | 'type' | 'number'>): Promise<MidiBuskingStatus> =>
+    (await api.post('/busking/midi/mappings/delete', { channel: m.channel, type: m.type, number: m.number })).data,
+};
+
 export const proLightingApi = {
   enable: async (enabled = true) => {
     const response = await api.post('/effects/pro/enable', null, { params: { enabled } });
