@@ -12,8 +12,19 @@ from typing import Dict, List, Optional, Any, Tuple
 
 from app.models.fixture import ChannelType
 from app.services.dmx.channel_ranges import channel_type_name, resolve_channel_ranges
+from app.services.fixture_test.setup_check import output_block_reason
 
 logger = logging.getLogger(__name__)
+
+# How long Identify holds its white.
+IDENTIFY_HOLD_S = 3.0
+# How often a test's hold re-asks the output guard. A blackout pressed during
+# the hold ends the test this soon (the stage has the wire dark already).
+HOLD_POLL_S = 0.1
+
+
+class OutputBlocked(Exception):
+    """The output guard says a test light would be held dark: the test ends, the light zeroed."""
 
 
 class FixtureTestService:
@@ -122,6 +133,26 @@ class FixtureTestService:
         for offset in range(channel_count):
             await self._set_fixture_channel(universe, base_address, offset, 0)
 
+    async def _hold(self, seconds: float) -> None:
+        """Wait out part of a test, re-asking the output guard as it goes.
+
+        The same guard the walk, Find address and the setup checks refuse on
+        (setup_check.output_block_reason). Blackout, the grand master at zero
+        or the watchdog's fade during the hold raises OutputBlocked, so the
+        test ends and its light is zeroed rather than coming back on when the
+        blackout is released.
+        """
+        loop = asyncio.get_running_loop()
+        end = loop.time() + seconds
+        while True:
+            blocked = output_block_reason(self.dmx)
+            if blocked:
+                raise OutputBlocked(blocked)
+            left = end - loop.time()
+            if left <= 0:
+                return
+            await asyncio.sleep(min(HOLD_POLL_S, left))
+
     async def identify(
         self,
         universe: int,
@@ -130,7 +161,7 @@ class FixtureTestService:
         channel_count: int,
         open_values: Optional[Dict[str, int]] = None,
     ):
-        """Identify test: full white at full brightness for 3 seconds."""
+        """Identify test: full white at full brightness for IDENTIFY_HOLD_S."""
         values = {}
         if "dimmer" in ch_map:
             values[ch_map["dimmer"]] = 255
@@ -145,7 +176,7 @@ class FixtureTestService:
         self._open_light(values, ch_map, open_values)
 
         await self._set_fixture_channels(universe, base_address, values)
-        await asyncio.sleep(3.0)
+        await self._hold(IDENTIFY_HOLD_S)
         await self._zero_fixture(universe, base_address, channel_count)
 
     async def color_cycle(
@@ -182,7 +213,7 @@ class FixtureTestService:
             if "blue" in ch_map:
                 values[ch_map["blue"]] = b
             await self._set_fixture_channels(universe, base_address, values)
-            await asyncio.sleep(1.0)
+            await self._hold(1.0)
 
         await self._zero_fixture(universe, base_address, channel_count)
 
@@ -210,7 +241,7 @@ class FixtureTestService:
         self._open_light(base_values, ch_map, open_values)
 
         await self._set_fixture_channels(universe, base_address, base_values)
-        await asyncio.sleep(0.5)
+        await self._hold(0.5)
 
         # Pan sweep
         if "pan" in ch_map:
@@ -218,12 +249,12 @@ class FixtureTestService:
                 await self._set_fixture_channel(
                     universe, base_address, ch_map["pan"], val
                 )
-                await asyncio.sleep(0.05)
+                await self._hold(0.05)
             # Return to center
             await self._set_fixture_channel(
                 universe, base_address, ch_map["pan"], 128
             )
-            await asyncio.sleep(0.3)
+            await self._hold(0.3)
 
         # Tilt sweep
         if "tilt" in ch_map:
@@ -231,12 +262,12 @@ class FixtureTestService:
                 await self._set_fixture_channel(
                     universe, base_address, ch_map["tilt"], val
                 )
-                await asyncio.sleep(0.05)
+                await self._hold(0.05)
             # Return to center
             await self._set_fixture_channel(
                 universe, base_address, ch_map["tilt"], 128
             )
-            await asyncio.sleep(0.3)
+            await self._hold(0.3)
 
         await self._zero_fixture(universe, base_address, channel_count)
 
@@ -250,9 +281,9 @@ class FixtureTestService:
     ):
         """Run all tests sequentially."""
         await self.identify(universe, base_address, ch_map, channel_count, open_values)
-        await asyncio.sleep(0.5)
+        await self._hold(0.5)
         await self.color_cycle(universe, base_address, ch_map, channel_count, open_values)
-        await asyncio.sleep(0.5)
+        await self._hold(0.5)
         await self.movement_test(universe, base_address, ch_map, channel_count, open_values)
 
     async def run_test(
@@ -270,7 +301,10 @@ class FixtureTestService:
         `open_values` is `_build_open_values` for the fixture's mode: the bytes
         its profile says open the shutter and rest the strobe channel.
         """
-        # Stop any existing test for this fixture
+        # A second test on this fixture replaces the first, as a second walk
+        # replaces the first: stop, then start. The route refuses before this
+        # while a walk, Find address, a setup check or the walkthrough holds the
+        # output, so this never cancels one of theirs.
         await self.stop_test(rig_fixture_id)
 
         test_funcs = {
@@ -285,13 +319,27 @@ class FixtureTestService:
             raise ValueError(f"Unknown test type: {test_type}")
 
         async def _run():
+            # The first write is inside this body, never before the task is
+            # made: a task a /test/stop cancels before it begins has lit
+            # nothing, so it needs no let_task_begin (see setup_check).
             try:
                 await func(universe, base_address, ch_map, channel_count, open_values)
             except asyncio.CancelledError:
-                # Clean up - zero the fixture on cancellation
-                await self._zero_fixture(universe, base_address, channel_count)
+                pass  # stopped: zeroed below
+            except OutputBlocked as blocked:
+                logger.info("Fixture test on %s ended: %s", rig_fixture_id, blocked)
+            except Exception:
+                logger.exception("Fixture test on %s failed - zeroing the fixture", rig_fixture_id)
             finally:
-                self.active_tests.pop(rig_fixture_id, None)
+                # However it ends (done, stopped, blocked or failed), nothing
+                # it lit stays on the wire.
+                try:
+                    await self._zero_fixture(universe, base_address, channel_count)
+                except Exception:
+                    logger.exception("Could not zero fixture %s after its test", rig_fixture_id)
+                finally:
+                    if self.active_tests.get(rig_fixture_id) is asyncio.current_task():
+                        self.active_tests.pop(rig_fixture_id, None)
 
         task = asyncio.create_task(_run())
         self.active_tests[rig_fixture_id] = task

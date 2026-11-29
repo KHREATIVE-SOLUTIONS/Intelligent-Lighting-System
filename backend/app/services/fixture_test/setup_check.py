@@ -298,6 +298,17 @@ def output_block_reason(dmx: Any, universe: Optional[int] = None,
     if master <= 0.0:
         return ("The grand master is at zero, so a test light would stay dark. "
                 "Raise it, then try again.")
+    # The watchdog fades the rig when the show engine stops sending frames, and
+    # holds it black against every writer until the engine beats again. Below
+    # 1 is what the stage's status calls tripped.
+    try:
+        watchdog = float(getattr(stage, "watchdog_level", 1.0))
+    except (TypeError, ValueError):
+        watchdog = 1.0
+    if watchdog < 1.0:
+        return ("The output watchdog has faded the rig to black because the show "
+                "engine stopped sending frames, so a test light would stay dark. "
+                "Wait for the engine to come back (or restart the box), then try again.")
     held_off = getattr(stage, "strobe_held_off", None)
     if universe is not None and callable(held_off):
         slots = range(dmx_address - 1, dmx_address - 1 + max(0, channel_count))
