@@ -126,17 +126,23 @@ def _next_fixture(rf: Any, data: Sequence[Dict[str, Any]]) -> Optional[Dict[str,
     return min(after, key=lambda d: (int(d["dmx_address"]), int(d["id"]))) if after else None
 
 
-def collisions(rf: Any, channel_count: int, rows: Sequence[Any]) -> List[Dict[str, Any]]:
+def collisions(rf: Any, channel_count: int, rows: Sequence[Any], *,
+               universe: Optional[int] = None, address: Optional[int] = None) -> List[Dict[str, Any]]:
     """Every overlap, or run past channel 512, this fixture would be part of with this footprint.
 
     The rule the readiness addresses check uses (find_conflicts and the audit's
-    1-512 range), with only this fixture's footprint changed.
+    1-512 range), with only this fixture's footprint changed, and, when
+    `universe` or `address` is given, its start moved there (Find address).
     """
     data = [dict(d) for d in fixture_rows(rows)]
     for d in data:
         if d["id"] == rf.id:
             d["channel_count"] = int(channel_count)
             d["has_mode"] = True
+            if universe is not None:
+                d["universe"] = int(universe)
+            if address is not None:
+                d["dmx_address"] = int(address)
     names = {d["id"]: d["name"] or f"Fixture {d['id']}" for d in data}
     out: List[Dict[str, Any]] = []
     for c in PatchingService.find_conflicts(data):
