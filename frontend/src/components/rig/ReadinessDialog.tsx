@@ -15,6 +15,7 @@ import { readinessApi } from '../../services/api';
 import HandoffPackButton from './HandoffPackButton';
 import {
   FIX_AUTO_GROUPS,
+  FIX_CONFIRM_PATCH,
   FIX_LABELS,
   FIX_LOCATE,
   FIX_READDRESS,
@@ -57,6 +58,11 @@ interface ReadinessDialogProps {
   onLocate?: (ids: number[]) => void;
   /** A fix wrote to the rig: the editor should read it again. */
   onChanged?: () => void;
+  /**
+   * Shows the fixtures the patch-from-a-photo check names in the patch editor
+   * (the patch table and fixture properties). The button is left out when this is.
+   */
+  onOpenPatch?: (ids: number[]) => void;
 }
 
 /**
@@ -70,7 +76,7 @@ interface ReadinessDialogProps {
  * fixtures to the flash-and-tap walkthrough.
  */
 export default function ReadinessDialog({
-  open, rigId, rigName, onClose, onSelectFixtures, onLocate, onChanged,
+  open, rigId, rigName, onClose, onSelectFixtures, onLocate, onChanged, onOpenPatch,
 }: ReadinessDialogProps) {
   const [report, setReport] = useState<ReadinessReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -194,6 +200,26 @@ export default function ReadinessDialog({
     }
   };
 
+  /**
+   * Every fixture on the rig, not just the 50 the check lists: the person
+   * has checked the whole photographed sheet. Asked first, as it has no Undo.
+   */
+  const confirmAllPatch = async () => {
+    cancel();
+    setFixing(true);
+    try {
+      const result = await readinessApi.confirmPatch(rigId, 'all');
+      // A confirm is not a fix Undo can take back, and it leaves the last fix's Undo alone.
+      setFixNote({ severity: 'success', text: result.message });
+      if (result.confirmed.length > 0) onChanged?.();
+      await load();
+    } catch {
+      setFixNote({ severity: 'error', text: 'Confirm did not run: nothing was changed. Try again.' });
+    } finally {
+      setFixing(false);
+    }
+  };
+
   /** Takes back the last fix as one step. Refused (409) when a fixture it changed was changed since. */
   const undoFix = async () => {
     cancel();
@@ -222,6 +248,7 @@ export default function ReadinessDialog({
 
   const pressFix = (check: ReadinessCheck) => {
     if (check.fix === FIX_AUTO_GROUPS) setAsking(FIX_AUTO_GROUPS);
+    else if (check.fix === FIX_CONFIRM_PATCH) setAsking(FIX_CONFIRM_PATCH);
     else if (check.fix === FIX_READDRESS) void planReaddress();
     else if (check.fix === FIX_SET_MODES) void planSetModes();
     else if (check.fix === FIX_LOCATE) onLocate?.(check.fixture_ids);
@@ -258,6 +285,21 @@ export default function ReadinessDialog({
       such as "Front truss Spots". A fixture joins a group of exactly that name if the rig has one;
       no fixture is taken out of a group, and groups named any other way are left alone. The answer
       lists each fixture changed, and Undo puts them all back in one step.
+    </Alert>
+  );
+
+  const renderConfirmPatchAsk = (check: ReadinessCheck) => (
+    <Alert
+      severity="info"
+      data-testid="readiness-confirm-patch-ask"
+      sx={{ mt: 1, ml: 7.5 }}
+      action={confirmActions(
+        `Confirm ${check.fixture_count}`, () => { void confirmAllPatch(); }, 'readiness-confirm-confirm-patch',
+      )}
+    >
+      Only once each address, universe and type has been checked against the paper sheet, or each light
+      found with flash-and-tap. This marks all {check.fixture_count} as checked; it cannot be undone here.
+      To confirm one at a time, use Confirm on its row in the patch editor.
     </Alert>
   );
 
@@ -399,6 +441,7 @@ export default function ReadinessDialog({
     const chip = CHIP[check.status];
     const count = fixturesText(check);
     const button = fixButton(check);
+    const openPatch = onOpenPatch && check.fix === FIX_CONFIRM_PATCH && check.fixture_ids.length > 0;
     return (
       <Box
         key={check.id}
@@ -411,17 +454,28 @@ export default function ReadinessDialog({
           {count && <Typography variant="caption" color="text.secondary">{count}</Typography>}
         </Box>
         <Typography variant="body2" sx={{ mt: 0.5, ml: 7.5 }}>{check.message}</Typography>
-        {((onSelectFixtures && check.fixture_ids.length > 0) || button) && (
+        {((onSelectFixtures && check.fixture_ids.length > 0) || button || openPatch) && (
           <Box sx={{ display: 'flex', gap: 1, mt: 0.75, ml: 7.5 }}>
             {onSelectFixtures && check.fixture_ids.length > 0 && (
               <Button size="small" variant="outlined" onClick={() => onSelectFixtures(check.fixture_ids)}>
                 Select on plan
               </Button>
             )}
+            {openPatch && (
+              <Button
+                size="small"
+                variant="outlined"
+                data-testid="readiness-open-patch"
+                onClick={() => onOpenPatch?.(check.fixture_ids)}
+              >
+                Open patch editor
+              </Button>
+            )}
             {button}
           </Box>
         )}
         {asking === FIX_AUTO_GROUPS && check.fix === FIX_AUTO_GROUPS && renderGroupsAsk()}
+        {asking === FIX_CONFIRM_PATCH && check.fix === FIX_CONFIRM_PATCH && renderConfirmPatchAsk(check)}
         {asking === FIX_READDRESS && check.fix === FIX_READDRESS && renderReaddressPlan()}
         {asking === FIX_SET_MODES && check.fix === FIX_SET_MODES && renderSetModesPlan()}
       </Box>

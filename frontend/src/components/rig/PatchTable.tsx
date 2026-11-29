@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   Box,
+  Button,
   Typography,
   Table,
   TableBody,
@@ -29,6 +30,7 @@ import {
   type CheckSummaryState,
   type SetupCheckFixture,
 } from '../../utils/fixtureSetupChecks';
+import { isPatchUnconfirmed } from '../../utils/readiness';
 
 interface PatchTableProps {
   fixtures: RigFixture[];
@@ -39,6 +41,13 @@ interface PatchTableProps {
   setupChecks?: SetupCheckFixture[];
   /** Open the setup checks for one fixture. The column is hidden without it. */
   onCheckFixture?: (fixtureId: number) => void;
+  /**
+   * A person checked this fixture's photo-read patch against the sheet. The
+   * Confirm button beside an Unconfirmed chip is left out without it.
+   */
+  onConfirmPatch?: (fixtureId: number) => void;
+  /** Fixtures to pick out in the table, as the readiness link names them. */
+  highlightIds?: number[];
 }
 
 const CHECK_ICONS: Record<CheckSummaryState, JSX.Element> = {
@@ -56,7 +65,11 @@ export default function PatchTable({
   onUniverseChange,
   setupChecks,
   onCheckFixture,
+  onConfirmPatch,
+  highlightIds,
 }: PatchTableProps) {
+  const highlighted = useMemo(() => new Set(highlightIds ?? []), [highlightIds]);
+  const unconfirmedCount = useMemo(() => fixtures.filter(isPatchUnconfirmed).length, [fixtures]);
   const checksById = useMemo(
     () => new Map((setupChecks ?? []).map((f) => [f.fixture_id, f])),
     [setupChecks]
@@ -171,6 +184,17 @@ export default function PatchTable({
                 : 'Every light checked'}
           </Typography>
         )}
+        {unconfirmedCount > 0 && (
+          <Typography
+            variant="caption"
+            display="block"
+            color="warning.main"
+            data-testid="patch-unconfirmed-summary"
+          >
+            {unconfirmedCount} fixture{unconfirmedCount === 1 ? '' : 's'} patched from a photo: check each
+            against the paper sheet
+          </Typography>
+        )}
       </Box>
 
       {/* Fixture table */}
@@ -193,13 +217,43 @@ export default function PatchTable({
                   c.universe === selectedUniverse &&
                   (c.fixture_a_id === f.id || c.fixture_b_id === f.id)
               );
+              const unconfirmed = isPatchUnconfirmed(f);
+              const label = f.name || f.fixture?.model || `Fixture ${f.id}`;
+              const rowSx = isConflict
+                ? { bgcolor: 'rgba(244,67,54,0.08)' }
+                : highlighted.has(f.id) ? { bgcolor: 'rgba(255,152,0,0.10)' } : {};
               return (
-                <TableRow key={f.id} sx={isConflict ? { bgcolor: 'rgba(244,67,54,0.08)' } : {}}>
+                <TableRow key={f.id} sx={rowSx} data-testid={`patch-row-${f.id}`}>
                   <TableCell>{f.dmx_address}</TableCell>
-                  <TableCell sx={{ maxWidth: 100 }}>
+                  <TableCell sx={{ maxWidth: 140 }}>
                     <Typography variant="body2" noWrap>
-                      {f.name || f.fixture?.model || `Fixture ${f.id}`}
+                      {label}
                     </Typography>
+                    {unconfirmed && (
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.25 }}>
+                        <Tooltip title="Patched from a photo of a patch sheet. Check the address against the paper sheet, or find it with flash-and-tap.">
+                          <Chip
+                            size="small"
+                            color="warning"
+                            variant="outlined"
+                            label="Unconfirmed"
+                            data-testid={`patch-unconfirmed-${f.id}`}
+                            sx={{ height: 18, fontSize: '0.65rem' }}
+                          />
+                        </Tooltip>
+                        {onConfirmPatch && (
+                          <Button
+                            size="small"
+                            sx={{ minWidth: 0, py: 0, px: 0.5, fontSize: '0.65rem' }}
+                            aria-label={`Confirm the patch of ${label}`}
+                            data-testid={`patch-confirm-${f.id}`}
+                            onClick={() => onConfirmPatch(f.id)}
+                          >
+                            Confirm
+                          </Button>
+                        )}
+                      </Box>
+                    )}
                   </TableCell>
                   <TableCell>{mode?.channel_count || '?'}</TableCell>
                   {onCheckFixture && (() => {

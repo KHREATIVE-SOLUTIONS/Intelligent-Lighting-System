@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Box, Button, Checkbox, FormControlLabel, Typography, Paper, Snackbar, Alert } from '@mui/material';
 import axios from 'axios';
-import { rigsApi, fixturesApi, roomScanApi, setupChecksApi } from '../../services/api';
+import { rigsApi, fixturesApi, readinessApi, roomScanApi, setupChecksApi } from '../../services/api';
+import { TAG_PATCH_UNCONFIRMED } from '../../utils/readiness';
 import FixtureSetupChecks from './FixtureSetupChecks';
 import type { SetupCheckFixture, SetupCheckListing } from '../../utils/fixtureSetupChecks';
 import { useRigEditorStore, computeTrussLines } from '../../stores/rigEditorStore';
@@ -57,6 +58,8 @@ export default function RigBuilder() {
   const [conflicts, setConflicts] = useState<PatchConflict[]>([]);
   const [loading, setLoading] = useState(true);
   const [patchUniverse, setPatchUniverse] = useState(0);
+  // The fixtures Readiness's "Open patch editor" named, picked out in the patch table.
+  const [patchHighlight, setPatchHighlight] = useState<number[] | undefined>(undefined);
   const [saveState, setSaveState] = useState<PositionSaveState>('idle');
   const [notice, setNotice] = useState<{ severity: 'error' | 'success'; text: string } | null>(null);
   const [identifyOpen, setIdentifyOpen] = useState(false);
@@ -789,7 +792,16 @@ export default function RigBuilder() {
     });
 
     try {
-      await rigsApi.updateFixture(current.id, fixtureId, updates);
+      const saved = await rigsApi.updateFixture(current.id, fixtureId, updates);
+      // A new address, universe or mode takes a photo-read patch's Unconfirmed
+      // flag off on the backend: keep the tags it answered, not the ones merged above.
+      const latest = rigRef.current;
+      if (latest && saved && Array.isArray(saved.tags)) {
+        applyRig({
+          ...latest,
+          fixtures: latest.fixtures.map((f) => (f.id === fixtureId ? { ...f, tags: saved.tags } : f)),
+        });
+      }
       // A new mode or address changes what can be checked and where.
       if ('mode_id' in updates || 'dmx_address' in updates || 'universe' in updates || 'name' in updates) {
         void fetchSetupChecks();
@@ -797,6 +809,34 @@ export default function RigBuilder() {
     } catch {
       await fetchRig(); // Revert on error
     }
+  };
+
+  /** A person checked this fixture's photo-read patch against the sheet. */
+  const handleConfirmPatch = async (fixtureId: number) => {
+    const current = rigRef.current;
+    if (!current) return;
+    try {
+      const result = await readinessApi.confirmPatch(current.id, [fixtureId]);
+      const latest = rigRef.current ?? current;
+      applyRig({
+        ...latest,
+        fixtures: latest.fixtures.map((f) =>
+          f.id === fixtureId ? { ...f, tags: (f.tags ?? []).filter((t) => t !== TAG_PATCH_UNCONFIRMED) } : f
+        ),
+      });
+      setNotice({ severity: 'success', text: result.message });
+    } catch {
+      setNotice({ severity: 'error', text: 'Could not confirm that fixture: nothing was changed. Try again.' });
+    }
+  };
+
+  /** Readiness's link to the patch editor: pick the fixtures out and show their universe. */
+  const openPatchEditor = (ids: number[]) => {
+    const current = rigRef.current;
+    const first = current?.fixtures.find((f) => ids.includes(f.id));
+    if (first) setPatchUniverse(first.universe);
+    setPatchHighlight(ids);
+    selectFixtures(ids);
   };
 
   const handleCheckFixture = async (fixtureId: number) => {
@@ -1110,6 +1150,8 @@ export default function RigBuilder() {
             onUniverseChange={setPatchUniverse}
             setupChecks={setupChecks?.fixtures}
             onCheckFixture={(fixtureId) => { void handleCheckFixture(fixtureId); }}
+            onConfirmPatch={(fixtureId) => { void handleConfirmPatch(fixtureId); }}
+            highlightIds={patchHighlight}
           />
         </Paper>
       </Box>
@@ -1167,6 +1209,10 @@ export default function RigBuilder() {
           setIdentifyOpen(true);
         }}
         onChanged={() => { void fetchRig(); }}
+        onOpenPatch={(ids) => {
+          setReadinessOpen(false);
+          openPatchEditor(ids);
+        }}
       />
 
       {/* A scan that is applied moves fixtures and stores a room on the server:

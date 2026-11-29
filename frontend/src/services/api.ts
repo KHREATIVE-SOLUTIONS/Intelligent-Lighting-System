@@ -41,10 +41,11 @@ import {
 } from '../utils/roomScan';
 import type { OutlineAnswer, OutlineChanges, OutlineRead } from '../utils/roomWallsEdit';
 import {
-  autoGroupsPath, handoffPackPath, patchSheetPath, readdressPath, readinessPath, setModesPath, undoFixPath,
+  autoGroupsPath, confirmPatchPath, handoffPackPath, patchSheetPath, readdressPath, readinessPath, setModesPath,
+  undoFixPath,
 } from '../utils/readiness';
 import type {
-  AutoGroupsResult, ReaddressResult, ReadinessReport, SetModesResult, UndoFixResult,
+  AutoGroupsResult, ConfirmPatchResult, ReaddressResult, ReadinessReport, SetModesResult, UndoFixResult,
 } from '../utils/readiness';
 // Types only: the module itself reads the 3D view's checks, which this file has no use for.
 import type {
@@ -1818,6 +1819,16 @@ export const readinessApi = {
    */
   undoFix: async (rigId: number): Promise<UndoFixResult> => {
     const response = await api.post(undoFixPath(rigId));
+    return response.data;
+  },
+
+  /**
+   * A person checked a photo-read patch: takes `patch_unconfirmed` off these fixtures,
+   * or off every fixture on the rig with 'all'. Not a step of Undo.
+   */
+  confirmPatch: async (rigId: number, which: number[] | 'all'): Promise<ConfirmPatchResult> => {
+    const body = which === 'all' ? { all: true } : { fixture_ids: which };
+    const response = await api.post(confirmPatchPath(rigId), body);
     return response.data;
   },
 

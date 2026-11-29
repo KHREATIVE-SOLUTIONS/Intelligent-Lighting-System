@@ -16,6 +16,25 @@ export interface ReadinessCheck {
   fixture_count: number;
   /** The fix the backend offers for this check, e.g. "auto-groups". */
   fix: string | null;
+  /** The patch-from-a-photo check only: the first 20 fixtures by name, in patch order. */
+  fixture_names?: { id: number; name: string }[];
+}
+
+export interface ConfirmPatchResult {
+  rig_id: number;
+  confirmed: { id: number; name: string | null }[];
+  /** Ids asked for that are not on this rig. */
+  not_found: number[];
+  /** Fixtures on the rig still waiting to be checked against the photo. */
+  remaining: number;
+  message: string;
+}
+
+/** The tag a photographed patch sheet puts on each fixture it creates (docs/PATCH_SHEET_IMPORT.md). */
+export const TAG_PATCH_UNCONFIRMED = 'patch_unconfirmed';
+
+export function isPatchUnconfirmed(fixture: { tags?: string[] | null }): boolean {
+  return (fixture.tags ?? []).includes(TAG_PATCH_UNCONFIRMED);
 }
 
 export interface ReadinessReport {
@@ -132,12 +151,14 @@ export const FIX_AUTO_GROUPS = 'auto-groups';
 export const FIX_READDRESS = 'readdress';
 export const FIX_SET_MODES = 'set-modes';
 export const FIX_LOCATE = 'locate';
+export const FIX_CONFIRM_PATCH = 'confirm-patch';
 
 export const readinessPath = (rigId: number) => `/rigs/${rigId}/readiness`;
 export const autoGroupsPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/auto-groups`;
 export const readdressPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/readdress`;
 export const setModesPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/set-modes`;
 export const undoFixPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/undo`;
+export const confirmPatchPath = (rigId: number) => `/rigs/${rigId}/readiness/fix/confirm-patch`;
 export const handoffPackPath = (rigId: number) => `/rigs/${rigId}/handoff-pack`;
 /** The printable patch sheet (docs/HANDOFF_PACK.md); `universe` counts from 1. */
 export const patchSheetPath = (rigId: number, universe?: number) =>
@@ -195,6 +216,7 @@ export const FIX_LABELS: Record<string, string> = {
   [FIX_READDRESS]: 'Re-address',
   [FIX_SET_MODES]: 'Set modes',
   [FIX_LOCATE]: 'Locate these',
+  [FIX_CONFIRM_PATCH]: 'Confirm all',
 };
 
 /** "Locate these", or "Locate the first 50" when the backend capped the list. */
