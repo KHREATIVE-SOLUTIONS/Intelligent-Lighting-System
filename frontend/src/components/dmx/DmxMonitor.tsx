@@ -159,6 +159,14 @@ export default function DmxMonitor() {
     void loadSnapshot(universe);
   }, [universe, loadSnapshot]);
 
+  // The patch, blackout and grand master change rarely; re-read them every few
+  // seconds rather than pushing them with every frame.
+  useEffect(() => {
+    if (frozen) return undefined;
+    const id = setInterval(() => void loadSnapshot(universe), 5000);
+    return () => clearInterval(id);
+  }, [universe, frozen, loadSnapshot]);
+
   // Live frames over /ws/dmx, only while this view is open.
   useEffect(() => {
     const handler = (data: unknown) => applyFrame(data as MonitorFrame);
@@ -178,8 +186,9 @@ export default function DmxMonitor() {
     return () => {
       offState();
       dmxWebSocket.off('dmx_monitor', handler);
+      // Unsubscribe, but leave the shared socket alone: disconnecting it mid-
+      // connect (a remount, StrictMode) would leave it closed for good.
       if (dmxWebSocket.isConnected) dmxWebSocket.send({ type: 'monitor_unsubscribe' });
-      dmxWebSocket.disconnect();
     };
   }, [applyFrame]);
 

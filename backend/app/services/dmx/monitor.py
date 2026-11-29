@@ -23,7 +23,9 @@ neighbouring sends, which for a display is harmless.
 The channel map
 ---------------
 Built from the fixtures the effects engine has loaded, which ``rig_loader``
-has already resolved to one profile mode each. A fixture owns
+has already resolved to one profile mode each. A slot is labelled with the
+profile channel's own name where the loader kept one (``channel_labels``),
+else from the engine's channel name (pan_fine -> Pan Fine). A fixture owns
 ``channel_span`` slots from its address (more than it has named channels for,
 when the mode has slots the engine does not drive); slots without a name are
 still the fixture's and are labelled by their number in the fixture. Slots
@@ -183,14 +185,16 @@ def build_channel_map(fixtures: Iterable[Any], universe: int) -> Dict[str, Any]:
             "overflow": lost > 0,
             "overflow_channels": lost,
         })
+        labels = getattr(fixture, "channel_labels", None) or {}
         for offset in range(span):
             channel = start + offset
             if channel > SLOTS:
                 break
             key = by_offset.get(offset)
+            label = labels.get(offset) if isinstance(labels, dict) else None
             cell = {
                 "fixture": index,
-                "attribute": attribute_label(key) if key else f"Ch {offset + 1}",
+                "attribute": label or (attribute_label(key) if key else f"Ch {offset + 1}"),
                 "key": key,
                 "offset": offset + 1,
             }

@@ -28,7 +28,9 @@ opening it, switching universe or freezing it never changes the output.
   carries on.
 - **Rate chip**: frames per second actually leaving on this universe, or
   `not sending` / `never sent`. A `BLACKOUT` chip and the grand master level
-  show when either is pulling light down.
+  show when either is pulling light down. The values update up to 10 times a
+  second. The patch map, blackout and grand master are re-read every 5 seconds,
+  or at once with **Refresh patch**.
 
 Warnings above the grid:
 

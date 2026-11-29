@@ -168,6 +168,7 @@ describe('DmxMonitor', () => {
     await flush();
     unmount();
     expect(ws.send).toHaveBeenCalledWith({ type: 'monitor_unsubscribe' });
-    expect(ws.disconnect).toHaveBeenCalled();
+    // The socket is shared; the view only drops its subscription.
+    expect(ws.disconnect).not.toHaveBeenCalled();
   });
 });

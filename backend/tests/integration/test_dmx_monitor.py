@@ -218,6 +218,17 @@ def test_the_map_follows_each_fixtures_mode():
     assert not any(f["overflow"] for f in patch["fixtures"])
 
 
+def test_the_map_uses_the_profiles_own_channel_names():
+    profile, _, extended = _profile_with_two_modes()
+    extended.channels[5].channel_type = "other"
+    extended.channels[5].name = "Macro"
+    rig = SimpleNamespace(id=1, name="Named", fixtures=[_patch(1, profile, extended, 1)])
+    manager = build_manager_from_rig(rig)
+    channels = build_channel_map(manager.fixtures.values(), 0)["channels"]
+    assert channels[5]["attribute"] == "Macro"     # not "Other"
+    assert channels[0]["attribute"] == "Dimmer"
+
+
 def test_a_fixture_running_past_512_is_flagged_overflow():
     profile, _, extended = _profile_with_two_modes()
     rig = SimpleNamespace(id=1, name="Edge", fixtures=[_patch(1, profile, extended, 509)])
