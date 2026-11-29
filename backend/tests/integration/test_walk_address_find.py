@@ -160,10 +160,10 @@ def _app_state(controller, engine=None):
     return SimpleNamespace(dmx_controller=controller, effects_engine=engine)
 
 
-async def _start(controller, rows=None, engine=None, other_universe=None):
+async def _start(controller, rows=None, engine=None, other_universe=None, service=None):
     lost = _row(1, 1)
     rows = rows or [lost, _row(2, 21)]
-    service = FixtureTestService(controller)
+    service = service or FixtureTestService(controller)
     ch_map = service._build_channel_map(RGB_WASH)
     values = waf.steady_look(RGB_WASH, ch_map, 7, 255)
     found = waf.candidates(lost, rows, 7, other_universe=other_universe)
@@ -247,6 +247,39 @@ async def test_stop_gives_the_room_back(dmx_state):
     assert dmx_state.get_universe(0).data[400] == 200 and max(_slots(dmx_state, 2)) == 0
     assert 1 not in service.active_tests
     assert await address_finder.stop(service) is None
+
+
+# A stop straight after Start, called on the finder with no HTTP round trip in
+# between (a request gives the loop enough turns to hide the race). Backlog #42.
+
+
+def _assert_find_let_go(controller, service, find, engine):
+    assert find.status == "released" and find.lit is None
+    assert service.active_tests == {}
+    assert engine._dmx_callback == controller.write_universe, "the show was left off the wire"
+    assert max(_slots(controller, 2)) == 0
+    assert not _settle(controller, start=500.0)[:30].any()
+
+
+async def test_test_stop_straight_after_start_lets_go(dmx_state):
+    engine = FakeEngine(dmx_state.write_universe)
+    service, find = await _start(dmx_state, engine=engine)
+    assert service.active_tests == {1: find.task} and max(_slots(dmx_state, 2)) > 0
+    # The same path /test/stop takes: pop the task and cancel it, nothing else.
+    await service.stop_test(1)
+    _assert_find_let_go(dmx_state, service, find, engine)
+
+
+async def test_a_test_stop_queued_ahead_of_the_find_task_still_lets_go(dmx_state):
+    # Another request's stop, already waiting in the loop when the task is made,
+    # cancels it before its first step: the yield alone does not cover it.
+    engine = FakeEngine(dmx_state.write_universe)
+    service = FixtureTestService(dmx_state)
+    stopper = asyncio.create_task(service.stop_test(1))
+    _, find = await _start(dmx_state, engine=engine, service=service)
+    await stopper
+    assert find.task.cancelled()  # the stop really did land on the unstarted task
+    _assert_find_let_go(dmx_state, service, find, engine)
 
 
 async def test_a_candidate_on_another_universe_is_lit_there_and_the_universe_let_go(dmx_state):

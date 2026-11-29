@@ -28,6 +28,7 @@ from app.main import app
 from app.services.dmx.dmx_controller import DMXController
 from app.services.dmx.output_stage import ROLE_FIXED, ROLE_INTENSITY
 from app.services.fixture_test import setup_check
+from app.services.fixture_test.fixture_test_service import FixtureTestService
 from app.services.fixture_test.setup_check import setup_hold
 
 
@@ -459,6 +460,48 @@ async def test_the_old_test_stop_route_releases_a_check_completely(
     assert dmx_state.get_universe(0).data[400] == 200
     assert engine._dmx_callback == dmx_state.write_universe
     assert setup_hold.active() is None
+
+
+# The same stop straight after the hold is made, on the hold itself with no HTTP
+# round trip in between: a request gives the loop enough turns to hide a task
+# cancelled before it ever ran, whose ``finally`` (the release) never runs. #42.
+
+
+async def _show_direct(controller, engine, service):
+    from types import SimpleNamespace
+    controller.get_universe(0).set_channel(401, 200)
+    app_state = SimpleNamespace(dmx_controller=controller, effects_engine=engine)
+    return await setup_hold.show(service, app_state, rig_id=1, fixture_id=7, label="L1",
+                                 universe=0, dmx_address=1, channel_count=16,
+                                 values={DIMMER: 255}, check="flash", look="white")
+
+
+def _assert_check_let_go(controller, service, hold, engine):
+    assert hold.finished and setup_hold.current is None and setup_hold.active() is None
+    assert service.active_tests == {}
+    assert engine._dmx_callback == controller.write_universe, "the show was left off the wire"
+    assert max(_slots(controller)) == 0
+    assert controller.get_universe(0).data[400] == 200
+
+
+async def test_test_stop_straight_after_a_check_starts_lets_go(dmx_state):
+    engine = FakeEngine(dmx_state.write_universe)
+    service = FixtureTestService(dmx_state)
+    hold = await _show_direct(dmx_state, engine, service)
+    assert service.active_tests == {7: hold.task} and _slots(dmx_state)[DIMMER] == 255
+    # The same path /test/stop takes: pop the task and cancel it, nothing else.
+    await service.stop_test(7)
+    _assert_check_let_go(dmx_state, service, hold, engine)
+
+
+async def test_a_test_stop_queued_ahead_of_the_check_task_still_lets_go(dmx_state):
+    engine = FakeEngine(dmx_state.write_universe)
+    service = FixtureTestService(dmx_state)
+    stopper = asyncio.create_task(service.stop_test(7))
+    hold = await _show_direct(dmx_state, engine, service)
+    await stopper
+    assert hold.task.cancelled()  # the stop really did land on the unstarted task
+    _assert_check_let_go(dmx_state, service, hold, engine)
 
 
 @pytest.mark.parametrize("limit", ["HOLD_MAX_S", "HOLD_IDLE_TIMEOUT_S"])

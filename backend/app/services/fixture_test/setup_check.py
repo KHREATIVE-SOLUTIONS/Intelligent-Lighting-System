@@ -31,7 +31,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -394,6 +394,24 @@ class ShowSuspension:
 # ---------------------------------------------------------------------------
 
 
+async def let_task_begin(task: Optional[asyncio.Task], still_held: Callable[[], bool],
+                         release: Callable[[], Awaitable[None]]) -> None:
+    """Await straight after a task that holds output is made and registered.
+
+    Every hold here lights the fixture first and then makes the task whose
+    ``finally`` lets it go; ``/test/stop`` (FixtureTestService.stop_test) only
+    cancels that task. A task cancelled before its first step never runs its
+    body, so that ``finally`` never runs and the light stays on. One yield lets
+    the task begin: after it the task is either parked in its sleep, where any
+    later cancel lands inside the ``try``, or already done because a stop
+    queued ahead of it cancelled it unstarted, and then this releases it.
+    ``release`` must be safe to call twice.
+    """
+    await asyncio.sleep(0)
+    if task is not None and task.done() and still_held():
+        await release()
+
+
 @dataclass
 class Hold:
     """The one fixture being looked at, and the look it is holding."""
@@ -474,6 +492,11 @@ class SetupCheckHold:
                     raise
                 hold.task = asyncio.create_task(self._run(service, hold))
                 service.active_tests[fixture_id] = hold.task
+                # Inside the lock, unlike the walk: active() treats a done task
+                # as no hold, so a show() let in here would start a second hold
+                # over this one before it was released.
+                await let_task_begin(hold.task, lambda: not hold.finished,
+                                     lambda: self._finish(service, hold))
                 return hold
 
             hold.last_seen = now

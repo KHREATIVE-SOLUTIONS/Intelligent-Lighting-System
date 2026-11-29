@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.fixture_test import function_walk as fw
-from app.services.fixture_test.setup_check import ShowSuspension
+from app.services.fixture_test.setup_check import ShowSuspension, let_task_begin
 from app.services.fixture_test.walk_mode_fix import address_label, collisions, footprint_label
 from app.services.rig.patching_service import fixture_rows
 
@@ -321,9 +321,9 @@ class AddressFinder:
                 raise
             find.task = asyncio.create_task(self._run(service, find))
             service.active_tests[fixture_id] = find.task
-        # Let the task begin: a task cancelled before its first step never runs
-        # its body, so its ``finally`` (the release /test/stop relies on) would not run.
-        await asyncio.sleep(0)
+        # Let the task begin, and release a hold a queued /test/stop cancelled unstarted.
+        await let_task_begin(find.task, lambda: find.status == STATUS_RUNNING,
+                             lambda: self._release_output(service, find, "cancelled"))
         return find
 
     async def stop(self, service: Any, find_id: Optional[str] = None,

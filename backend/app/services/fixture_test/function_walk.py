@@ -73,6 +73,7 @@ from app.services.fixture_test.setup_check import (
     PAN_TILT_CENTRE,
     ShowSuspension,
     channel_type,
+    let_task_begin,
     patch_signature,
 )
 
@@ -877,16 +878,11 @@ class WalkRunner:
     async def _let_task_begin(self, service: Any, walk: Walk) -> None:
         """Call outside the guard lock, straight after the task is made and registered.
 
-        A task cancelled before its first step never runs its body, so its
-        ``finally`` (the release /test/stop relies on) never runs and the light
-        stays on. One yield lets the task begin; after it the task is either
-        parked in its sleep (any later cancel lands inside the ``try``) or was
-        cancelled by a stop already queued ahead of it, which this releases.
+        See setup_check.let_task_begin: a stop that cancels the task before its
+        first step would otherwise leave the light held.
         """
-        await asyncio.sleep(0)
-        task = walk.task
-        if task is not None and task.done() and walk.output_held:
-            await self._release_output(service, walk, "cancelled")
+        await let_task_begin(walk.task, lambda: walk.output_held,
+                             lambda: self._release_output(service, walk, "cancelled"))
 
     @staticmethod
     def _register(service: Any, walk: Walk) -> None:
