@@ -30,6 +30,7 @@ import {
   Logout as LogoutIcon,
   UnfoldLess as FoldIcon,
   UnfoldMore as UnfoldIcon,
+  GridOn as MonitorIcon,
 } from '@mui/icons-material';
 import { useAuthStore } from '../../stores/authStore';
 import { disconnectAllWebSockets } from '../../services/websocket';
@@ -52,6 +53,7 @@ const menuItems = [
   { text: 'Shows', icon: <ShowsIcon />, path: '/shows' },
   { text: 'Rigs', icon: <RigsIcon />, path: '/rigs' },
   { text: 'Fixtures', icon: <LightbulbIcon />, path: '/fixtures' },
+  { text: 'DMX Monitor', icon: <MonitorIcon />, path: '/dmx-monitor' },
 ];
 
 export default function Layout() {

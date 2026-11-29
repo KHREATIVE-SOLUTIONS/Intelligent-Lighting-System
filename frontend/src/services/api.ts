@@ -24,6 +24,7 @@ import type {
   ProLightingState,
 } from '../types';
 import type { BoxHealthPayload, DmxStatusPayload } from '../utils/showHealth';
+import type { MonitorSnapshot, MonitorUniverseList } from '../utils/dmxMonitor';
 import {
   consoleExportPath,
   consoleSummaryPath,
@@ -1052,6 +1053,19 @@ export const dmxApi = {
 
   stopTestPattern: async (): Promise<void> => {
     await api.post('/dmx/test/stop');
+  },
+};
+
+// DMX output monitor: read-only, what actually left on each universe.
+export const dmxMonitorApi = {
+  universes: async (): Promise<MonitorUniverseList> => {
+    const response = await api.get('/dmx/monitor/universes');
+    return response.data;
+  },
+
+  get: async (universe: number): Promise<MonitorSnapshot> => {
+    const response = await api.get('/dmx/monitor', { params: { universe } });
+    return response.data;
   },
 };
 

@@ -17,6 +17,7 @@ from collections import defaultdict
 
 from app.core.config import settings
 from app.schemas.dmx import DMXFrame, DMXUniverse, ArtNetConfig, DMXSceneState, DMXFixtureState
+from app.services.dmx.monitor import WireCapture
 from app.services.dmx.output_stage import OutputStage, StagedFrame, dark_frame
 
 
@@ -121,6 +122,8 @@ class DMXController:
         # to black inside this many seconds rather than hold its last frame.
         self.output_stage.set_watchdog_seconds(settings.DMX_WATCHDOG_SECONDS)
         self._watchdog_tripped = False
+        # The DMX monitor's copy of the last frame sent on each universe.
+        self.wire_capture = WireCapture()
         self.stage_failures = 0
         self.last_stage_error: Optional[str] = None
         # Universes that exist only to carry a test pattern, and the pending tasks
@@ -380,6 +383,9 @@ class DMXController:
             net=self.config.net, subnet=self.config.subnet,
         )
         sock.sendto(packet, (self.target_ip, self.config.port))
+        # After the send, so the monitor only ever shows what left. A reference
+        # to the immutable staged frame, no copy and no lock.
+        self.wire_capture.note(universe, frame)
 
     FINAL_BLACKOUT_REPEATS = 3
     RELEASE_FRAMES = 3

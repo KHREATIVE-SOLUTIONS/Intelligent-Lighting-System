@@ -19,6 +19,7 @@ const FixtureDetail = lazy(() => import('./components/fixtures/FixtureDetail'));
 const FixtureEditor = lazy(() => import('./components/fixtures/FixtureEditor'));
 const RigBuilder = lazy(() => import('./components/rig/RigBuilder'));
 const RigWizard = lazy(() => import('./components/rig/RigWizard'));
+const DmxMonitor = lazy(() => import('./components/dmx/DmxMonitor'));
 
 const Loading = () => (
   <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}>
@@ -91,6 +92,7 @@ function App() {
           <Route path="fixtures/new" element={<Suspense fallback={<Loading />}><FixtureEditor /></Suspense>} />
           <Route path="fixtures/:id" element={<Suspense fallback={<Loading />}><FixtureDetail /></Suspense>} />
           <Route path="fixtures/:id/edit" element={<Suspense fallback={<Loading />}><FixtureEditor /></Suspense>} />
+          <Route path="dmx-monitor" element={<Suspense fallback={<Loading />}><DmxMonitor /></Suspense>} />
         </Route>
       </Routes>
     </Box>
