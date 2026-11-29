@@ -116,7 +116,12 @@ OTHERS_CHOICES = (OTHERS_DARK, OTHERS_CURRENT)
 RESULT_PASS = "pass"
 RESULT_FAIL = "fail"
 RESULT_SKIP = "skip"
-RESULTS = (RESULT_PASS, RESULT_FAIL, RESULT_SKIP)
+# The light did not respond at all (wrong address, no DMX, no power). Given on
+# one step, it stands for the light's whole walk: its later steps are not lit
+# or asked, and the walk moves on to the next light. Not a fail: no function
+# was seen to be wrong, the light was not seen at all.
+RESULT_NO_RESPONSE = "no_response"
+RESULTS = (RESULT_PASS, RESULT_FAIL, RESULT_SKIP, RESULT_NO_RESPONSE)
 NOTE_MAX = 500
 
 # How a walk of several fixtures is ordered. "fixture": every step of one
@@ -529,8 +534,14 @@ def build_steps(
 
 def fixture_record(walk_id: str, label: str, signature: str,
                    answers: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """What is kept on the rig for one fixture's last walk."""
-    failed = [a["title"] for a in answers.values() if a.get("result") == RESULT_FAIL]
+    """What is kept on the rig for one fixture's last walk.
+
+    ``no_response`` is there for whoever reads the record; every reader here
+    works it out from the steps (``no_response_step``), so a record saved
+    before it existed reads the same.
+    """
+    gone = no_response_step(answers)
+    failed = [] if gone else [a["title"] for a in answers.values() if a.get("result") == RESULT_FAIL]
     return {
         "walk_id": walk_id,
         "walked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -538,15 +549,41 @@ def fixture_record(walk_id: str, label: str, signature: str,
         "signature": signature,
         "results": {key: dict(value) for key, value in answers.items()},
         "failed": failed,
+        "no_response": gone is not None,
     }
 
 
+def no_response_step(results: Any) -> Optional[Dict[str, Any]]:
+    """The step a light was marked no response on ({key, title, note}), or None.
+
+    ``results`` is a record's step answers (step key -> answer). Anything
+    malformed, or a record from before no response existed, is None.
+    """
+    if not isinstance(results, dict):
+        return None
+    for key, value in results.items():
+        if isinstance(value, dict) and value.get("result") == RESULT_NO_RESPONSE:
+            return {"key": key, "title": str(value.get("title") or key), "note": value.get("note")}
+    return None
+
+
+def current_no_response(record: Any, signature: str) -> Optional[Dict[str, Any]]:
+    """The no response answer this record holds, if it is about the patch as it is now."""
+    if not isinstance(record, dict) or record.get("signature") != signature:
+        return None
+    return no_response_step(record.get("results"))
+
+
 def current_failures(record: Any, signature: str) -> List[str]:
-    """The function titles this record says failed, if it is about the patch as it is now."""
+    """The function titles this record says failed, if it is about the patch as it is now.
+
+    A light marked no response has none: it was not seen at all, so no function
+    of it was seen to be wrong (an earlier step's fail is still in its steps).
+    """
     if not isinstance(record, dict) or record.get("signature") != signature:
         return []
     results = record.get("results")
-    if not isinstance(results, dict):
+    if not isinstance(results, dict) or no_response_step(results) is not None:
         return []
     return [str(v.get("title") or k) for k, v in results.items()
             if isinstance(v, dict) and v.get("result") == RESULT_FAIL]
@@ -760,10 +797,22 @@ class Walk:
     # fixture id -> the values last written, so a still look is not rewritten every tick
     written: Dict[int, Dict[int, int]] = field(default_factory=dict)
     refreshed_at: float = 0.0
+    # fixture id -> the stage index it was marked no response on. Its items in
+    # later stages are not lit and not asked (``live``). Kept as an index, not
+    # by taking items out of the stages, so Back onto that stage and another
+    # answer there puts the light's remaining steps back.
+    no_response: Dict[int, int] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.stages:
             self.stages = build_stages(self.fixtures, self.order)
+
+    def live(self, index: int) -> List[Tuple[WalkFixture, Step]]:
+        """What stage ``index`` lights and asks: its items less those of lights marked no response before it."""
+        if not 0 <= index < len(self.stages):
+            return []
+        return [(f, s) for f, s in self.stages[index].items
+                if self.no_response.get(f.fixture_id, index) >= index]
 
     @property
     def stage(self) -> Optional[Stage]:
@@ -774,40 +823,46 @@ class Walk:
     @property
     def fixture(self) -> Optional[WalkFixture]:
         """The stage's fixture, when only one is lit."""
-        stage = self.stage
-        return stage.items[0][0] if stage is not None and len(stage.items) == 1 else None
+        items = self.live(self.index)
+        return items[0][0] if len(items) == 1 else None
 
     @property
     def step(self) -> Optional[Step]:
-        stage = self.stage
-        return stage.items[0][1] if stage is not None and len(stage.items) == 1 else None
+        items = self.live(self.index)
+        return items[0][1] if len(items) == 1 else None
 
     @property
     def fixture_index(self) -> int:
-        stage = self.stage
-        if stage is None:
+        items = self.live(self.index)
+        if not items:
             return max(0, len(self.fixtures) - 1)
-        return self.fixtures.index(stage.items[0][0])
+        return self.fixtures.index(items[0][0])
 
     @property
     def step_index(self) -> int:
-        stage = self.stage
-        if stage is None:
+        items = self.live(self.index)
+        if not items:
             return 0
-        fixture, step = stage.items[0]
+        fixture, step = items[0]
         return fixture.steps.index(step)
 
     @property
     def total_steps(self) -> int:
-        """Answers this walk asks for: one per fixture per step."""
-        return sum(len(stage.items) for stage in self.stages)
+        """Answers this walk asks for: one per fixture per step, less a no response light's later steps."""
+        return sum(len(self.live(i)) for i in range(len(self.stages)))
 
     @property
     def position(self) -> int:
-        return sum(len(stage.items) for stage in self.stages[:self.index])
+        return sum(len(self.live(i)) for i in range(min(self.index, len(self.stages))))
 
     def saved_answers(self, fixture_id: int) -> Dict[str, Dict[str, Any]]:
         merged = {key: dict(value) for key, value in self.base.get(fixture_id, {}).items()}
+        if fixture_id in self.no_response:
+            # A retry's earlier answers for the steps no response skipped no longer stand either.
+            for later in range(self.no_response[fixture_id] + 1, len(self.stages)):
+                for f, s in self.stages[later].items:
+                    if f.fixture_id == fixture_id:
+                        merged.pop(s.key, None)
         merged.update({key: dict(value) for key, value in self.answers.get(fixture_id, {}).items()})
         return merged
 
@@ -863,7 +918,7 @@ class WalkRunner:
                     # Every universe the walk will light, parked now, so the
                     # room is dark from the first step to the last.
                     walk.suspension.suspend(app_state, sorted({f.universe for f in fixtures}))
-                await self._take(service, app_state, walk, walk.stages[0])
+                await self._take(service, app_state, walk, walk.live(0))
                 walk.output_held = True
                 await self._write(service, walk)
             except Exception:
@@ -930,6 +985,11 @@ class WalkRunner:
         named in ``exceptions`` (fixture id -> (result, note)), so "Pass for
         all but these two" is one call. Returns each fixture answered for,
         with everything to be saved for it.
+
+        No response on a light stands for the rest of its walk: its later
+        steps are no longer lit or asked, and any answer this walk already
+        gave them is dropped. Another answer on that same step (after Back)
+        takes it back, and the light's remaining steps are asked again.
         """
         exceptions = dict(exceptions or {})
         for answer, _ in [(result, None), *exceptions.values()]:
@@ -937,21 +997,30 @@ class WalkRunner:
                 raise ValueError(f"result must be one of {RESULTS}")
         async with self._guard():
             self._require_running(walk)
-            stage = walk.stage
-            assert stage is not None
-            lit = {f.fixture_id for f in stage.fixtures}
+            items = walk.live(walk.index)
+            assert items
+            lit = {f.fixture_id for f, _ in items}
             stray = sorted(set(exceptions) - lit)
             if stray:
                 raise ValueError(f"Not lit in this step: fixture {', '.join(map(str, stray))}.")
-            for fixture, step in stage.items:
+            for fixture, step in items:
                 answer, text = exceptions.get(fixture.fixture_id, (result, note))
                 entry: Dict[str, Any] = {"function": step.function, "title": step.title,
                                          "result": answer}
                 text = (text or "").strip()[:NOTE_MAX]
                 if text:
                     entry["note"] = text
-                walk.answers.setdefault(fixture.fixture_id, {})[step.key] = entry
-            answered = [(f, walk.saved_answers(f.fixture_id)) for f in stage.fixtures]
+                mine = walk.answers.setdefault(fixture.fixture_id, {})
+                mine[step.key] = entry
+                if answer == RESULT_NO_RESPONSE:
+                    walk.no_response[fixture.fixture_id] = walk.index
+                    for later in range(walk.index + 1, len(walk.stages)):
+                        for f, s in walk.stages[later].items:
+                            if f.fixture_id == fixture.fixture_id:
+                                mine.pop(s.key, None)
+                elif walk.no_response.get(fixture.fixture_id) == walk.index:
+                    del walk.no_response[fixture.fixture_id]
+            answered = [(f, walk.saved_answers(f.fixture_id)) for f, _ in items]
             await self._move(service, app_state, walk, +1)
             return answered
 
@@ -988,11 +1057,18 @@ class WalkRunner:
     async def _move(self, service: Any, app_state: Any, walk: Walk, delta: int) -> None:
         walk.last_action = time.monotonic()
         index = max(0, walk.index + delta)
+        # A stage left with nothing to light (every light in it marked no
+        # response earlier) is passed over, either way. Stage 0 always has
+        # something, so going back never runs off the front.
+        way = -1 if delta < 0 else 1
+        while 0 <= index < len(walk.stages) and not walk.live(index):
+            index += way
+        index = max(0, index)
         if index >= len(walk.stages):
             walk.index = len(walk.stages)
             await self._complete(service, walk)
             return
-        await self._take(service, app_state, walk, walk.stages[index])
+        await self._take(service, app_state, walk, walk.live(index))
         walk.index = index
         walk.step_started = time.monotonic()
         walk.written = {}
@@ -1006,9 +1082,10 @@ class WalkRunner:
 
     # -- output ----------------------------------------------------------
 
-    async def _take(self, service: Any, app_state: Any, walk: Walk, stage: Stage) -> None:
-        """Light the fixtures of ``stage``, letting go of those lit before that are not in it."""
-        wanted = {f.fixture_id: f for f in stage.fixtures}
+    async def _take(self, service: Any, app_state: Any, walk: Walk,
+                    items: Sequence[Tuple[WalkFixture, Step]]) -> None:
+        """Light the fixtures of a stage's live ``items``, letting go of those lit before that are not in it."""
+        wanted = {f.fixture_id: f for f, _ in items}
         for fixture_id, fixture in list(walk.holding.items()):
             if fixture_id in wanted:
                 continue
@@ -1045,12 +1122,12 @@ class WalkRunner:
         sweep or a pulse runs in step on all of them: the flash limiter sees
         one rig-wide rise, not one per fixture taking turns.
         """
-        stage = walk.stage
-        if stage is None or not walk.output_held or not walk.holding:
+        items = walk.live(walk.index)
+        if not items or not walk.output_held or not walk.holding:
             return
         now = time.monotonic() if now is None else now
         refresh = now - walk.refreshed_at >= REFRESH_S
-        for fixture, step in stage.items:
+        for fixture, step in items:
             if fixture.fixture_id not in walk.holding:
                 continue
             values = step.values_at(now - walk.step_started)
@@ -1129,10 +1206,13 @@ class WalkRunner:
                 "steps": [{**s.describe(), "result": answer(f.fixture_id, s.key).get("result"),
                            "note": answer(f.fixture_id, s.key).get("note")} for s in f.steps],
                 "left_out": list(f.left_out),
+                # {key, title, note} when this walk marked the light no response:
+                # its unanswered steps were not asked, rather than not answered.
+                "no_response": no_response_step(walk.answers.get(f.fixture_id)),
             })
         counts = {r: 0 for r in RESULTS}
-        for stage in walk.stages:
-            for f, s in stage.items:
+        for i in range(len(walk.stages)):
+            for f, s in walk.live(i):
                 result = answer(f.fixture_id, s.key).get("result")
                 if result in counts:
                     counts[result] += 1
@@ -1146,14 +1226,15 @@ class WalkRunner:
                 index, count = walk.step_index, len(fixture.steps)
             else:
                 index, count = walk.index, len(walk.stages)
-            results_here = {answer(f.fixture_id, s.key).get("result") for f, s in stage.items}
+            items = walk.live(walk.index)
+            results_here = {answer(f.fixture_id, s.key).get("result") for f, s in items}
             step_info = {**stage.describe(), "index": index, "count": count,
                          "result": next(iter(results_here)) if len(results_here) == 1 else None}
             stage_info = {**stage.describe(), "index": walk.index, "count": len(walk.stages),
                           "fixtures": [{**f.describe(), "title": s.title, "expect": s.expect,
                                         "result": answer(f.fixture_id, s.key).get("result"),
                                         "note": answer(f.fixture_id, s.key).get("note")}
-                                       for f, s in stage.items]}
+                                       for f, s in items]}
         idle_left = max(0.0, IDLE_TIMEOUT_S - (time.monotonic() - walk.last_action))
         return {
             "walk_id": walk.walk_id,
@@ -1173,6 +1254,8 @@ class WalkRunner:
             "position": min(walk.position, walk.total_steps),
             "total_steps": walk.total_steps,
             "counts": counts,
+            # Lights marked no response in this walk (counts["no_response"] is per step, one each).
+            "no_response_fixtures": [r["fixture_id"] for r in results if r["no_response"]],
             "results": results,
             "idle_timeout_s": IDLE_TIMEOUT_S,
             "idle_seconds_left": round(idle_left, 1) if walk.output_held else None,

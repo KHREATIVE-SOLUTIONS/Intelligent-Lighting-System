@@ -612,7 +612,7 @@ async def test_a_group_walks_each_fixture_in_turn_and_ends_with_a_summary(
     await client.post(f"{url}/mark", json={"result": "pass"})
     done = (await client.post(f"{url}/mark", json={"result": "skip"})).json()["walk"]
     assert done["status"] == "complete" and done["step"] is None and done["holding"] is False
-    assert done["counts"] == {"pass": 2, "fail": 1, "skip": 1}
+    assert done["counts"] == {"pass": 2, "fail": 1, "skip": 1, "no_response": 0}
     assert [s["result"] for s in done["results"][0]["steps"]] == ["pass", "fail"]
     assert done["results"][0]["steps"][1]["note"] == "stays full"
     assert max(_slots(dmx_state, 1, 30)) == 0, "a finished walk left a fixture lit"
@@ -751,7 +751,7 @@ async def test_a_group_step_by_step_lights_every_fixture_with_the_step_at_once(
     assert lit["Colour: Red"] == washes and lit["Intensity: low"] == [*washes, par]
     # The washes' own strobe (rated in Hz) is never run on two units at once.
     assert lit["Strobe: Wash 1"] == [washes[0]] and lit["Strobe: Wash 2"] == [washes[1]]
-    assert walk["counts"] == {"pass": 18, "fail": 0, "skip": 0}
+    assert walk["counts"] == {"pass": 18, "fail": 0, "skip": 0, "no_response": 0}
     assert max(_slots(dmx_state, 1, 70)) == 0, "a finished walk left a light lit"
 
 
@@ -841,7 +841,7 @@ async def test_retry_failed_walks_only_the_failed_steps_of_the_failed_fixtures(
     assert walk["retry"] is True
     assert [f["fixture_id"] for f in walk["results"]] == [washes[1], par]
     assert walk["stage"]["key"] == "intensity_low" and _stage_ids(walk) == [par]
-    assert walk["total_steps"] == 3 and walk["counts"] == {"pass": 0, "fail": 0, "skip": 0}
+    assert walk["total_steps"] == 3 and walk["counts"] == {"pass": 0, "fail": 0, "skip": 0, "no_response": 0}
     # Only the failed fixtures light: wash 1 stays dark.
     frame = _settle(dmx_state)
     assert frame[40] > 0 and not frame[:20].any()
@@ -1050,7 +1050,7 @@ async def test_the_summary_and_csv_list_every_fixture_step_and_note(
     assert [(s["key"], s["result"]) for s in by_id[washes[1]]["steps"]] == [
         ("intensity_full", "pass"), ("intensity_low", "pass"), ("colour_red", "fail")]
     # Full: 3 pass. Low: 2 pass, the par skipped. Red: wash 1 pass, wash 2 fail.
-    assert summary["counts"] == {"pass": 6, "fail": 1, "skip": 1}
+    assert summary["counts"] == {"pass": 6, "fail": 1, "skip": 1, "no_response": 0}
     assert summary["with_failures"] == [washes[1]]
 
     response = await client.get(f"{url}/summary.csv")
@@ -1068,6 +1068,131 @@ async def test_the_summary_and_csv_list_every_fixture_step_and_note(
     assert par_rows[1][9] == "'=HYPERLINK(1)"
     assert rows[-1][0] == "Spot" and rows[-1][7:] == ["", "not walked", ""]
     assert len(rows) == 1 + 3 + 3 + 2 + 1
+
+
+# ---------------------------------------------------------------------------
+# No response: the light did not answer at all (backlog #43)
+# ---------------------------------------------------------------------------
+
+
+def _active_tests():
+    from app.api.endpoints import fixture_test as fixture_test_module
+    return fixture_test_module._test_service.active_tests
+
+
+async def test_no_response_skips_the_rest_of_that_light_and_moves_on(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    import csv
+    import io
+
+    rig_id, ids = await _rig(client, sample_rig_data, channels=DIMMER_ONLY, count=2,
+                             group="Front pars", model="Par")
+    url = f"/api/rigs/{rig_id}/function-walk"
+    walk = await _start(client, rig_id, group="Front pars")
+    assert walk["fixture"]["fixture_id"] == ids[0] and walk["total_steps"] == 4
+
+    walk = (await client.post(f"{url}/mark", json={"result": "no_response", "note": "no DMX light"})).json()["walk"]
+    # Its second step is not asked: straight on to the next light.
+    assert walk["fixture"]["fixture_id"] == ids[1] and walk["step"]["key"] == "intensity_full"
+    assert walk["total_steps"] == 3 and walk["position"] == 1
+    assert walk["no_response_fixtures"] == [ids[0]] and walk["counts"]["no_response"] == 1
+    assert walk["results"][0]["no_response"] == {"key": "intensity_full", "title": "Intensity: full",
+                                                 "note": "no DMX light"}
+    # Through the output stage as ever: the silent light is let go of, dark, and no longer held.
+    assert _slots(dmx_state, 1, 1) == [0] and _slots(dmx_state, 21, 1) == [255]
+    assert ids[0] not in _active_tests() and ids[1] in _active_tests()
+
+    # Back lands on the step it was marked on (the skipped one is passed over) and lights it again.
+    walk = (await client.post(f"{url}/back")).json()["walk"]
+    assert walk["fixture"]["fixture_id"] == ids[0] and walk["step"]["key"] == "intensity_full"
+    assert walk["step"]["result"] == "no_response" and _slots(dmx_state, 1, 1) == [255]
+    walk = (await client.post(f"{url}/next")).json()["walk"]
+    assert walk["fixture"]["fixture_id"] == ids[1]
+
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    done = (await client.post(f"{url}/mark", json={"result": "pass"})).json()["walk"]
+    assert done["status"] == "complete"
+    assert done["counts"] == {"pass": 2, "fail": 0, "skip": 0, "no_response": 1}
+
+    summary = (await client.get(f"{url}/summary")).json()
+    by_id = {f["fixture_id"]: f for f in summary["fixtures"]}
+    assert by_id[ids[0]]["outcome"] == "no response" and by_id[ids[0]]["failed"] == []
+    assert by_id[ids[0]]["no_response"]["note"] == "no DMX light"
+    assert by_id[ids[1]]["outcome"] == "pass"
+    assert summary["line"] == "Walked 2 of 2, 0 failed, 1 no response, 0 not walked."
+    assert (summary["failed_fixtures"], summary["no_response"], summary["no_response_fixtures"]) == (0, 1, [ids[0]])
+    assert summary["with_failures"] == []
+
+    rows = list(csv.reader(io.StringIO((await client.get(f"{url}/summary.csv")).text)))
+    assert [r[7:] for r in rows if r[0] == "Par 1"] == [["Intensity: full", "no response", "no DMX light"]]
+
+    saved = {f["fixture_id"]: f for f in (await client.get(f"{url}/results")).json()["fixtures"]}
+    assert saved[ids[0]]["no_response"] is True and saved[ids[0]]["failed"] == []
+    assert saved[ids[1]]["no_response"] is False
+    check = next(c for c in (await client.get(f"/api/rigs/{rig_id}/readiness")).json()["checks"]
+                 if c["id"] == "function_walk")
+    assert check["status"] == "warn" and check["fixture_ids"] == [ids[0]]
+    assert "did not respond" in check["message"] and "failed a function" not in check["message"]
+
+    # Retry failed does not take it: a step retried will not light a unit that does not answer.
+    nothing = await client.post(f"{url}/start", json={"retry_failed": True})
+    assert nothing.status_code == 409
+
+    # Re-walk this fixture: its first answer replaces the record, and no response is gone.
+    await _start(client, rig_id, fixture_id=ids[0])
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    await client.post(f"{url}/stop")
+    summary = (await client.get(f"{url}/summary")).json()
+    assert summary["line"] == "Walked 2 of 2, 0 failed, 0 no response, 0 not walked."
+    check = next(c for c in (await client.get(f"/api/rigs/{rig_id}/readiness")).json()["checks"]
+                 if c["id"] == "function_walk")
+    assert check["status"] == "ok"
+
+
+async def test_another_answer_on_the_no_response_step_asks_the_rest_again(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data, channels=DIMMER_ONLY, model="Par")
+    url = f"/api/rigs/{rig_id}/function-walk"
+    await _start(client, rig_id, fixture_id=ids[0])
+    done = (await client.post(f"{url}/mark", json={"result": "no_response"})).json()["walk"]
+    assert done["status"] == "complete" and done["total_steps"] == 1 and done["holding"] is False
+
+    walk = (await client.post(f"{url}/back")).json()["walk"]
+    assert walk["step"]["key"] == "intensity_full" and walk["holding"] is True
+    walk = (await client.post(f"{url}/mark", json={"result": "pass"})).json()["walk"]
+    assert walk["step"]["key"] == "intensity_low" and walk["total_steps"] == 2
+    assert walk["no_response_fixtures"] == []
+    await client.post(f"{url}/stop")
+    summary = (await client.get(f"{url}/summary")).json()
+    assert summary["fixtures"][0]["outcome"] == "pass"
+
+
+async def test_no_response_for_one_light_in_a_step_walk_leaves_it_dark_for_the_rest(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, washes, par, spot = await _mixed_rig(client, sample_rig_data)
+    url = f"/api/rigs/{rig_id}/function-walk"
+    walk = await _start(client, rig_id, group="Stage", order="step")
+    walk = (await client.post(f"{url}/mark", json={
+        "result": "pass", "fixtures": [{"fixture_id": washes[1], "result": "no_response"}]})).json()["walk"]
+    assert walk["stage"]["key"] == "intensity_low" and _stage_ids(walk) == [washes[0], par]
+    # 18 answers less wash 2's seven later steps.
+    assert walk["total_steps"] == 11
+    frame = _settle(dmx_state)
+    assert frame[0] > 0 and frame[40] > 0 and frame[20] == 0, "the silent light is still lit"
+    assert washes[1] not in _active_tests()
+
+    titles = []
+    while walk["status"] == "running":
+        titles.append(walk["stage"]["title"])
+        assert washes[1] not in _stage_ids(walk)
+        walk = (await client.post(f"{url}/mark", json={"result": "pass"})).json()["walk"]
+    # Wash 2's own strobe stage has nobody left in it: it is passed over.
+    assert "Strobe: Wash 2" not in titles and "Strobe: Wash 1" in titles
+    assert walk["counts"] == {"pass": 10, "fail": 0, "skip": 0, "no_response": 1}
+    assert max(_slots(dmx_state, 1, 70)) == 0
 
 
 # ---------------------------------------------------------------------------

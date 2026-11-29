@@ -5,8 +5,10 @@ Fixture Function Walk Endpoints
 POST /api/rigs/{rig_id}/function-walk/start   one fixture, a list, a group or the whole rig;
                                               fixture by fixture or step by step; or retry failed
 GET  /api/rigs/{rig_id}/function-walk         the current step (does not count as an answer)
-POST /api/rigs/{rig_id}/function-walk/mark    pass, fail or skip (+ note) for every light in the
-                                              step, with named exceptions; then the next step
+POST /api/rigs/{rig_id}/function-walk/mark    pass, fail, skip or no_response (+ note) for every
+                                              light in the step, with named exceptions; then the
+                                              next step (no_response: the light's later steps are
+                                              not asked)
 POST /api/rigs/{rig_id}/function-walk/back    the step before
 POST /api/rigs/{rig_id}/function-walk/next    the next step, unanswered
 POST /api/rigs/{rig_id}/function-walk/stop    fixture back to the show (always safe)
@@ -202,11 +204,15 @@ async def _rig_rows(db: AsyncSession, rig_id: int) -> List[RigFixture]:
 
 
 def _failed_keys(record: Any, signature: str) -> List[str]:
-    """Step keys this saved record says failed, if it is about the patch as it is now."""
+    """Step keys this saved record says failed, if it is about the patch as it is now.
+
+    None for a light marked no response: retrying a step will not light a unit
+    that does not answer. Find its address, then Re-walk it in full.
+    """
     if not isinstance(record, dict) or record.get("signature") != signature:
         return []
     results = record.get("results")
-    if not isinstance(results, dict):
+    if not isinstance(results, dict) or fw.no_response_step(results) is not None:
         return []
     return [k for k, v in results.items() if isinstance(v, dict) and v.get("result") == fw.RESULT_FAIL]
 
@@ -336,9 +342,12 @@ async def mark_step(rig_id: int, body: MarkStep, request: Request = None,
         raise HTTPException(status_code=422, detail=str(e))
     records = await save_answers(db, rig_id, walk, answered)
     for (fixture, _), record in zip(answered, records):
-        if exceptions.get(fixture.fixture_id, (body.result,))[0] == fw.RESULT_FAIL:
+        given = exceptions.get(fixture.fixture_id, (body.result,))[0]
+        if given == fw.RESULT_FAIL:
             logger.warning("Function walk: rig %s fixture %s failed %s", rig_id,
                            fixture.fixture_id, record["failed"][-1:] or "")
+        elif given == fw.RESULT_NO_RESPONSE:
+            logger.warning("Function walk: rig %s fixture %s did not respond", rig_id, fixture.fixture_id)
     return _payload(rig_id, request)
 
 
@@ -390,7 +399,9 @@ async def saved_results(rig_id: int, db: AsyncSession = Depends(get_db)):
         out.append({**record, "fixture_id": rf.id, "label": _label(rf),
                     "current": record.get("signature") == signature,
                     # Only failures that still count for the patch as it is now.
-                    "failed": fw.current_failures(record, signature)})
+                    "failed": fw.current_failures(record, signature),
+                    # Worked out from the steps, so a record saved before no response existed reads False.
+                    "no_response": fw.current_no_response(record, signature) is not None})
     return {"rig_id": rig_id, "fixtures": out}
 
 
