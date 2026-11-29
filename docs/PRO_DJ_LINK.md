@@ -10,6 +10,10 @@ from the first beat of a track: no detector has to lock on first.
 The lighting system can follow those beats in place of the beats it detects
 from the audio.
 
+No Pro DJ Link at the venue? Most mixers and DJ software can send MIDI clock
+over USB instead: see [MIDI_CLOCK.md](MIDI_CLOCK.md). Auto prefers Pro DJ Link,
+then MIDI clock, then the audio.
+
 ## It only listens
 
 - It opens UDP ports 50001 (beats) and 50002 (status) and reads what arrives.
@@ -168,8 +172,9 @@ set the bind address to the booth interface.
   x100 at 0x5a, beat in bar at 0x5c; master flag 0x20 at 0x89 in CDJ status
   (0x0a) and 0x27 in mixer status (0x29). They are named constants at the top
   of `prodjlink.py`.
-- Phase lock: `ProDJLinkSource._update_grid` (the grid, jitter and
-  re-anchor), `LinkSnapshot.phase_position` / `phase_period`, and
+- Phase lock: `ProDJLinkSource._update_grid`, which feeds the shared
+  `BeatGrid` in `beat_grid.py` (the grid, jitter and re-anchor, also used by
+  MIDI clock), `LinkSnapshot.phase_position` / `phase_period`, and
   `beat_source.PhaseRef`. That is handed to
   `EffectsEngine.update_audio(beat_phase_ref=...)`, which steers the clock in
   `_beat_clock_follow` and hands back in `_beat_clock_release`. `PhaseRef.at`
