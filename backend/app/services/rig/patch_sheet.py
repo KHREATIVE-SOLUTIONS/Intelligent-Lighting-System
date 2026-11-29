@@ -5,7 +5,8 @@ Printable patch sheet
 One self-contained HTML page an operator prints and takes to the desk: the rig,
 a summary line, the patch table one universe per printed page (sorted by
 address, the table header repeated on every page), the groups and the Fail and
-Warn readiness checks in words. Inline CSS only, no script, no external asset;
+Warn readiness checks in words, then the function walk results (each fixture's
+last walk, stale ones marked; services/fixture_test/walk_report.py). Inline CSS only, no script, no external asset;
 every value is HTML-escaped.
 
 `patch_rows()` is the one place a fixture's patch row is worked out: patch.csv
@@ -20,6 +21,7 @@ from html import escape
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.services.console_export.model import ExportRig, from_rig
+from app.services.fixture_test import walk_report
 from app.services.rig.readiness import (
     FAIL, OK, WARN, _RANK, _key_id, _truss_names, place_name, readiness,
 )
@@ -171,12 +173,55 @@ def sorted_rows(rows: Sequence[PatchRow]) -> List[PatchRow]:
     return sorted(rows, key=lambda r: (r.universe, r.address, r.number))
 
 
+_WALK_HEAD = ["Fixture", "Name", "Result", "Walked on", "Walked at (UTC)", "Since the walk"]
+
+
+def _walk_html(
+    rig: Any, rows: Sequence[Any], numbers: Dict[Optional[int], int], walk: Optional[Dict[str, Any]],
+) -> List[str]:
+    """The function walk section: the summary line, then every fixture's last walk."""
+    e = escape
+    out = ["<h2>Function walk</h2>"]
+    if walk is None:
+        try:
+            walk = walk_report.walk_summary(rig, rows)
+        except Exception as err:  # noqa: BLE001 - the section says so, the sheet still prints
+            return out + [f"<p data-walk-error>The function walk results could not be read: "
+                          f"{e(type(err).__name__)}: {e(str(err))}</p>"]
+    out.append(f'<p data-walk-summary><b>{e(walk["line"])}</b></p>')
+    if not any(f["walked"] for f in walk["fixtures"]):
+        return out
+    out.append("<table><thead><tr>" + "".join(f"<th>{h}</th>" for h in _WALK_HEAD) + "</tr></thead><tbody>")
+    for f in walk["fixtures"]:
+        number = numbers.get(f["fixture_id"], f"row {f['fixture_id']}")
+        state = "stale" if f["stale"] else f["outcome"].replace(" ", "-")
+        result = e(walk_report.outcome_words(f))
+        if f["outcome"] == walk_report.OUTCOME_FAIL or f["stale"]:
+            result = f'<span class="mark">{result}</span>'
+        walked_on = e(walk_report.taken_on_words(f)) if f["walked"] else ""
+        if f["stale"]:
+            stale = f'<span class="mark">{e(walk_report.stale_words(f))}</span>'
+        else:
+            stale = "unchanged" if f["walked"] else ""
+        out.append(
+            f'<tr class="walk-{state}" data-walk-fixture="{e(str(number))}" data-walk-outcome="{e(f["outcome"])}"'
+            f' data-walk-stale="{"yes" if f["stale"] else "no"}">'
+            f'<td class="num">{e(str(number))}</td><td>{e(f["label"])}</td><td>{result}</td>'
+            f"<td>{walked_on}</td><td>{e(f['walked_at'] or '')}</td>"
+            f"<td>{stale}</td></tr>"
+        )
+    out.append("</tbody></table>")
+    return out
+
+
 def patch_sheet_html(
     rig: Any, rows: Sequence[Any], export: ExportRig, report: Dict[str, Any],
-    read_at: str, universe: Optional[int] = None,
+    read_at: str, universe: Optional[int] = None, walk: Optional[Dict[str, Any]] = None,
 ) -> str:
     """The printable patch sheet. `universe` (counted from 1) prints that universe only;
-    the summary, groups and readiness sections always describe the whole rig."""
+    the summary, groups, readiness and function walk sections always describe the whole rig.
+    `walk` is the function walk summary (services/fixture_test/walk_report.py); read from the
+    rig when not given."""
     e = escape
     every = patch_rows(rig, rows, export)
     shown = sorted_rows(r for r in every if universe is None or r.universe == universe)
@@ -243,6 +288,7 @@ def patch_sheet_html(
         out.append("</ul>")
     else:
         out.append("<p>No check fails or warns.</p>")
+    out += _walk_html(rig, rows, numbers, walk)
     out.append("</section>")
 
     if export.disclaimer:
@@ -253,7 +299,14 @@ def patch_sheet_html(
 
 def build_patch_sheet(
     rig: Any, rows: Sequence[Any], universe: Optional[int] = None, now: Optional[datetime] = None,
+    mode_names: Optional[Dict[int, str]] = None,
 ) -> str:
-    """The sheet for GET /api/rigs/{id}/patch-sheet. `rows` need `fixture` and `mode` loaded."""
+    """The sheet for GET /api/rigs/{id}/patch-sheet. `rows` need `fixture` and `mode` loaded;
+    `mode_names` names the mode a stale function walk was taken in."""
     read_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
-    return patch_sheet_html(rig, rows, from_rig(rig, rows), readiness(rig, rows), read_at, universe)
+    walk = None
+    try:
+        walk = walk_report.walk_summary(rig, rows, mode_names)
+    except Exception:  # noqa: BLE001 - the sheet's walk section reads it again and says why it could not
+        pass
+    return patch_sheet_html(rig, rows, from_rig(rig, rows), readiness(rig, rows), read_at, universe, walk)

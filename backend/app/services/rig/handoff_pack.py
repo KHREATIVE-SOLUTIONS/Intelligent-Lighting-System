@@ -14,7 +14,13 @@ memory (nothing is written to disk, nothing is sent anywhere):
 - <rig>_ma2.xml, <rig>_ma2_script.txt, <rig>.mvr   the console exports, from the
   same writers the export routes use (console_export/ma2.py and mvr.py); the
   script carries the focus presets as Position presets
+- function-walk.md, function-walk.csv   each fixture's last function walk
+  (services/fixture_test/walk_report.py): pass, fail with what failed and the
+  notes, skipped or not walked; the patch it was walked on; when; STALE where the
+  fixture was re-patched since (the rule readiness uses). The patch sheet has
+  the same section. A rig never walked says so in one line.
 - README.txt      what each file is, which positions are guessed, any Fail check,
+  the function walk summary line with any failed or stale fixture,
   and any file that is missing because its writer failed
 
 A writer that fails (the patch sheet included) leaves its file out; the pack is still built and both
@@ -35,6 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
+from app.services.fixture_test import walk_report
 from app.services.focus_presets.table import build_table as build_focus_table, focus_csv
 from app.services.rig.patch_sheet import (  # noqa: F401 - POSITION_* and worst_first are re-exported
     POSITION_CONFIRMED, POSITION_GUESSED, POSITION_NONE, STATUS_WORDS as _STATUS_WORDS,
@@ -49,6 +56,8 @@ PATCH_COLUMNS = [
 GROUP_COLUMNS = ["group", "fixture_ids"]
 PATCH_SHEET = "patch-sheet.html"
 FOCUS_CSV = "focus-presets.csv"
+WALK_MD = "function-walk.md"
+WALK_CSV = "function-walk.csv"
 
 
 def patch_csv(rig: Any, rows: Sequence[Any], export: ExportRig) -> str:
@@ -105,7 +114,7 @@ def readiness_md(report: Dict[str, Any], export: ExportRig, read_at: str, missin
 
 def readme_txt(
     report: Dict[str, Any], export: ExportRig, read_at: str,
-    files: Dict[str, str], missing: Dict[str, str],
+    files: Dict[str, str], missing: Dict[str, str], walk: Optional[Dict[str, Any]] = None,
 ) -> str:
     guessed = [f for f in export.fixtures if f.position is not None and f.unconfirmed]
     unplaced = [f for f in export.fixtures if f.position is None]
@@ -143,6 +152,19 @@ def readme_txt(
             lines.append(f"  - {check['title']}: {check['message']}")
     else:
         lines.append("  No check fails.")
+    lines += ["", "FUNCTION WALK"]
+    if walk is None:
+        lines.append("  The function walk results could not be read (see MISSING FILES).")
+    else:
+        lines.append(f"  {walk['line']}")
+        numbers = {_key_id(f.key): f.number for f in export.fixtures}
+        flagged = [line for f, line in zip(walk["fixtures"], walk_lines(walk, numbers))
+                   if f["walked"] and (f["stale"] or f["outcome"] == walk_report.OUTCOME_FAIL)]
+        if flagged:
+            lines.append("  Failed or stale:")
+            lines += [f"  - {line}" for line in flagged]
+        if any(f["walked"] for f in walk["fixtures"]):
+            lines.append("  Every fixture in function-walk.md; every step and note in function-walk.csv.")
     if export.notes:
         lines += ["", "EXPORT NOTES"]
         lines += [f"  - {note}" for note in export.notes]
@@ -154,6 +176,76 @@ def readme_txt(
         "(X across, Y up, -Z upstage). See docs/HANDOFF_PACK.md and docs/CONSOLE_EXPORT.md.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def walk_lines(walk: Dict[str, Any], numbers: Dict[Optional[int], int]) -> List[str]:
+    """One line per fixture: console id, name, result, the patch it was walked on, when, any stale marker."""
+    lines = []
+    for f in walk["fixtures"]:
+        head = f"{numbers.get(f['fixture_id'], 'row ' + str(f['fixture_id']))} {walk_report.one_line(f['label'])}"
+        if not f["walked"]:
+            lines.append(f"{head}: NOT WALKED")
+            continue
+        line = (f"{head}: {walk_report.outcome_words(f)}. Walked on {walk_report.taken_on_words(f)}"
+                f" at {f['walked_at'] or 'an unrecorded time'}.")
+        if f["stale"]:
+            line += f" {walk_report.stale_words(f)}."
+        lines.append(line)
+    return lines
+
+
+def walk_md(walk: Dict[str, Any], numbers: Dict[Optional[int], int], read_at: str) -> str:
+    lines = [
+        f"# Function walk: {walk['rig_name']}",
+        "",
+        f"Read at {read_at} (UTC). **{walk['line']}**",
+        "",
+    ]
+    if any(f["walked"] for f in walk["fixtures"]):
+        lines += [
+            "Each fixture's last function walk, in patch order. Fixture ids are console fixture ids, as in "
+            "patch.csv; universes count from 1. A STALE walk was taken before the fixture was re-addressed "
+            "or its mode changed: it no longer counts. Every step and note is in function-walk.csv.",
+            "",
+        ]
+        lines += [f"- {line}" for line in walk_lines(walk, numbers)]
+        lines.append("")
+    lines.append("What the walk is: docs/FUNCTION_WALK.md.")
+    return "\n".join(lines) + "\n"
+
+
+WALK_COLUMNS = [
+    "fixture_id", "name", "group", "universe", "address", "mode", "result", "stale", "walked_at",
+    "walked_on_universe", "walked_on_address", "walked_in_mode", "step", "step_result", "note", "rig_fixture_id",
+]
+
+
+def walk_csv(walk: Dict[str, Any], numbers: Dict[Optional[int], int]) -> str:
+    """One row per fixture per step (one row for a fixture never walked). Universes from 1."""
+    cell = walk_report._cell
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(WALK_COLUMNS)
+    for f in walk["fixtures"]:
+        where = f["taken_on"]
+        head = [
+            numbers.get(f["fixture_id"], ""), f["label"], f["group"], f["universe"] + 1, f["dmx_address"],
+            f["mode"], f["outcome"], ("yes" if f["stale"] else "no") if f["walked"] else "", f["walked_at"],
+            where["universe"] + 1 if where else "", where["dmx_address"] if where else "",
+            (where.get("mode") or (f"mode id {where['mode_id']}" if where["mode_id"] else "")) if where else "",
+        ]
+        steps = f["steps"] or [{"title": "", "result": walk_report.SUMMARY_NOT_WALKED, "note": None}]
+        for step in steps:
+            writer.writerow([cell(v) for v in head + [step["title"], step["result"], step["note"], f["fixture_id"]]])
+    return out.getvalue()
+
+
+def _walk(rig: Any, rows: Sequence[Any], mode_names: Optional[Dict[int, str]]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The function walk summary, or None and why it could not be read."""
+    try:
+        return walk_report.walk_summary(rig, rows, mode_names), None
+    except Exception as e:  # noqa: BLE001 - the walk files are left out, the pack still builds
+        return None, f"the function walk results could not be read: {type(e).__name__}: {e}"
 
 
 def _focus(rig: Any, rows: Sequence[Any], export: ExportRig) -> Tuple[Optional[Any], Optional[str]]:
@@ -177,11 +269,16 @@ def _exports(export: ExportRig, focus: Optional[Any] = None) -> List[Tuple[str, 
     ]
 
 
-def build_handoff_pack(rig: Any, rows: Sequence[Any], now: Optional[datetime] = None) -> Tuple[bytes, str]:
-    """The zip's bytes and its file name. `rows` need `fixture` and `mode` (with channels) loaded."""
+def build_handoff_pack(
+    rig: Any, rows: Sequence[Any], now: Optional[datetime] = None, mode_names: Optional[Dict[int, str]] = None,
+) -> Tuple[bytes, str]:
+    """The zip's bytes and its file name. `rows` need `fixture` and `mode` (with channels) loaded.
+    `mode_names` (mode id to name) names the mode a stale function walk was taken in."""
     read_at = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M:%S")
     report = readiness(rig, rows)
     export = from_rig(rig, rows)
+    numbers = {_key_id(f.key): f.number for f in export.fixtures}
+    walk, walk_error = _walk(rig, rows, mode_names)
 
     built: Dict[str, bytes] = {}
     files: Dict[str, str] = {
@@ -193,8 +290,26 @@ def build_handoff_pack(rig: Any, rows: Sequence[Any], now: Optional[datetime] = 
         "readiness.md": "The readiness report in words, worst first, with the time it was read.",
     }
     missing: Dict[str, str] = {}
+    if walk is None:
+        for name in (WALK_MD, WALK_CSV):
+            missing[name] = walk_error or "the function walk results could not be read"
+    else:
+        for name, what, write in (
+            (WALK_MD, "Function walk: the summary line, then each fixture's last walk (pass, fail with what "
+                      "failed and the notes, skipped, or not walked), the universe, address and mode it was "
+                      "walked on, when, and STALE where the fixture was re-patched since. See docs/FUNCTION_WALK.md.",
+             lambda: walk_md(walk, numbers, read_at)),
+            (WALK_CSV, "Function walk, one row per fixture per step: console fixture id, result, stale, the "
+                       "patch it was walked on (universe from 1), when, the step, its answer and note.",
+             lambda: walk_csv(walk, numbers)),
+        ):
+            try:
+                built[name] = write().encode("utf-8")
+                files[name] = what
+            except Exception as e:  # noqa: BLE001 - the file is left out, the pack still builds
+                missing[name] = f"the writer stopped with an error: {type(e).__name__}: {e}"
     try:
-        built[PATCH_SHEET] = patch_sheet_html(rig, rows, export, report, read_at).encode("utf-8")
+        built[PATCH_SHEET] = patch_sheet_html(rig, rows, export, report, read_at, walk=walk).encode("utf-8")
         files[PATCH_SHEET] = ("Printable patch sheet: open in a browser and print. One universe per page, "
                               "sorted by address, guessed positions marked, then groups and readiness.")
     except Exception as e:  # noqa: BLE001 - the sheet is left out, the pack still builds
@@ -219,7 +334,7 @@ def build_handoff_pack(rig: Any, rows: Sequence[Any], now: Optional[datetime] = 
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as pack:
-        pack.writestr("README.txt", readme_txt(report, export, read_at, files, missing))
+        pack.writestr("README.txt", readme_txt(report, export, read_at, files, missing, walk))
         pack.writestr("patch.csv", patch_csv(rig, rows, export))
         pack.writestr("groups.csv", groups_csv(export))
         pack.writestr("readiness.md", readiness_md(report, export, read_at, missing))

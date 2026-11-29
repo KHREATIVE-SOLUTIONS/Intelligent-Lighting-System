@@ -21,7 +21,7 @@ that changes something also keeps what it changed on the rig
 docs/READINESS.md, services/rig/readiness.py and readiness_undo.py.
 """
 
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.endpoints.rig_patching import _get_rig_fixtures_with_channels
 from app.db.database import get_db
 from app.models.fixture import FixtureMode
+from app.services.fixture_test.walk_report import taken_on
 from app.services.rig import readiness_undo
 from app.services.rig.handoff_pack import build_handoff_pack
 from app.services.rig.patch_sheet import build_patch_sheet
@@ -46,15 +47,26 @@ async def read_readiness(rig_id: int, db: AsyncSession = Depends(get_db)):
     return readiness(rig, rows)
 
 
+async def _walk_mode_names(db: AsyncSession, rig) -> Dict[int, str]:
+    """Names of the modes the saved function walks were taken in (a stale walk's mode is not the fixture's now)."""
+    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    ids = {where["mode_id"] for where in (taken_on(r.get("signature")) for r in walks.values() if isinstance(r, dict))
+           if where and where["mode_id"]}
+    if not ids:
+        return {}
+    found = await db.execute(select(FixtureMode.id, FixtureMode.name).where(FixtureMode.id.in_(ids)))
+    return {mode_id: name for mode_id, name in found.all()}
+
+
 @router.get("/rigs/{rig_id}/handoff-pack")
 async def download_handoff_pack(rig_id: int, db: AsyncSession = Depends(get_db)):
     """Everything needed to program this rig, as one zip: patch.csv, groups.csv,
-    readiness.md, the grandMA2 and MVR exports and a README. Built in memory;
-    reads only. A console file whose writer fails is left out and named in
-    README.txt and readiness.md. See docs/HANDOFF_PACK.md.
+    readiness.md, the function walk results, the grandMA2 and MVR exports and a
+    README. Built in memory; reads only. A file whose writer fails is left out
+    and named in README.txt and readiness.md. See docs/HANDOFF_PACK.md.
     """
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
-    content, filename = build_handoff_pack(rig, rows)
+    content, filename = build_handoff_pack(rig, rows, mode_names=await _walk_mode_names(db, rig))
     return Response(
         content=content,
         media_type="application/zip",
@@ -74,7 +86,8 @@ async def read_patch_sheet(
     summary, groups and readiness still describe the whole rig). See docs/HANDOFF_PACK.md.
     """
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
-    return HTMLResponse(content=build_patch_sheet(rig, rows, universe=universe))
+    return HTMLResponse(content=build_patch_sheet(
+        rig, rows, universe=universe, mode_names=await _walk_mode_names(db, rig)))
 
 
 @router.post("/rigs/{rig_id}/readiness/fix/auto-groups")

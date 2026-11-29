@@ -17,6 +17,9 @@ import zipfile
 import pytest
 from httpx import AsyncClient
 
+from app.models.fixture import FixtureMode
+from app.services.fixture_test import function_walk as fw
+from app.services.fixture_test.setup_check import patch_signature
 from app.services.rig import handoff_pack, readiness as readiness_service
 from app.services.venue_import.apply import TAG_UNCONFIRMED, TAG_UNPLACED
 from tests.integration.test_api_readiness import imported_liv, make_rig, snapshot
@@ -193,6 +196,180 @@ class TestAHandMadeRig:
 
         assert "No check fails." in zf.read("README.txt").decode("utf-8")
         assert "MISSING FILES" not in zf.read("README.txt").decode("utf-8")
+
+
+def _answers(*steps):
+    """(key, title, result, note) per step, as a walk saves them."""
+    return {key: {"function": key.split("_")[0], "title": title, "result": result, "note": note}
+            for key, title, result, note in steps}
+
+
+PASSED = _answers(("intensity_full", "Intensity: full", "pass", None), ("colour_red", "Colour: Red", "pass", None))
+
+
+class TestTheFunctionWalk:
+    """Each fixture's last function walk travels in README.txt, function-walk.md,
+    function-walk.csv and the patch sheet; read only, from rigs.function_walks."""
+
+    async def rig(self, db, walks=None):
+        rig, made = await make_rig(db, [
+            {"name": "Spot A", "x": -2.0},
+            {"name": "Spot B", "x": 0.0},
+            {"name": "Spot C", "x": 2.0},
+        ], name="Walk Rig")
+        if walks:
+            rig.function_walks = {
+                str(made[i].id): fw.fixture_record(
+                    "walk-1", made[i].name, patch_signature(made[i].universe, made[i].dmx_address, made[i].mode_id),
+                    answers)
+                for i, answers in walks.items()
+            }
+        await db.flush()
+        return rig, made
+
+    async def files(self, client, rig_id):
+        zf = await pack(client, rig_id)
+        ids = {r["name"]: r["fixture_id"] for r in read_csv(zf, "patch.csv")}
+        return (zf, ids, zf.read("README.txt").decode("utf-8"), zf.read("function-walk.md").decode("utf-8"),
+                read_csv(zf, "function-walk.csv"), zf.read("patch-sheet.html").decode("utf-8"))
+
+    @pytest.mark.asyncio
+    async def test_a_rig_never_walked_says_so_in_one_line(self, client: AsyncClient, db_session):
+        rig, _ = await self.rig(db_session)
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        assert "FUNCTION WALK\n  No function walk was done on this rig.\n" in readme
+        assert "function-walk.md" in readme and "MISSING FILES" not in readme
+        assert "**No function walk was done on this rig.**" in md and "- " not in md
+        assert header(zf, "function-walk.csv") == handoff_pack.WALK_COLUMNS
+        assert [(r["name"], r["result"], r["stale"], r["step_result"]) for r in rows] == [
+            ("Spot A", "not walked", "", "not walked"), ("Spot B", "not walked", "", "not walked"),
+            ("Spot C", "not walked", "", "not walked")]
+        assert "<h2>Function walk</h2>" in html
+        assert "<p data-walk-summary><b>No function walk was done on this rig.</b></p>" in html
+        assert "data-walk-fixture" not in html
+
+    @pytest.mark.asyncio
+    async def test_all_passed(self, client: AsyncClient, db_session):
+        rig, _ = await self.rig(db_session, {0: PASSED, 1: PASSED, 2: PASSED})
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        line = "Walked 3 of 3, 0 failed, 0 not walked."
+        assert f"FUNCTION WALK\n  {line}\n" in readme and "Failed or stale" not in readme
+        assert f"**{line}**" in md
+        assert f"- {ids['Spot B']} Spot B: PASS. Walked on universe 1 address 11, mode 10ch at " in md
+        assert "STALE: " not in md
+        b =[r for r in rows if r["name"] == "Spot B"]
+        assert [(r["step"], r["step_result"]) for r in b] == [("Intensity: full", "pass"), ("Colour: Red", "pass")]
+        assert {(r["fixture_id"], r["result"], r["stale"], r["universe"], r["address"], r["walked_on_universe"],
+                 r["walked_on_address"], r["walked_in_mode"]) for r in b} == {
+            (ids["Spot B"], "pass", "no", "1", "11", "1", "11", "10ch")}
+        assert b[0]["walked_at"]
+        assert f"<p data-walk-summary><b>{line}</b></p>" in html
+        assert html.count('data-walk-outcome="pass" data-walk-stale="no"') == 3
+
+    @pytest.mark.asyncio
+    async def test_a_failed_fixture_names_what_failed_with_its_notes(self, client: AsyncClient, db_session):
+        failed = _answers(("intensity_full", "Intensity: full", "pass", None),
+                          ("colour_red", "Colour: Red", "fail", "came up\ngreen <b>"),
+                          ("tilt", "Tilt", "fail", None))
+        skipped = _answers(("intensity_full", "Intensity: full", "pass", None),
+                           ("colour_red", "Colour: Red", "skip", "no time"))
+        rig, _ = await self.rig(db_session, {0: failed, 1: skipped})
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        line = "Walked 2 of 3, 1 failed, 1 not walked."
+        a = f"{ids['Spot A']} Spot A: FAIL: Colour: Red (came up green <b>), Tilt. Walked on universe 1 address 1"
+        assert f"  {line}\n  Failed or stale:\n  - {a}" in readme
+        assert f"- {a}" in md
+        assert f"- {ids['Spot B']} Spot B: PASS (1 step(s) skipped)." in md
+        assert f"- {ids['Spot C']} Spot C: NOT WALKED" in md
+        red = next(r for r in rows if r["name"] == "Spot A" and r["step"] == "Colour: Red")
+        assert (red["result"], red["step_result"], red["note"]) == ("fail", "fail", "came up\ngreen <b>")
+        # The operator's note cannot break or script the sheet.
+        assert "came up green &lt;b&gt;" in html and "green <b>" not in html
+        assert 'data-walk-outcome="fail" data-walk-stale="no"' in html
+        assert 'data-walk-outcome="not walked"' in html
+        # Readiness, in the same pack, warns about the same fixture.
+        assert "## Warn: Function walk" in zf.read("readiness.md").decode("utf-8")
+
+    @pytest.mark.asyncio
+    async def test_a_walk_from_before_a_re_patch_is_marked_stale_and_does_not_count(
+        self, client: AsyncClient, db_session,
+    ):
+        failed = _answers(("colour_red", "Colour: Red", "fail", "came up green"))
+        rig, made = await self.rig(db_session, {0: PASSED, 1: failed})
+        made[1].dmx_address = 201  # re-addressed after the walk
+        await db_session.flush()
+        report = (await client.get(f"/api/rigs/{rig.id}/readiness")).json()
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        line = "Walked 1 of 3, 0 failed, 1 not walked, 1 stale (re-patched since the walk, walk again)."
+        assert f"**{line}**" in md and f"  {line}\n" in readme
+        stale = (f"{ids['Spot B']} Spot B: FAIL: Colour: Red (came up green). Walked on universe 1 address 11, "
+                 "mode 10ch at ")
+        assert f"- {stale}" in md and f"  - {stale}" in readme
+        assert ("STALE: re-patched since the walk (now universe 1 address 201, mode 10ch); "
+                "this result does not count, walk it again.") in md
+        b = next(r for r in rows if r["name"] == "Spot B")
+        assert (b["stale"], b["address"], b["walked_on_address"]) == ("yes", "201", "11")
+        assert 'data-walk-outcome="fail" data-walk-stale="yes"' in html and "STALE: re-patched" in html
+        # The same rule as readiness: the stale failure is not a warning there.
+        check = next(c for c in report["checks"] if c["id"] == "function_walk")
+        assert check["status"] == "ok" and "1 fixture" in check["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_stale_walk_in_another_mode_names_that_mode(self, client: AsyncClient, db_session):
+        rig, made = await self.rig(db_session, {0: PASSED})
+        old = made[0].mode_id
+        record = dict(rig.function_walks[str(made[0].id)])
+        other = FixtureMode(fixture_id=made[0].fixture_id, name="16ch extended", channel_count=16)
+        db_session.add(other)
+        await db_session.flush()
+        record["signature"] = patch_signature(made[0].universe, made[0].dmx_address, other.id)
+        rig.function_walks = {str(made[0].id): record}
+        await db_session.flush()
+        assert made[0].mode_id == old
+
+        zf, ids, readme, md, rows, html = await self.files(client, rig.id)
+
+        assert "Walked on universe 1 address 1, mode 16ch extended at " in md
+        assert "(now universe 1 address 1, mode 10ch)" in md
+        sheet = (await client.get(f"/api/rigs/{rig.id}/patch-sheet")).text
+        assert "mode 16ch extended" in sheet
+
+    @pytest.mark.asyncio
+    async def test_unreadable_walk_results_leave_the_walk_files_out_and_say_why(
+        self, client: AsyncClient, db_session, monkeypatch,
+    ):
+        rig, _ = await self.rig(db_session, {0: PASSED})
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("no walk today")
+
+        monkeypatch.setattr(handoff_pack.walk_report, "walk_summary", broken)
+
+        zf = await pack(client, rig.id)
+
+        names = set(zf.namelist())
+        assert "function-walk.md" not in names and "function-walk.csv" not in names
+        readme = zf.read("README.txt").decode("utf-8")
+        assert "function-walk.csv: the function walk results could not be read: RuntimeError: no walk today" in readme
+        assert "The function walk results could not be read (see MISSING FILES)." in readme
+        assert "patch-sheet.html" in names
+
+    @pytest.mark.asyncio
+    async def test_building_it_changes_nothing(self, client: AsyncClient, db_session):
+        rig, _ = await self.rig(db_session, {0: PASSED})
+        before = await snapshot(db_session, rig.id)
+
+        await pack(client, rig.id)
+
+        assert await snapshot(db_session, rig.id) == before
 
 
 @pytest.mark.asyncio
