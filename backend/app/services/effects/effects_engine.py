@@ -182,6 +182,8 @@ def _travel(fixture, attribute: str) -> float:
 # range the renderer is willing to run its motion at.
 _CLOCK_MIN_BPM = 60.0
 _CLOCK_MAX_BPM = 190.0
+# The operator's beat nudge is held under half a beat at the fastest tempo.
+_BEAT_NUDGE_MAX_S = 0.15
 _CLOCK_CAND_BPM = _CLOCK_MIN_BPM * np.power(
     1.006, np.arange(int(math.log(_CLOCK_MAX_BPM / _CLOCK_MIN_BPM) / math.log(1.006)) + 1)
 )
@@ -511,6 +513,14 @@ class EffectsEngine:
         # the audio's onsets; see `_beat_clock_follow`.
         self._clock_following = False
         self._clock_link_prev: Optional[float] = None
+        self._clock_link_bar_epoch: Optional[int] = None
+        # The operator's beat nudge (seconds, positive = earlier) and resync;
+        # see `beat_nudge`. Asked for on the API side, applied in
+        # `_beat_clock_observe`, so only the audio path ever writes the clock.
+        self._beat_nudge_target_s = 0.0
+        self._beat_nudge_applied_s = 0.0
+        self._beat_resync_wanted = False
+        self._clock_bar_shift = 0  # whole beats added to an external grid
 
         # Song change detection for color palette locking
         self._silence_start_time: Optional[float] = None
@@ -2281,6 +2291,77 @@ class EffectsEngine:
         """The musical clock's phase comes from an external beat grid."""
         return bool(self._clock_following)
 
+    # --- operator beat nudge and resync ---------------------------------
+    #
+    # Asked for from the API, taken by the next analysis block. Both reach
+    # the clock through `_clock_pending` (or an external grid the follow
+    # slews to), so the lights glide over and never jump.
+
+    @property
+    def beat_nudge_s(self) -> float:
+        """The operator's beat offset in seconds; positive = earlier."""
+        return float(self._beat_nudge_target_s)
+
+    def beat_nudge(self, seconds: float) -> float:
+        """Move the beat `seconds` earlier (negative: later), on top of any
+        nudge already set. Held to under half a beat at the clock's fastest
+        tempo. Returns the total offset."""
+        try:
+            step = float(seconds)
+        except (TypeError, ValueError):
+            step = 0.0
+        if not math.isfinite(step):
+            step = 0.0
+        total = self._beat_nudge_target_s + step
+        self._beat_nudge_target_s = max(-_BEAT_NUDGE_MAX_S, min(_BEAT_NUDGE_MAX_S, total))
+        return self._beat_nudge_target_s
+
+    def beat_nudge_reset(self) -> None:
+        """Back to no offset (slewed, like a nudge)."""
+        self._beat_nudge_target_s = 0.0
+
+    def beat_resync(self) -> None:
+        """Make the next beat beat 1 of the bar."""
+        self._beat_resync_wanted = True
+
+    def beat_adjust_reset(self) -> None:
+        """Drop the nudge and resync: they were set against a source that is
+        no longer the one in use."""
+        self._beat_nudge_target_s = 0.0
+        self._beat_resync_wanted = False
+        self._clock_bar_shift = 0
+
+    def _beat_clock_take_nudge(self, following: bool) -> None:
+        """Apply a changed nudge. Following an external grid, the grid is
+        offset (in `_beat_clock_follow`) and the follow slews onto it. On the
+        audio, the offset is in the loop's phase reference (so the loop does
+        not pull it back), and the move itself goes through the slew."""
+        change = self._beat_nudge_target_s - self._beat_nudge_applied_s
+        if not change:
+            return
+        self._beat_nudge_applied_s = self._beat_nudge_target_s
+        if following or not self._clock_locked:
+            return
+        beats = change / self._clock_period
+        self._clock_pending += beats
+        # The accumulator must not see the slewed move as a phase error: the
+        # absorbed rotation and the new reference cancel once it has landed.
+        self._clock_absorbed -= beats
+
+    def _beat_clock_take_resync_on_audio(self) -> None:
+        if not self._beat_resync_wanted:
+            return
+        self._beat_resync_wanted = False
+        if not self._clock_locked:
+            return
+        nxt = math.floor(self._clock_beats + self._clock_pending) + 1
+        self._clock_bar_offset = nxt % 4
+        # Seeded hard and held for a phrase: the analyser's count has to
+        # disagree for many bars before it can move the line back.
+        self._clock_bar_votes = [0.0, 0.0, 0.0, 0.0]
+        self._clock_bar_votes[self._clock_bar_offset] = 8.0
+        self._clock_bar_moved_at = self._clock_beats * 0.25
+
     def _beat_clock_ref(self, ref, now: float) -> Optional[Tuple[float, float]]:
         """(position at engine time `now`, period) from a phase reference, or
         None if it is unusable."""
@@ -2307,15 +2388,30 @@ class EffectsEngine:
                 return position + (lag + (now - float(self.time))) / period, period
         return position, period
 
-    def _beat_clock_follow(self, position: float, period: float, now: float):
+    def _beat_clock_follow(
+        self, position: float, period: float, now: float, bar_epoch: Optional[int] = None
+    ):
         """Steer the clock to an external beat grid (the booth's CDJ beats).
 
         The booth knows tempo and phase exactly, so the period is taken as it
         is and the phase error is measured fresh every block. The correction
         goes through `_clock_pending` like every other phase move, so it is
         slewed and the clock never runs backwards: no jump, no double beat.
-        Which beat is one moves only on the booth's next downbeat.
+        Which beat is one moves only on the booth's next downbeat, or at once
+        when the operator set it (a new `bar_epoch`, or a resync).
+
+        The operator's nudge is added to the grid here, so the follow slews
+        onto the nudged phase like any other.
         """
+        position += self._beat_nudge_applied_s / period
+        rebar = bar_epoch is not None and bar_epoch != self._clock_link_bar_epoch
+        self._clock_link_bar_epoch = bar_epoch
+        if self._beat_resync_wanted:
+            self._beat_resync_wanted = False
+            nxt = math.floor(position + self._clock_bar_shift) + 1
+            self._clock_bar_shift += (-nxt) % 4
+            rebar = True
+        position += self._clock_bar_shift
         self._clock_period = period
         here = self._clock_beats + (now - float(self.time)) / period
         delta = (position - here + 0.5) % 1.0 - 0.5
@@ -2343,7 +2439,7 @@ class EffectsEngine:
             and 0.0 < position - prev < 1.0
             and math.floor(position / 4.0) > math.floor(prev / 4.0)
         )
-        if offset != self._clock_bar_offset and (snapped or downbeat):
+        if offset != self._clock_bar_offset and (snapped or downbeat or rebar):
             self._clock_bar_offset = offset
             self._clock_bar_moved_at = self._clock_beats * 0.25
         self._clock_link_prev = position
@@ -2358,6 +2454,8 @@ class EffectsEngine:
         """
         self._clock_following = False
         self._clock_link_prev = None
+        self._clock_link_bar_epoch = None
+        self._clock_bar_shift = 0
         self._clock_challenge = 0.0
         self._clock_bar_votes = [0.0, 0.0, 0.0, 0.0]
         self._clock_bar_votes[self._clock_bar_offset] = 4.0
@@ -2384,6 +2482,7 @@ class EffectsEngine:
         ref = self._beat_clock_ref(phase_ref, now)
         if ref is None and self._clock_following:
             self._beat_clock_release()
+        self._beat_clock_take_nudge(following=ref is not None)
 
         last = self._clock_last_audio_t
         self._clock_last_audio_t = now
@@ -2424,7 +2523,10 @@ class EffectsEngine:
             self._clock_comb2 += onset * np.exp(-4j * math.pi * _CLOCK_CAND_F * t)
             self._clock_comb_norm += onset
             lead = max(-hop, min(hop, t - float(self.time)))
-            phi = -2.0 * math.pi * (self._clock_beats + lead / self._clock_period)
+            # Against the clock less the operator's nudge, so the loop holds
+            # the clock that far ahead of (or behind) the onsets.
+            nudged = self._clock_beats - self._beat_nudge_applied_s / self._clock_period
+            phi = -2.0 * math.pi * (nudged + lead / self._clock_period)
             self._clock_zp += onset * complex(math.cos(phi), math.sin(phi))
             self._clock_zp_norm += onset
 
@@ -2435,8 +2537,9 @@ class EffectsEngine:
 
         self._clock_conf = abs(self._clock_zp) / max(1e-9, self._clock_zp_norm)
         if ref is not None:
-            self._beat_clock_follow(ref[0], ref[1], now)
+            self._beat_clock_follow(ref[0], ref[1], now, getattr(phase_ref, "bar_epoch", None))
             return
+        self._beat_clock_take_resync_on_audio()
         self._beat_clock_align_bar(is_beat, beat_number)
 
         if self._clock_comb_norm < 1e-6 or self._clock_evidence < 0.2:
@@ -2544,7 +2647,8 @@ class EffectsEngine:
         f = float(_CLOCK_CAND_F[index])
         self._clock_period = 1.0 / f
         arg = math.atan2(self._clock_comb[index].imag, self._clock_comb[index].real)
-        target = (f * t + arg / (2.0 * math.pi)) % 1.0
+        # Plus the operator's nudge, in beats of the new tempo.
+        target = (f * t + arg / (2.0 * math.pi) + self._beat_nudge_applied_s * f) % 1.0
         here = self._clock_beats + (t - float(self.time)) / self._clock_period
         delta = (target - here + 0.5) % 1.0 - 0.5
         if snap:

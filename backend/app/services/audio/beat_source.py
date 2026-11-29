@@ -4,10 +4,10 @@ Beat Source Selection
 
 Where the engine's beat, BPM and downbeat come from: the audio analyser
 (default), a Pro DJ Link booth network, MIDI clock from a mixer or DJ
-software, or Auto (Pro DJ Link while a deck is beating, then MIDI clock while
-ticks are flowing, then the audio). Only the beat fields switch. Energy,
-bands, mood and onsets always come from the audio, because neither the booth
-network nor MIDI clock carries the sound.
+software, the operator's tap tempo, or Auto (Pro DJ Link while a deck is
+beating, then MIDI clock while ticks are flowing, then the audio; never Tap).
+Only the beat fields switch. Energy, bands, mood and onsets always come from
+the audio, because no beat source carries the sound.
 
 `BeatSelector.select` is called once per audio analysis block with that
 block's beat result and returns the beat fields `EffectsEngine.update_audio`
@@ -27,12 +27,16 @@ from typing import Optional
 from app.services.audio import midi_clock
 from app.services.audio.midi_clock import MidiClockInput, MidiClockSource
 from app.services.audio.prodjlink import ProDJLinkListener, ProDJLinkSource
+from app.services.audio.tap_tempo import TapTempo
 
 AUDIO = "audio"
 PRODJLINK = "prodjlink"
 MIDICLOCK = "midiclock"
+TAP = "tap"
 AUTO = "auto"
-MODES = (AUDIO, PRODJLINK, MIDICLOCK, AUTO)
+# Tap runs only when chosen: Auto never picks it (it has no way to tell a
+# tapped tempo is still right).
+MODES = (AUDIO, PRODJLINK, MIDICLOCK, TAP, AUTO)
 DEFAULT_MODE = AUDIO
 DEFAULT_BIND = "0.0.0.0"
 # About two analysis blocks: a beat this recent is still "this block's" beat.
@@ -46,6 +50,8 @@ def normalise_mode(value) -> str:
     mode = str(value or "").strip().lower().replace(" ", "").replace("_", "")
     if mode in ("prodjlink", "djlink", "link"):
         return PRODJLINK
+    if mode in ("taptempo", "tap"):
+        return TAP
     return mode if mode in MODES else DEFAULT_MODE
 
 
@@ -73,6 +79,9 @@ class PhaseRef:
     position: float
     period: float
     at: Optional[float] = None
+    # Changes when the operator set beat one (tap, resync): the engine may
+    # move its bar line on that block instead of waiting for a downbeat.
+    bar_epoch: Optional[int] = None
 
 
 @dataclass
@@ -95,7 +104,8 @@ class BeatSelector:
     last block. The count is the source's: count % 4 == beat_in_bar - 1, the
     same convention as the analyser (beat one at residue 0).
 
-    `source` is the Pro DJ Link booth, `midi` the MIDI clock.
+    `source` is the Pro DJ Link booth, `midi` the MIDI clock, `tap` the
+    operator's tap tempo.
     """
 
     def __init__(
@@ -103,9 +113,11 @@ class BeatSelector:
         source: Optional[ProDJLinkSource] = None,
         mode: str = DEFAULT_MODE,
         midi: Optional[MidiClockSource] = None,
+        tap: Optional[TapTempo] = None,
     ):
         self.source = source if source is not None else ProDJLinkSource()
         self.midi = midi if midi is not None else MidiClockSource()
+        self.tap = tap if tap is not None else TapTempo()
         self.mode = normalise_mode(mode)
         # Last count seen per source, so a switch between sources is never
         # read as a beat.
@@ -147,6 +159,11 @@ class BeatSelector:
             return PRODJLINK, self.source.snapshot(now)
         if self.mode == MIDICLOCK:
             return MIDICLOCK, self.midi.snapshot(now)
+        if self.mode == TAP:
+            # No tempo tapped yet (or Clear): the audio carries the beat
+            # until the first taps, rather than no beats at all.
+            snap = self.tap.snapshot(now)
+            return (TAP, snap) if snap.active else (None, None)
         # Auto: the booth first (it knows the players' downbeat), then the
         # MIDI clock, then the audio.
         link = self.source.snapshot(now)
@@ -179,7 +196,10 @@ class BeatSelector:
         phase_ref = None
         if snap.phase_locked and snap.phase_position is not None and snap.phase_period:
             phase_ref = PhaseRef(
-                position=snap.phase_position, period=snap.phase_period, at=now
+                position=snap.phase_position,
+                period=snap.phase_period,
+                at=now,
+                bar_epoch=snap.bar_epoch,
             )
             self._phase_ref_t = now
         else:
@@ -212,7 +232,11 @@ def _clean_port(port) -> str:
 
 
 async def apply_beat_source(
-    state, mode: str, bind: str = DEFAULT_BIND, midi_port: Optional[str] = None
+    state,
+    mode: str,
+    bind: str = DEFAULT_BIND,
+    midi_port: Optional[str] = None,
+    tap_bpm: Optional[float] = None,
 ) -> dict:
     """Make `state` (the app state) match a beat source choice.
 
@@ -220,14 +244,26 @@ async def apply_beat_source(
     `state.prodjlink_listener` and the MIDI input on `state.midi_clock_input`.
     The listener runs only for Pro DJ Link or Auto, and is rebound when the
     address changes. The MIDI input is opened only for MIDI clock or Auto with
-    a port chosen, and reopened when the port changes. Returns
-    `beat_source_status`.
+    a port chosen, and reopened when the port changes. `tap_bpm` (the saved
+    tapped tempo) starts Tap at that tempo when nothing has been tapped yet.
+    A change of source drops the engine's nudge and resync, which were set
+    against the old source. Returns `beat_source_status`.
     """
     selector = getattr(state, "beat_selector", None)
     if selector is None:
         selector = BeatSelector()
         state.beat_selector = selector
+    previous = selector.mode
     mode = selector.set_mode(mode)
+    if mode != previous:
+        reset = getattr(getattr(state, "effects_engine", None), "beat_adjust_reset", None)
+        if callable(reset):
+            reset()
+    if mode == TAP and tap_bpm and not selector.tap.running:
+        try:
+            selector.tap.set_bpm(float(tap_bpm), time.monotonic())
+        except (TypeError, ValueError):
+            pass  # a saved tempo out of range: start untapped
     bind = (bind or DEFAULT_BIND).strip() or DEFAULT_BIND
     port = _clean_port(midi_port)
     state.midi_clock_port = port or None
@@ -279,7 +315,22 @@ def beat_source_status(state, now: Optional[float] = None) -> dict:
         "link": selector.source.status(now) if selector is not None else None,
         "midi_clock_port": getattr(state, "midi_clock_port", None),
         "midi_clock": midi_clock_status(state, now),
+        "tap": tap_status(state, now),
+        "nudge_ms": nudge_ms(state),
     }
+
+
+def tap_status(state, now: Optional[float] = None) -> dict:
+    now = time.monotonic() if now is None else now
+    selector = getattr(state, "beat_selector", None)
+    tap = selector.tap if selector is not None else TapTempo()
+    return tap.status(now)
+
+
+def nudge_ms(state) -> float:
+    """The engine clock's beat offset, in ms (positive: earlier)."""
+    offset = getattr(getattr(state, "effects_engine", None), "beat_nudge_s", None)
+    return round(float(offset) * 1000.0, 1) if isinstance(offset, (int, float)) else 0.0
 
 
 def midi_clock_status(state, now: Optional[float] = None) -> dict:
