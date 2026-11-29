@@ -48,6 +48,17 @@ class TestIncompleteProfile:
         assert "Replace existing ticked" in check["import_message"]
 
     @pytest.mark.asyncio
+    async def test_no_mode_set_offers_the_import_even_when_the_profile_has_modes(self, client: AsyncClient, db_session):
+        spot, _ = await profile(db_session, channels=10, model="Spot N")
+        rig, rows = await make_rig(db_session, [{"profile": (spot, None), "name": "Unset"}])
+
+        _, checks = await get(client, rig.id)
+
+        check = checks["modes"]
+        assert check["status"] == "warn"
+        assert _types(check) == [("Readiness Test Spot N", [rows[0].id], 1)]
+
+    @pytest.mark.asyncio
     async def test_a_missing_mode_offers_the_import(self, client: AsyncClient, db_session):
         rig, rows = await make_rig(db_session, [{"name": "Lost mode"}, {"dmx_address": 20}])
         rf = (await db_session.execute(select(RigFixture).where(RigFixture.id == rows[0].id))).scalar_one()

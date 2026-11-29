@@ -366,7 +366,7 @@ def _import_message(rows: Sequence[Any]) -> str:
     one = len(rows) == 1
     return (
         f"{_fixtures(len(rows))} ({_named(rows)}) may be on an incomplete profile: "
-        f"{'its' if one else 'their'} profile may not have the mode {'it is' if one else 'they are'} set to. "
+        f"{'its' if one else 'their'} profile may be missing the mode {'it is' if one else 'they are'} patched in. "
         "Import a fuller OFL or GDTF file of the same make and model with Replace existing ticked: "
         "the profile keeps its id, so then Set modes and Check again."
     )
