@@ -169,6 +169,75 @@ async def test_apply_refuses_a_fixture_that_does_not_match(client, db_session):
     assert a.fixture_id == placeholder[0].id
 
 
+async def assert_unmoved(db, rf, placeholder):
+    await db.refresh(rf)
+    assert (rf.fixture_id, rf.mode_id) == (placeholder[0].id, placeholder[1].id)
+    assert TAG_UNMATCHED in rf.tags
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_overlap_with_a_neighbour_that_is_not_moving(client, db_session):
+    placeholder = await stand_in(db_session, "MegaPointe", 20)
+    profile, modes = await real(db_session, "Robe", "MegaPointe", [39])
+    wash, wash_modes = await real(db_session, "Acme", "Wash", [10])
+    _, (a, neighbour) = await rig_with(db_session, [(placeholder, 1, {}), ((wash, wash_modes[0]), 30, {})])
+
+    # a in 39ch would run 1-39, over the wash at 30-39.
+    response = await client.post("/api/fixtures/rematch/apply", json={
+        "profile_id": profile.id, "moves": [{"rig_fixture_id": a.id, "mode_id": modes[0].id}],
+    })
+    assert response.status_code == 400
+    assert "overlapping Light 2 at 1.30-39" in response.json()["detail"]
+    await assert_unmoved(db_session, a, placeholder)
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_a_run_past_512_and_writes_nothing(client, db_session):
+    placeholder = await stand_in(db_session, "MegaPointe", 12)
+    profile, modes = await real(db_session, "Robe", "MegaPointe", [20])
+    _, (a,) = await rig_with(db_session, [(placeholder, 500, {})])
+
+    response = await client.post("/api/fixtures/rematch/apply", json={
+        "profile_id": profile.id, "moves": [{"rig_fixture_id": a.id, "mode_id": modes[0].id}],
+    })
+    assert response.status_code == 400
+    assert "past channel 512" in response.json()["detail"]
+    await assert_unmoved(db_session, a, placeholder)
+
+
+@pytest.mark.asyncio
+async def test_apply_refuses_a_mode_of_another_profile(client, db_session):
+    placeholder = await stand_in(db_session, "MegaPointe", 34)
+    profile, _ = await real(db_session, "Robe", "MegaPointe", [34])
+    _, foreign_modes = await real(db_session, "Robe", "Spiider", [34])
+    _, (a,) = await rig_with(db_session, [(placeholder, 1, {})])
+
+    response = await client.post("/api/fixtures/rematch/apply", json={
+        "profile_id": profile.id, "moves": [{"rig_fixture_id": a.id, "mode_id": foreign_modes[0].id}],
+    })
+    assert response.status_code == 400
+    assert "is not a mode of Robe MegaPointe" in response.json()["detail"]
+    await assert_unmoved(db_session, a, placeholder)
+
+
+@pytest.mark.asyncio
+async def test_same_addresses_in_another_universe_or_rig_are_not_a_clash(client, db_session):
+    placeholder = await stand_in(db_session, "MegaPointe", 20)
+    profile, modes = await real(db_session, "Robe", "MegaPointe", [39])
+    wash, wash_modes = await real(db_session, "Acme", "Wash", [10])
+    _, (a, other_universe) = await rig_with(db_session, [(placeholder, 1, {}), ((wash, wash_modes[0]), 30, {})])
+    other_universe.universe = 2
+    await rig_with(db_session, [((wash, wash_modes[0]), 30, {})])  # same 1.30 in a second rig
+    await db_session.flush()
+
+    response = await client.post("/api/fixtures/rematch/apply", json={
+        "profile_id": profile.id, "moves": [{"rig_fixture_id": a.id, "mode_id": modes[0].id}],
+    })
+    assert response.status_code == 200, response.text
+    await db_session.refresh(a)
+    assert (a.fixture_id, a.mode_id, a.dmx_address) == (profile.id, modes[0].id, 1)
+
+
 @pytest.mark.asyncio
 async def test_after_apply_readiness_no_longer_names_the_fixture(client, db_session):
     placeholder = await stand_in(db_session, "MegaPointe", 34)
