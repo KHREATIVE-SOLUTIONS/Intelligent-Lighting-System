@@ -154,11 +154,13 @@ async def test_a_walk_started_during_an_identify_never_restores_its_white(
     assert await _first_write(dmx_state, 21) == WHITE
 
     await _start(client, rig_id, fixture_id=ids[0])
-    assert ids[1] not in _active(), "the Identify kept running under the walk"
+    running = ids[1] in _active()
+    await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[1]}/test/stop")
     await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
 
     assert _slots(dmx_state, 21, 5) == [SHOW] * 5, "the walk put the Identify's white back"
     assert _slots(dmx_state, 1, 5) == [SHOW] * 5
+    assert not running, "the Identify kept running under the walk"
 
 
 async def test_a_walk_started_right_after_an_identify_hands_back_the_show(

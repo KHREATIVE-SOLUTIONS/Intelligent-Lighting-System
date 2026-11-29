@@ -33,7 +33,7 @@ def _scaled(value: int, level: int) -> int:
 
 
 class OutputBlocked(Exception):
-    """The output guard says a test light would be held dark: the test ends, the light zeroed."""
+    """The output guard says a test light would be held dark: the test ends, the light handed back to the show."""
 
 
 class FixtureTestService:
@@ -84,6 +84,9 @@ class FixtureTestService:
                     await task
                 except asyncio.CancelledError:
                     pass
+            # A task cancelled before it began never ran its finally.
+            if self._own_tests.get(rig_fixture_id) is task:
+                self._own_tests.pop(rig_fixture_id, None)
 
     def _build_channel_map(self, mode_channels: List[Any]) -> Dict[str, int]:
         """Build a map of channel_type -> 0-indexed DMX offset.
@@ -196,7 +199,7 @@ class FixtureTestService:
         The same guard the walk, Find address and the setup checks refuse on
         (setup_check.output_block_reason). Blackout, the grand master at zero
         or the watchdog's fade during the hold raises OutputBlocked, so the
-        test ends and its light is zeroed rather than coming back on when the
+        test ends and its light goes back to the show rather than coming back on when the
         blackout is released.
         """
         loop = asyncio.get_running_loop()
@@ -390,7 +393,7 @@ class FixtureTestService:
                 self._take_slots(rig_fixture_id, app_state, universe, base_address, channel_count)
                 await func(universe, base_address, ch_map, channel_count, open_values, level)
             except asyncio.CancelledError:
-                pass  # stopped: zeroed below
+                pass  # stopped: handed back below
             except OutputBlocked as blocked:
                 logger.info("Fixture test on %s ended: %s", rig_fixture_id, blocked)
             except Exception:
