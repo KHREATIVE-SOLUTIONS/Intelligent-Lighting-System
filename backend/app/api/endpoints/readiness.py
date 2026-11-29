@@ -7,6 +7,7 @@ POST /api/rigs/{rig_id}/readiness/fix/auto-groups  a group for each place and ki
 POST /api/rigs/{rig_id}/readiness/fix/readdress    a free address for each fixture that clashes
 POST /api/rigs/{rig_id}/readiness/fix/set-modes    the DMX mode, where only one is possible
 POST /api/rigs/{rig_id}/readiness/fix/undo         put back what the last of those three changed
+POST /api/rigs/{rig_id}/readiness/fix/confirm-patch  a person checked a photo-read patch (ids or all)
 GET  /api/rigs/{rig_id}/handoff-pack               a zip of everything needed to program it (reads only)
 GET  /api/rigs/{rig_id}/patch-sheet                a printable HTML patch sheet, ?universe=N (reads only)
 
@@ -21,10 +22,11 @@ that changes something also keeps what it changed on the rig
 docs/READINESS.md, services/rig/readiness.py and readiness_undo.py.
 """
 
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +37,7 @@ from app.services.rig import readiness_undo
 from app.services.rig.handoff_pack import build_handoff_pack
 from app.services.rig.patch_sheet import build_patch_sheet
 from app.services.rig.readiness import plan_auto_groups, plan_readdress, plan_set_modes, readiness
+from app.services.venue_import.apply import is_patch_unconfirmed, with_patch_confirmed
 
 router = APIRouter()
 
@@ -287,6 +290,61 @@ async def fix_set_modes(
         "clashes": plan["clashes"],
         "undo": readiness_undo.summary(rig.readiness_undo),
         "message": _set_modes_message(plan, dry_run),
+    }
+
+
+class ConfirmPatchBody(BaseModel):
+    """Either the fixtures to confirm, or all of them. An empty list is not "all"."""
+    fixture_ids: Optional[List[int]] = None
+    all: bool = False
+
+
+@router.post("/rigs/{rig_id}/readiness/fix/confirm-patch")
+async def confirm_patch(rig_id: int, body: ConfirmPatchBody, db: AsyncSession = Depends(get_db)):
+    """A person checked these fixtures' patch against the paper sheet: take off `patch_unconfirmed`.
+
+    Body `{"fixture_ids": [...]}` for those fixtures, or `{"all": true}` for
+    every fixture on the rig. Writes the tags only, and only on fixtures that
+    carry the tag. Ids not on this rig are listed under `not_found`. Not a
+    step of Undo, and it leaves the last fix's Undo alone.
+    """
+    if not body.all and not body.fixture_ids:
+        raise HTTPException(
+            status_code=400,
+            detail="Name the fixtures to confirm (fixture_ids), or send all: true. Nothing was changed.",
+        )
+    rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
+    on_rig = {rf.id: rf for rf in rows}
+    if body.all:
+        wanted = list(on_rig.values())
+        not_found: List[int] = []
+    else:
+        ids = list(dict.fromkeys(int(i) for i in body.fixture_ids or []))
+        wanted = [on_rig[i] for i in ids if i in on_rig]
+        not_found = [i for i in ids if i not in on_rig]
+    confirmed = []
+    for rf in wanted:
+        if is_patch_unconfirmed(rf.tags):
+            rf.tags = with_patch_confirmed(rf.tags)
+            confirmed.append({"id": rf.id, "name": rf.name})
+    if confirmed:
+        await db.flush()
+    remaining = sum(1 for rf in rows if is_patch_unconfirmed(rf.tags))
+    n = len(confirmed)
+    if n:
+        message = f"Confirmed the patch of {n} fixture{'s' if n != 1 else ''}."
+    else:
+        message = "Nothing to confirm: none of these fixtures is waiting to be checked against a photo."
+    if remaining:
+        message += f" {remaining} fixture{'s are' if remaining != 1 else ' is'} still to check."
+    if not_found:
+        message += f" Not on this rig: {', '.join(str(i) for i in not_found)}."
+    return {
+        "rig_id": rig.id,
+        "confirmed": confirmed,
+        "not_found": not_found,
+        "remaining": remaining,
+        "message": message,
     }
 
 

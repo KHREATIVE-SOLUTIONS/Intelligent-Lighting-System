@@ -27,6 +27,7 @@ from app.schemas.rig import (
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
 from app.services.rig.live_rig import new_rig_is_active
 from app.services.rig.rig_detector import RigDetector, DemoRigGenerator, PatternGenerator
+from app.services.venue_import.apply import is_patch_unconfirmed, with_patch_confirmed
 
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,25 @@ def _validated_zone(value: Any) -> Optional[str]:
             detail=f"unknown zone '{value}'; expected one of: {', '.join(ZONE_VALUES)}",
         )
     return zone.value
+
+
+# Editing any of these by hand is a person setting the patch: a photo-read
+# patch is then theirs, not the OCR's.
+_PATCH_FIELDS = ("universe", "dmx_address", "mode_id")
+
+
+def _patch_before(rf: RigFixture) -> tuple:
+    return tuple(getattr(rf, field) for field in _PATCH_FIELDS)
+
+
+def _confirm_patch_if_edited(rf: RigFixture, before: tuple) -> None:
+    """Take `patch_unconfirmed` off when the universe, address or mode actually changed.
+
+    Run after every field is written, so a stale `tags` in the same request
+    cannot put the flag back. Sending the same value is not an edit.
+    """
+    if _patch_before(rf) != before and is_patch_unconfirmed(rf.tags):
+        rf.tags = with_patch_confirmed(rf.tags)
 
 
 def _rig_fixture_footprint(rf: RigFixture) -> int:
@@ -387,6 +407,7 @@ async def batch_update_fixtures(
         if not rf:
             continue
 
+        before = _patch_before(rf)
         for field in [
             "name", "universe", "dmx_address", "mode_id",
             "position_x", "position_y", "position_z",
@@ -401,6 +422,7 @@ async def batch_update_fixtures(
         if "zone" in item:
             rf.zone = _validated_zone(item["zone"])
 
+        _confirm_patch_if_edited(rf, before)
         updated += 1
 
     await db.flush()
@@ -445,8 +467,10 @@ async def update_rig_fixture(
                 detail=f"DMX address {new_address} already in use on universe {new_universe}"
             )
 
+    before = _patch_before(rig_fixture)
     for field, value in update_data.items():
         setattr(rig_fixture, field, value)
+    _confirm_patch_if_edited(rig_fixture, before)
 
     await db.flush()
     await db.refresh(rig_fixture)

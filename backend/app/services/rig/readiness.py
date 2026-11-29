@@ -13,6 +13,8 @@ this module never disagrees with the view a check sends the operator to:
   the patch-sheet layout and flash-and-tap write (venue_import/apply.py);
 - addresses: PatchingService.find_conflicts, the same overlap rule
   /patch-conflicts uses, and the programming audit's 1-512 footprint rule;
+- patch from a photo: the `patch_unconfirmed` tag the patch-sheet OCR import
+  writes; cleared by Confirm, an address/universe/mode edit or flash-and-tap;
 - profiles: the `unmatched_type` tag and the import's placeholder profile;
 - modes: the fixture's own DMX mode and the footprint fixture_rows counts
   (NO_MODE_CHANNELS when it has none), against the modes of its profile;
@@ -44,7 +46,7 @@ from app.services.rig.programming_audit import build_programming_audit
 from app.services.room_scan.carry import HANGING_KINDS, hung_fixtures
 from app.services.room_scan.pending_carry import pending
 from app.services.venue_import.apply import (
-    PLACEHOLDER_MANUFACTURER, TAG_UNCONFIRMED, TAG_UNMATCHED, TAG_UNPLACED,
+    PLACEHOLDER_MANUFACTURER, TAG_PATCH_UNCONFIRMED, TAG_UNCONFIRMED, TAG_UNMATCHED, TAG_UNPLACED,
 )
 from app.services.venue_import.matching import PLACEHOLDER_SOURCE
 
@@ -60,6 +62,9 @@ FIX_AUTO_GROUPS = "auto-groups"
 FIX_READDRESS = "readdress"
 FIX_SET_MODES = "set-modes"
 FIX_LOCATE = "locate"
+FIX_CONFIRM_PATCH = "confirm-patch"
+# The patch-read-from-a-photo check names at most this many fixtures in words.
+PATCH_UNCONFIRMED_NAMED = 20
 HANG_POSITION_PREFIX = "hang_position:"
 GROUP_NAME_MAX = 100  # RigFixture.group_name is String(100)
 
@@ -266,6 +271,39 @@ def check_addresses(rows: Sequence[Any], data: Sequence[Dict[str, Any]]) -> Dict
     )
 
 
+def is_patch_unconfirmed(rf: Any) -> bool:
+    return TAG_PATCH_UNCONFIRMED in _tags(rf)
+
+
+def check_patch_unconfirmed(rows: Sequence[Any]) -> Dict[str, Any]:
+    """Fixtures whose type and address were read off a photo and nobody has checked yet.
+
+    Warns, never fails: OCR is often right, and the addresses check already
+    fails on a clash. Names the first PATCH_UNCONFIRMED_NAMED in words and in
+    `fixture_names`; `fixture_count` has them all.
+    """
+    unconfirmed = [rf for rf in rows if is_patch_unconfirmed(rf)]
+    if not unconfirmed:
+        return _check(
+            "patch_unconfirmed", "Patch read from a photo", OK,
+            "No fixture's patch is waiting to be checked against a photographed sheet.",
+        )
+    named = unconfirmed[:PATCH_UNCONFIRMED_NAMED]
+    message = (
+        f"{_fixtures(len(unconfirmed))} {'were' if len(unconfirmed) != 1 else 'was'} patched from a photo "
+        f"of a patch sheet, and nobody has checked {'them' if len(unconfirmed) != 1 else 'it'} yet "
+        f"({_named(unconfirmed, most=PATCH_UNCONFIRMED_NAMED)}). Check each address against the paper "
+        "sheet, or confirm it with flash-and-tap, then press Confirm."
+    )
+    check = _check(
+        "patch_unconfirmed", "Patch read from a photo", WARN, message,
+        (rf.id for rf in unconfirmed), fix=FIX_CONFIRM_PATCH,
+    )
+    # In patch order, as the sheet reads.
+    check["fixture_names"] = [{"id": rf.id, "name": _label(rf)} for rf in named]
+    return check
+
+
 def check_profiles(rows: Sequence[Any]) -> Dict[str, Any]:
     unmatched = [rf for rf in rows if is_unmatched(rf)]
     if unmatched:
@@ -454,6 +492,7 @@ def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
         check_fixtures(rows),
         check_positions(rows),
         check_addresses(rows, data),
+        check_patch_unconfirmed(rows),
         check_profiles(rows),
         check_modes(rows, data),
         check_room(rig, rows),

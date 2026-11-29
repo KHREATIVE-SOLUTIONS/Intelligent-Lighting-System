@@ -187,6 +187,33 @@ def test_a_tap_places_a_fixture_that_had_no_position():
 # What confirms and what does not
 # ---------------------------------------------------------------------------
 
+async def test_seen_lit_clears_patch_unconfirmed_and_skipping_does_not(
+    client: AsyncClient, sample_rig_data, sample_fixture_data, dmx_state
+):
+    """A light flashed at its patched address and found by a person proves that
+    address. A photographed patch sheet's `patch_unconfirmed` comes off then,
+    and only then: Skip (never lit) and Keep (said nothing) leave it on."""
+    from_photo = GUESS + ["patch_unconfirmed"]
+    lights = [
+        light("Tapped", 1, 0.0, 0.0, tags=from_photo), light("Skipped", 41, 1.0, 0.0, tags=from_photo),
+        light("Left", 81, 2.0, 0.0, tags=from_photo), light("Agreed", 121, 3.0, 0.0, tags=from_photo),
+    ]
+    rig_id, ids = await build_rig(client, sample_rig_data, sample_fixture_data, lights)
+    state, base = await start(client, rig_id, only=None)
+
+    state = await tap(client, base, state, -2.5, 1.5)
+    await client.post(f"{base}/skip", json={"fixture_id": ids["Skipped"]})
+    await client.post(f"{base}/advance", params={"fixture_id": ids["Left"]})
+    confirmed = await client.post(f"{base}/confirm", params={"fixture_id": ids["Agreed"]})
+    assert confirmed.status_code == 200, confirmed.text
+
+    rows = await fixtures_by_name(client, rig_id)
+    assert "patch_unconfirmed" not in rows["Tapped"]["tags"]
+    assert "patch_unconfirmed" not in rows["Agreed"]["tags"]
+    assert "patch_unconfirmed" in rows["Skipped"]["tags"]
+    assert "patch_unconfirmed" in rows["Left"]["tags"]
+
+
 async def test_a_tap_confirms_and_skipping_does_not(
     client: AsyncClient, sample_rig_data, sample_fixture_data, dmx_state
 ):

@@ -51,8 +51,10 @@ from app.services.venue_import.apply import (
     SOURCE_TEMPLATE,
     TAG_CLASH,
     TAG_UNMATCHED,
+    is_patch_unconfirmed,
     is_unconfirmed,
     position_source,
+    with_patch_confirmed,
     with_position_confirmed,
     with_position_source,
 )
@@ -880,6 +882,17 @@ def _set_no_response_tag(rf: RigFixture, marked: bool) -> None:
     rf.tags = tags
 
 
+def _confirm_patch_seen_lit(rf: RigFixture, can_flash: bool) -> None:
+    """It was flashed at its patched address and a person found it: the patch is right.
+
+    Takes off the `patch_unconfirmed` flag a photographed patch sheet writes.
+    Only for a light that was really flashed; Keep and Skip say nothing about
+    the patch.
+    """
+    if can_flash and is_patch_unconfirmed(rf.tags):
+        rf.tags = with_patch_confirmed(rf.tags)
+
+
 # ---------------------------------------------------------------------------
 # Request bodies
 # ---------------------------------------------------------------------------
@@ -1189,6 +1202,7 @@ async def record_position(
         rf.tags = with_position_source(rf.tags, SOURCE_TAP, confirmed=True)
         # It lit up and the owner pointed at it, so any earlier "never lit" mark is stale.
         _set_no_response_tag(rf, False)
+        _confirm_patch_seen_lit(rf, step.can_flash)
         await db.commit()
 
         step.position_x, step.position_y, step.position_z = x, y, z
@@ -1276,6 +1290,7 @@ async def confirm_as_drawn(
             step.source = SOURCE_CONFIRMED
         if step.can_flash:
             _set_no_response_tag(rf, False)
+        _confirm_patch_seen_lit(rf, step.can_flash)
         await db.commit()
 
         step.unconfirmed = False
@@ -1373,6 +1388,7 @@ async def answer_row_check(
                 rf.tags = with_position_confirmed(rf.tags)
                 # Every light in a fitted row can be lit, and was just seen lit.
                 _set_no_response_tag(rf, False)
+                _confirm_patch_seen_lit(rf, step.can_flash)
         await db.commit()
 
         for step in between:

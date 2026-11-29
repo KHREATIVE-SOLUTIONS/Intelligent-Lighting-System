@@ -25,7 +25,10 @@ What each rig fixture carries in its tags, since the patch has no column for it:
     unmatched_type                      no profile matched; switched off
     address_clash                       shares channels with another; switched off
     patch_unconfirmed                   type and address were read off a photo by
-                                        OCR; nobody has checked them against the sheet
+                                        OCR; nobody has checked them against the sheet.
+                                        Cleared by Confirm (readiness), by editing the
+                                        address, universe or mode, or by flash-and-tap
+                                        seeing it lit at its address
     group:<name>                        a group beyond the one in group_name
     fixture_id:<id>                     the file's own id, when it is not a number
     hang_position:<name>, layer:<name>  where the file says it hangs
@@ -96,6 +99,15 @@ def with_position_source(tags: Optional[List[str]], source: str, confirmed: bool
 def with_position_confirmed(tags: Optional[List[str]]) -> List[str]:
     """The same tags with the unconfirmed flag off and the source left alone."""
     return [tag for tag in (tags or []) if tag != TAG_UNCONFIRMED]
+
+
+def is_patch_unconfirmed(tags: Optional[List[str]]) -> bool:
+    return TAG_PATCH_UNCONFIRMED in (tags or [])
+
+
+def with_patch_confirmed(tags: Optional[List[str]]) -> List[str]:
+    """The same tags with the photo-read patch flag off. A new list (the column is plain JSON)."""
+    return [tag for tag in (tags or []) if tag != TAG_PATCH_UNCONFIRMED]
 
 
 def library_entry(fixture: Fixture) -> Dict[str, Any]:

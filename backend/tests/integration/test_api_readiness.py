@@ -22,7 +22,8 @@ from app.services.venue_import.apply import TAG_UNCONFIRMED, TAG_UNMATCHED, TAG_
 
 SAMPLES = Path(__file__).resolve().parent.parent / "fixtures" / "import"
 CHECK_IDS = [
-    "fixtures", "positions", "addresses", "profiles", "modes", "room", "groups", "carry_over", "export_ma2", "export_mvr",
+    "fixtures", "positions", "addresses", "patch_unconfirmed", "profiles", "modes", "room", "groups", "carry_over",
+    "export_ma2", "export_mvr",
 ]
 SCANNED_ROOM = {"source": "scan", "room": {"width": 12.0, "depth": 10.0, "height": 6.0}}
 
