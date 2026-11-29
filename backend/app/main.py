@@ -18,7 +18,7 @@ from starlette.routing import get_route_path
 from app.api.endpoints import (
     shows, rigs, fixtures, audio, dmx, websocket, effects, training, lfo,
     fixture_library, rig_patching, fixture_test, wizard, templates,
-    rig_import_export, discovery, qr_scanning, demo, auth, rig_identify, genre_check,
+    rig_import_export, discovery, qr_scanning, demo, auth, rig_identify, genre_check, busking,
     venue_import, patch_sheet, room_scan, fixture_position, readiness, stage_plot,
     focus_presets,
     fixture_setup,
@@ -297,6 +297,11 @@ async def lifespan(app: FastAPI):
                 app.state.dmx_controller.output_stage
             )
 
+        # The grand master is the one busking control that survives a restart;
+        # blackout, freeze, colour, flash and strobe all come back off.
+        from app.services.effects.busking_settings import load_grand_master
+        app.state.effects_engine.set_grand_master(load_grand_master())
+
         # Register with API
         set_effects_engine(app.state.effects_engine)
 
@@ -345,7 +350,7 @@ async def lifespan(app: FastAPI):
         async def _broadcast_lighting_state():
             from app.api.endpoints.websocket import (
                 manager, convert_numpy_types, collect_output_frames,
-                engine_output_on_wire, output_status,
+                busking_status, engine_output_on_wire, output_status,
                 primary_dmx_universe, serialize_dmx_frames, set_wire_probe,
             )
             # Both payload builders (this loop and the audio socket) report
@@ -387,6 +392,7 @@ async def lifespan(app: FastAPI):
                         'dmx_universe': primary_universe,
                         'dmx_frames': serialize_dmx_frames(dmx_frames),
                         'output': output_status(ee),
+                        'busking': busking_status(ee),
                         'fixtures': fixture_states,
                         'state': 'auto',
                         'movement': 'auto',
@@ -809,6 +815,7 @@ app.include_router(rigs.router, prefix="/api/rigs", tags=["Rigs"])
 app.include_router(fixtures.router, prefix="/api/fixtures", tags=["Fixtures"])
 app.include_router(audio.router, prefix="/api/audio", tags=["Audio Analysis"])
 app.include_router(dmx.router, prefix="/api/dmx", tags=["DMX Control"])
+app.include_router(busking.router, prefix="/api/busking", tags=["Live Busking"])
 app.include_router(websocket.router, prefix="/ws", tags=["WebSocket"])
 app.include_router(effects.router, prefix="/api", tags=["Effects"])
 app.include_router(training.router, prefix="/api", tags=["Training"])

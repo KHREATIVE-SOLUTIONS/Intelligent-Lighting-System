@@ -10,7 +10,7 @@ import json
 import random
 import math
 from dataclasses import dataclass, asdict
-from typing import List, Set, Dict, Any
+from typing import List, Optional, Set, Dict, Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Request
 from datetime import datetime
 import numpy as np
@@ -316,11 +316,21 @@ def collect_output_frames(engine) -> Dict[int, List[int]]:
     """
     fixtures = engine.fixtures
     master = getattr(engine, 'output_master', 1.0)
+    # The busking overrides, rendered exactly as the engine renders them for
+    # the wire, so a flash or a freeze shows in the 3D view as in the room.
+    states = None
+    busked = getattr(engine, 'busked_states', None)
+    if callable(busked):
+        try:
+            states = busked()
+        except Exception:
+            states = None
     get_frames = getattr(fixtures, 'get_dmx_frames', None)
     frames = None
     if callable(get_frames):
         try:
-            frames = get_frames(master=master)
+            frames = get_frames(master=master, states=states) if states is not None \
+                else get_frames(master=master)
         except TypeError:
             # A stand-in rig with no master argument.
             frames = get_frames()
@@ -371,6 +381,17 @@ def output_status(engine) -> Dict[str, Any]:
         'blackout': bool(getattr(engine, 'blackout_active', False)),
         'on_wire': on_wire,
     }
+
+
+def busking_status(engine) -> Optional[Dict[str, Any]]:
+    """The live busking overrides, for the panel and the 3D view. None without an engine that has them."""
+    status = getattr(engine, 'busking_status', None)
+    if not callable(status):
+        return None
+    try:
+        return status()
+    except Exception:
+        return None
 
 
 def primary_dmx_universe(frames: Dict[int, List[int]]) -> int:
@@ -604,6 +625,7 @@ def update_effects_engine_audio(effects_engine, analysis: dict) -> dict:
         'dmx_universe': primary_universe,
         'dmx_frames': serialize_dmx_frames(dmx_frames),
         'output': output_status(effects_engine),
+        'busking': busking_status(effects_engine),
         'fixtures': fixture_states,
         'state': 'auto' if effects_engine.config.auto_mode else 'manual',
         'movement': active_lfo,  # Show active LFO effect

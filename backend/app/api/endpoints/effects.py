@@ -593,6 +593,9 @@ async def set_grand_master(request: GrandMasterRequest):
     """Set the grand master. It scales intensity only; heads never move."""
     engine = get_effects_engine()
     engine.set_grand_master(request.level)
+    # Saved, so a restart comes back at this level (the busking panel's fader too).
+    from app.services.effects.busking_settings import save_grand_master
+    save_grand_master(engine.grand_master)
     return _master_state(engine)
 
 

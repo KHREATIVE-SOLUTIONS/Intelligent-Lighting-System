@@ -199,6 +199,17 @@ def _repeatable_looks(monkeypatch):
     monkeypatch.setattr(live_library.LibraryChooser, "__init__", seeded_init)
 
 
+@pytest.fixture(autouse=True)
+def _private_busking_settings(monkeypatch, tmp_path):
+    """Setting the grand master saves it. A test must never write that into
+    the real data folder, where the next real boot would come up at it."""
+    from app.services.effects import busking_settings
+
+    monkeypatch.setattr(
+        busking_settings, "settings_path", lambda data_dir=None: tmp_path / "busking.json"
+    )
+
+
 @pytest.fixture(scope="session")
 async def test_engine():
     """Create test database engine."""

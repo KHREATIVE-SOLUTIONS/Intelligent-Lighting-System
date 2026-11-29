@@ -634,35 +634,40 @@ class FixtureGroupManager:
                 patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), []).extend(slots)
         return patch
 
-    def get_dmx_frames(self, master: float = 1.0) -> Dict[int, List[int]]:
+    def get_dmx_frames(self, master: float = 1.0,
+                       states: Optional[Dict[str, Fixture]] = None) -> Dict[int, List[int]]:
         """
         Generate a DMX frame for every universe that holds fixtures.
 
         Args:
             master: Grand master, 0-1, applied to intensity only
+            states: Fixtures to render in place of the live ones (the busking
+                overrides), keyed by id. None renders the live fixtures.
 
         Returns:
             Mapping of universe number to 512-element list of DMX values
         """
         return {
-            universe: self.get_dmx_frame(universe, master=master)
+            universe: self.get_dmx_frame(universe, master=master, states=states)
             for universe in self.get_universes()
         }
 
-    def get_dmx_frame(self, universe: int = 0, master: float = 1.0) -> List[int]:
+    def get_dmx_frame(self, universe: int = 0, master: float = 1.0,
+                      states: Optional[Dict[str, Fixture]] = None) -> List[int]:
         """
         Generate DMX frame from current fixture states.
 
         Args:
             universe: Universe to render
             master: Grand master, 0-1, applied to intensity only
+            states: Fixtures to render in place of the live ones, keyed by id
 
         Returns:
             512-element list of DMX values
         """
         frame = [0] * 512
 
-        for fixture in self.fixtures.values():
+        for fixture in (states if states is not None else self.fixtures).values():
             if fixture.universe != universe:
                 continue
 

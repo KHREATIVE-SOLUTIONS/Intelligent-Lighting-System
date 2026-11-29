@@ -14,11 +14,12 @@ import copy
 import logging
 import math
 import time
-from typing import Dict, List, Optional, Callable, Set, Tuple
+from typing import Any, Dict, List, Optional, Callable, Set, Tuple
 from dataclasses import dataclass
 
 import numpy as np
 
+from .busking import Busking
 from .fixture_groups import (
     Fixture, FixtureGroup, FixtureGroupManager, create_demo_rig, is_strobe_fixture
 )
@@ -479,6 +480,9 @@ class EffectsEngine:
         self._output_stage = None
         self._output_stage_patch_key = None
         self._output_held = False
+        # The operator's live overrides (freeze, colour, flash, strobe and the
+        # faded blackout), applied when a frame is rendered from fixture state.
+        self.busking = Busking()
 
         # Beat tracking
         self.beat_count = 0
@@ -2805,12 +2809,21 @@ class EffectsEngine:
         # With a stage attached the master is applied there, once, to every
         # writer. Applying it here as well would square it.
         master = 1.0 if self._output_stage is not None else self.output_master
+        states = self.busked_states()
         get_frames = getattr(self.fixtures, "get_dmx_frames", None)
         if get_frames is None:
             callback(0, self.fixtures.get_dmx_frame(universe=0, master=master))
             return
 
-        for universe, frame in get_frames(master=master).items():
+        if states is not None:
+            try:
+                frames = get_frames(master=master, states=states)
+            except TypeError:
+                # A stand-in rig that cannot render substitute states.
+                frames = get_frames(master=master)
+        else:
+            frames = get_frames(master=master)
+        for universe, frame in frames.items():
             self._emitted_universes.add(universe)
             callback(universe, frame)
 
@@ -4756,6 +4769,10 @@ class EffectsEngine:
         self._blackout_latched = False
         if self._output_stage is not None:
             self._output_stage.restore()
+        # A busking blackout left set would latch again on the next frame.
+        busking = getattr(self, "busking", None)
+        if busking is not None and busking.blackout:
+            busking.set_blackout(False)
 
     @property
     def blackout_active(self) -> bool:
@@ -4788,6 +4805,73 @@ class EffectsEngine:
         if self._output_stage is not None:
             return self._output_stage.output_master
         return 0.0 if self._blackout_latched else self._grand_master
+
+    # === Live busking ===
+
+    def busking_flash_limit_hz(self) -> float:
+        """The flash rate the venue allows now: the stage's, or the engine's own cap."""
+        stage = self._output_stage
+        if stage is not None:
+            return float(stage.flash_limit_hz)
+        allowed, cap = self.flash_policy()
+        return cap if allowed else min(cap, 3.0)
+
+    def busked_states(self, now: Optional[float] = None):
+        """The fixtures to render this frame with the busking overrides in, or None.
+
+        Both the DMX emit and the 3D preview render through here, so the room
+        and the picture agree. It also finishes a busking blackout: once its
+        fade is down, the existing latch takes over and holds every writer dark.
+        """
+        busking = self.busking
+        if busking.blackout_faded(now) and not self.blackout_active:
+            self._blackout_latched = True
+            if self._output_stage is not None:
+                self._output_stage.blackout()
+        return busking.apply(self.fixtures, now=now, flash_limit_hz=self.busking_flash_limit_hz())
+
+    def busking_blackout(self, active: bool, now: Optional[float] = None) -> None:
+        """Blackout with a fade: out over 0.2 s, then latched; released, back in over 0.2 s.
+
+        The latch is the same one the master panel's instant blackout uses, so
+        whichever was pressed, either releases it.
+        """
+        busking = self.busking
+        if active:
+            busking.set_blackout(True, now=now)
+            # A blackout already latched elsewhere is already dark.
+            if self.blackout_active:
+                busking.set_blackout(True, now=now, from_level=0.0)
+            self.busked_states(now)
+            return
+        was_dark = self.blackout_active and busking.blackout_level(now) >= 1.0
+        self.restore()
+        # Released from an instant blackout the busking fade never saw: fade
+        # in from dark rather than snap.
+        busking.set_blackout(False, now=now, from_level=0.0 if was_dark else None)
+
+    def busking_freeze(self, active: bool, now: Optional[float] = None) -> None:
+        self.busking.set_freeze(active, self.fixtures.fixtures, now=now)
+
+    def busking_status(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """Every override's state, the grand master, and what the panel offers."""
+        from .busking import PALETTE, group_choices
+
+        status = self.busking.status(now=now, flash_limit_hz=self.busking_flash_limit_hz())
+        # The latch is shared with the master panel's instant blackout.
+        status['blackout']['latched'] = bool(self.blackout_active)
+        status['blackout']['active'] = bool(status['blackout']['active'] or self.blackout_active)
+        if self.blackout_active and not self.busking.blackout:
+            status['blackout']['level'] = 0.0
+        status['grand_master'] = float(self.grand_master)
+        status['grand_master_percent'] = int(round(self.grand_master * 100))
+        status['palette'] = [dict(entry) for entry in PALETTE]
+        status['groups'] = group_choices(self.fixtures)
+        status['any_active'] = bool(
+            status['blackout']['active'] or status['freeze']['active']
+            or status['colour']['active'] or status['flash']['active']
+            or status['strobe']['active'])
+        return status
 
     def _zero_dimmers(self):
         for fixture in self.fixtures.fixtures.values():
