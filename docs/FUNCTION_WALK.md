@@ -303,6 +303,48 @@ Stop. A light sitting on top of another patched fixture's channels is not found 
 addresses are not tried): re-address the other fixture first, or check its address on the
 unit.
 
+## From the 3D view
+
+At a new venue you look at the light, not at a list. In the 3D preview of a saved rig
+(`/rigs/{id}/visualizer`, or the live view while a patched rig is on), **click or tap a
+fixture** to open its card. It shows the name, the model and type, `universe.address`, the
+mode, and the latest walk in plain words: passed, failed, no response, not walked, walked
+with every step skipped, or stale (re-addressed or re-moded since the walk, walk it again).
+It is read from the same summary the handoff pack and readiness use
+(`GET /function-walk/summary`), when the view opens and again whenever a card opens. Nothing
+polls. Until the summary has been read the card says "reading…", or "could not be read" if
+the read failed, and offers no fix.
+
+The card's buttons open what already exists. Nothing new is sent:
+
+| Button | Shown when | Opens |
+|---|---|---|
+| **Identify** | always | The fixture test's identify (`POST /rigs/{id}/fixtures/{fid}/test`, `test_type=identify`), the same request the fixture test panel sends. It gives 3 s of white on that light and then zeroes it, through the same DMX controller and output stage as the flash-and-tap flash, and well inside that flash's 90 s limit. If the box refuses (no mode assigned, for example), its reason is shown on the card. |
+| **Walk this fixture** | always | This walk panel, on that light. Press Start to light it. |
+| **Find address** | failed or no response | The Find address dialog on that light. |
+| **Check DMX mode** | failed | The Check DMX mode dialog on that light. |
+
+A stale walk offers only Walk this fixture: its old answer no longer counts, so walk it again
+before fixing anything. After any of these closes, the rig and the walk are read again, so
+the card and the overlay show the new address, mode and result. Escape, the close button,
+or a click on empty space in the view closes the card. Escape is left to a dialog while one
+is open on top. Dragging to turn the camera does not count as a click. In **Move fixtures**
+mode a click is the drag layer's, so no card opens. The demo rig has no walks: its card
+only describes the light.
+
+**Walk status** (a toggle in the view's toolbar, off by default, saved rigs only) draws a
+see-through shell round each housing in the colour of its walk: green passed, red failed,
+amber no response, grey not walked (and all skipped), dim grey stale. A legend sits in the
+corner. The shells are one instanced mesh with a per-instance colour and one unlit material,
+mounted only while the toggle is on. The fixtures' own materials, lenses and beams are not
+touched, so the beams still show only what the console sends, and toggling sends nothing.
+
+Opening a card or toggling the overlay sends no DMX. A click is tested in plain arithmetic
+against one point per fixture (`previs/fixturePick.ts`); the fixtures have no pointer
+handlers to raycast on every move. Code: `FixtureActions3d.tsx`, `FixtureCard3d.tsx`, and
+in `previs/`: `walkTint.ts`, `WalkStatusMarkers.tsx`, `FixturePicker.tsx`,
+`fixtureCardStore.ts` and `useWalkStatuses.ts`.
+
 ## API
 
 All routes are under `/api` and need an operator token.
