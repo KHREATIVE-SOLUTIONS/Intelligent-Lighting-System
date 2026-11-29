@@ -10,6 +10,13 @@ dialog. One press, no confirm step.
 - The pack is built from the rig as it is at that moment. It **reads only**:
   nothing in the rig changes, nothing is written to disk on the server, and
   nothing is sent to a device or a console.
+- Under the button, the **function walk** summary line the pack carries
+  ("Walked 30 of 36, 1 failed, 5 not walked", or "No function walk was done on
+  this rig."), in the warning colour when a fixture failed or a walk is stale.
+  **Open function walk** opens the whole-rig walk (in the rig builder it closes
+  Readiness and opens the walk panel; elsewhere it goes to the builder with
+  `?walk=rig`). Nothing is lit until Start is pressed there. If the summary does
+  not load, the line is left out; the download is never held up.
 
 API: `GET /api/rigs/{rig_id}/handoff-pack` answers `application/zip`, named
 `<rig>_handoff_pack.zip`; 404 for an unknown rig. The printable patch sheet
@@ -20,10 +27,12 @@ alone: `GET /api/rigs/{rig_id}/patch-sheet` (see below). Code:
 
 | File | What it is |
 | --- | --- |
-| `README.txt` | What each file is, which positions are guessed or missing, every **Fail** check, any missing file and why, and the export notes. Read it first. |
+| `README.txt` | What each file is, which positions are guessed or missing, every **Fail** check, the **FUNCTION WALK** summary line with every failed or stale fixture, any missing file and why, and the export notes. Read it first. |
 | `patch.csv` | One row per fixture (columns below). |
 | `groups.csv` | `group`, `fixture_ids`: every group, its fixture ids in patch order, space separated. |
 | `readiness.md` | The readiness report in words, worst first, with the time it was read (UTC). |
+| `function-walk.md` | The function walk (below): the summary line, then one line per fixture. |
+| `function-walk.csv` | The function walk, one row per fixture per step (columns below). |
 | `patch-sheet.html` | The printable patch sheet (below), the same page **Open printable patch sheet** shows. |
 | `<rig>_ma2.xml` | grandMA2 fixture layer XML, the same bytes as `.../export/ma2-xml`. |
 | `<rig>_ma2_script.txt` | grandMA2 command-line script, the same bytes as `.../export/ma2-macro`. |
@@ -47,6 +56,41 @@ defaults (no "(position unconfirmed)" in names, groups from 1, notes on). See
 | `position` | `confirmed` (read from a file, or confirmed by a person), `guessed` (a layout guessed it and nobody has checked), or `none` (never placed). |
 | `groups` | Every group it is in, the patch-sheet group first, separated by `; `. |
 | `rig_fixture_id` | This system's own row id, the id the readiness API names. |
+
+## Function walk
+
+The pack carries each fixture's last [function walk](FUNCTION_WALK.md), read
+from the saved results (`rigs.function_walks`); building the pack lights and
+sends nothing. README.txt, `function-walk.md`, `function-walk.csv` and the
+patch sheet's **Function walk** section all read the same summary
+(`backend/app/services/fixture_test/walk_report.py`), so they agree.
+
+- **Summary line:** "Walked X of Y, N failed, M not walked", plus "K stale
+  (re-patched since the walk, walk again)" when any walk is stale. X and N count
+  only walks that still count. A rig with no saved walk says **No function walk
+  was done on this rig.** in each place, with no table.
+- **Per fixture** (console fixture id and name): **PASS** (with "(n step(s)
+  skipped)" when some were skipped), **FAIL:** each failed step with its note
+  in brackets, **SKIPPED** (every step skipped), or **NOT WALKED**; the
+  universe (from 1), address and mode it was walked on; when (UTC).
+- **STALE:** the fixture was re-addressed or its mode changed since the walk:
+  the same rule readiness uses. The line says "STALE: re-patched since the walk
+  (now universe U address A, mode M); this result does not count, walk it
+  again", and the result is not counted as walked or failed. The mode it was
+  walked in is named from the fixture library; a mode no longer there goes by
+  its id.
+
+`function-walk.csv` columns: `fixture_id` (console id), `name`, `group`,
+`universe` (from 1), `address`, `mode` (as patched now), `result` (pass, fail,
+skipped, not walked), `stale` (yes, no, blank if never walked), `walked_at`,
+`walked_on_universe` (from 1), `walked_on_address`, `walked_in_mode`, `step`,
+`step_result`, `note`, `rig_fixture_id`. A fixture never walked gets one row
+with `step_result` "not walked". Cells that start with `=`, `+`, `-` or `@` get a
+leading `'`. The walk panel's own **Download CSV** keeps its columns and the
+rig's universes (from 0); this one counts from 1, as the rest of the pack.
+
+If the results cannot be read, the two walk files are left out and named
+under **MISSING FILES**; the README's FUNCTION WALK section says so too.
 
 ## Printable patch sheet
 
@@ -74,9 +118,12 @@ HTML-escaped. 404 for an unknown rig. Reads only. Code:
 - **Groups:** every group, its fixture count and console fixture ids.
 - **Readiness:** the overall status and each Fail and Warn check in words,
   worst first, with its console fixture ids. OK checks are left out.
+- **Function walk:** the summary line, then (once anything is walked) a table:
+  console fixture id, name, result, walked on, walked at, and since the walk
+  (`unchanged`, or the **STALE** marker). Failed and stale results are bold.
 
-`?universe=N` (from 1) prints that universe's table only; the summary, groups
-and readiness still describe the whole rig. A universe with no fixtures says
+`?universe=N` (from 1) prints that universe's table only; the summary, groups,
+readiness and function walk still describe the whole rig. A universe with no fixtures says
 "No fixtures in universe N."; 0 or less is a 422.
 
 The rows are the same ones `patch.csv` holds (`patch_rows()` works both out),

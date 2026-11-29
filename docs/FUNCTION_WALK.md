@@ -147,6 +147,21 @@ Note. A light never walked gets one row that reads "not walked". A cell that sta
 `+`, `-` or `@` gets a leading `'`, so a spreadsheet shows a note as text and never runs it as
 a formula. The file is fetched with the operator's token, like every walk route.
 
+The summary also gives, per light, `outcome` (pass, fail, skipped, not walked), `stale` and
+`taken_on` (the universe, address and mode id it was walked on), and for the rig `total`,
+`not_walked`, `stale`, `failed_fixtures` and `line` ("Walked X of Y, N failed, M not walked",
+plus how many are stale; or "No function walk was done on this rig.").
+
+### In the venue handoff pack
+
+The [handoff pack](HANDOFF_PACK.md#function-walk) carries the walk: a FUNCTION WALK section
+in README.txt (the line, then every failed or stale light), `function-walk.md` (one line per
+light), `function-walk.csv` (one row per light per step, console fixture ids, universes from
+1, the patch it was walked on) and a Function walk section on the printable patch sheet. A
+walk taken before the light was re-patched is shown and marked **STALE**, and does not count,
+by the same rule readiness uses. The pack only reads the saved results. Next to **Download
+handoff pack** the summary line shows with **Open function walk**.
+
 Readiness has a **Function walk** check. It warns, naming the fixtures and the functions
 that failed for the patch as it is now, and suggests checking that the DMX mode set on each
 unit matches the mode in the patch, then walking it again. With nothing walked, or nothing
@@ -169,6 +184,7 @@ All routes are under `/api` and need an operator token.
 | WS | `/ws/function-walk/{rig}?walk_id=&token=` | liveness: closing it stops the walk |
 
 Code: `backend/app/services/fixture_test/function_walk.py` (steps, runner, release),
+`backend/app/services/fixture_test/walk_report.py` (the summary, CSV and handoff words),
 `backend/app/api/endpoints/function_walk.py`, `backend/app/services/rig/readiness.py`
 (`check_function_walk`), `frontend/src/components/rig/FunctionWalkPanel.tsx`.
 Tests: `backend/tests/integration/test_function_walk.py`,
