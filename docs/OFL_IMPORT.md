@@ -9,6 +9,9 @@ the file you supply. Nothing is sent to or fetched from the internet.
 > them from the rig editor's library picker instead. Use file
 > import for fixtures that were added to OFL after the bundled snapshot was made, or
 > for a definition you have written or edited yourself.
+>
+> If you have the fixture's `.gdtf` file, use **Import GDTF fixture** next to it.
+> See [GDTF_IMPORT.md](GDTF_IMPORT.md).
 
 ## 1. Get the OFL file
 
