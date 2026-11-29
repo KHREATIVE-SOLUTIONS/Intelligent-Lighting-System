@@ -56,6 +56,7 @@ from app.services.venue_import.apply import (
     with_position_confirmed,
     with_position_source,
 )
+from app.services.fixture_test.function_walk import walk_runner
 from app.services.fixture_test.setup_check import (
     ShowSuspension,
     setup_hold,
@@ -1088,6 +1089,7 @@ async def start_walkthrough(
     for existing in list(_sessions.values()):
         await _end_session(existing, service)
     await setup_hold.release(service)
+    await walk_runner.stop(service, reason="taken")
 
     session = _Session(
         session_id=uuid.uuid4().hex,

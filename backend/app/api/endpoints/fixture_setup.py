@@ -35,6 +35,7 @@ from app.db.database import get_db
 from app.models.fixture import FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.services.fixture_test import setup_check
+from app.services.fixture_test.function_walk import walk_runner
 from app.services.fixture_test.setup_check import setup_hold
 
 logger = logging.getLogger(__name__)
@@ -228,6 +229,8 @@ async def show_look(
     # A walkthrough owns the wire while it runs; it lets go before this takes it.
     for session in list(rig_identify._sessions.values()):
         await rig_identify._end_session(session, service)
+    # So does a function walk.
+    await walk_runner.stop(service, reason="taken")
 
     await setup_hold.show(
         service, request.app.state,

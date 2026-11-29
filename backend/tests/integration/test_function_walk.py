@@ -1,0 +1,644 @@
+"""
+Fixture Function Walk
+=====================
+
+A walk steps one fixture (or a group, in turn) through every function its
+patched DMX mode has, and the operator says Pass, Fail or Skip to each. For
+that to be worth having:
+
+- the steps come from the profile and the patched mode, and a function the
+  mode does not have is not a step;
+- every value reaches the wire through the output stage (grand master and
+  blackout still win), and the strobe step never flashes faster than the
+  flash limit;
+- the fixture goes back to the show however the walk ends: stopped, finished,
+  socket closed, /test/stop, or two minutes with no answer;
+- what the operator answered is kept with the patch it was about, and
+  readiness warns about a fixture with a failed function.
+
+No socket is opened: the controller is given a recorder and its transmitter
+is stepped by hand.
+"""
+
+import asyncio
+
+import numpy as np
+import pytest
+from httpx import AsyncClient
+
+from app.api.endpoints import function_walk as walk_endpoints
+from app.main import app
+from app.services.dmx.dmx_controller import DMXController
+from app.services.fixture_test import function_walk as fw
+from app.services.fixture_test.fixture_test_service import FixtureTestService
+from app.services.fixture_test.function_walk import walk_runner
+from app.services.fixture_test.setup_check import setup_hold
+
+WALK_PATHS = [
+    ("POST", "/api/rigs/1/function-walk/start"),
+    ("GET", "/api/rigs/1/function-walk"),
+    ("POST", "/api/rigs/1/function-walk/mark"),
+    ("POST", "/api/rigs/1/function-walk/back"),
+    ("POST", "/api/rigs/1/function-walk/next"),
+    ("POST", "/api/rigs/1/function-walk/stop"),
+    ("GET", "/api/rigs/1/function-walk/results"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Profiles
+# ---------------------------------------------------------------------------
+
+def ch(number, ctype, **extra):
+    return {"channel_number": number, "channel_type": ctype, "name": ctype.title(), **extra}
+
+
+RGB_WASH = [
+    ch(1, "dimmer"), ch(2, "red"), ch(3, "green"), ch(4, "blue"), ch(5, "white"),
+    ch(6, "strobe", value_ranges=[
+        {"name": "No strobe", "min_value": 0, "max_value": 9},
+        {"name": "Strobe 1Hz-20Hz", "min_value": 10, "max_value": 255},
+    ]),
+    ch(7, "zoom"),
+]
+
+SPOT = [
+    ch(1, "pan"), ch(2, "pan_fine", is_fine=True), ch(3, "tilt"), ch(4, "tilt_fine", is_fine=True),
+    ch(5, "dimmer"),
+    ch(6, "shutter", value_ranges=[
+        {"name": "Closed", "min_value": 0, "max_value": 9},
+        {"name": "Open", "min_value": 10, "max_value": 19},
+        {"name": "Strobe slow-fast", "min_value": 20, "max_value": 255},
+    ]),
+    ch(7, "color_wheel", value_ranges=[
+        {"name": "Open", "min_value": 0, "max_value": 9},
+        {"name": "Red", "min_value": 10, "max_value": 19},
+        {"name": "Blue", "min_value": 20, "max_value": 29},
+        {"name": "Rotation CW", "min_value": 128, "max_value": 255},
+    ]),
+    ch(8, "gobo", value_ranges=[
+        {"name": "Open", "min_value": 0, "max_value": 9},
+        {"name": "Gobo 1", "min_value": 10, "max_value": 19},
+        {"name": "Gobo 2", "min_value": 20, "max_value": 29},
+        {"name": "Gobo shake", "min_value": 64, "max_value": 127},
+    ]),
+    ch(9, "focus"),
+]
+
+DIMMER_ONLY = [ch(1, "dimmer")]
+
+
+def steps_for(channels, count=None, level=255, **policy):
+    service = FixtureTestService(None)
+    ch_map = service._build_channel_map(channels)
+    return fw.build_steps(channels, ch_map, count or len(channels), level, **policy)
+
+
+def profile(model, channels, fixture_type="wash"):
+    return {
+        "manufacturer": "Walk Test", "model": model, "fixture_type": fixture_type,
+        "modes": [{"name": f"{len(channels)}ch", "channel_count": len(channels), "channels": channels}],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Test rig
+# ---------------------------------------------------------------------------
+
+class Recorder:
+    def __init__(self):
+        self.packets = []
+
+    def sendto(self, packet, target):
+        universe = packet[14] | (packet[15] << 8)
+        self.packets.append((universe, np.frombuffer(bytes(packet[18:]), dtype=np.uint8)))
+
+    def last(self, universe=0):
+        return [data for u, data in self.packets if u == universe][-1]
+
+    def close(self):
+        pass
+
+
+class FakeEngine:
+    def __init__(self, callback):
+        self._dmx_callback = callback
+
+    def set_dmx_callback(self, callback):
+        self._dmx_callback = callback
+
+
+def _reset_runner():
+    walk = walk_runner.current
+    if walk is not None and walk.task is not None and not walk.task.done():
+        walk.task.cancel()
+    walk_runner.current = None
+    walk_runner._lock = None
+
+
+@pytest.fixture
+def dmx_state():
+    from app.api.endpoints import fixture_test as fixture_test_module
+    from app.api.endpoints import rig_identify as identify_module
+
+    controller = DMXController()
+    controller.config.ip_address = "127.0.0.1"
+    controller.config.broadcast = False
+    controller.socket = Recorder()
+    controller.is_connected = True
+    controller.output_stage.set_flash_policy(True, 3.0)
+
+    previous_dmx = getattr(app.state, "dmx_controller", None)
+    previous_engine = getattr(app.state, "effects_engine", None)
+    previous_service = fixture_test_module._test_service
+    app.state.dmx_controller = controller
+    app.state.effects_engine = None
+    fixture_test_module._test_service = None
+    identify_module._sessions.clear()
+    setup_hold.current = None
+    setup_hold._lock = None
+    _reset_runner()
+
+    yield controller
+
+    _reset_runner()
+    hold = setup_hold.current
+    if hold is not None and hold.task is not None and not hold.task.done():
+        hold.task.cancel()
+    setup_hold.current = None
+    setup_hold._lock = None
+    identify_module._sessions.clear()
+    controller.is_connected = False
+    fixture_test_module._test_service = previous_service
+    if previous_dmx is None:
+        delattr(app.state, "dmx_controller")
+    else:
+        app.state.dmx_controller = previous_dmx
+    if previous_engine is None:
+        if hasattr(app.state, "effects_engine"):
+            delattr(app.state, "effects_engine")
+    else:
+        app.state.effects_engine = previous_engine
+
+
+async def _rig(client, sample_rig_data, channels=RGB_WASH, count=1, group=None, model="Wash"):
+    rig = await client.post("/api/rigs/", json=sample_rig_data)
+    assert rig.status_code == 201, rig.text
+    rig_id = rig.json()["id"]
+    made = await client.post("/api/fixtures/", json=profile(model, channels))
+    assert made.status_code in (200, 201), made.text
+    body = made.json()
+    ids = []
+    for index in range(count):
+        added = await client.post(f"/api/rigs/{rig_id}/fixtures", json={
+            "fixture_id": body["id"], "mode_id": body["modes"][0]["id"],
+            "name": f"{model} {index + 1}", "universe": 0, "dmx_address": 1 + index * 20,
+            "group_name": group,
+        })
+        assert added.status_code == 201, added.text
+        ids.append(added.json()["id"])
+    return rig_id, ids
+
+
+async def _start(client, rig_id, **body):
+    response = await client.post(f"/api/rigs/{rig_id}/function-walk/start", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["walk"]
+
+
+async def _goto(client, rig_id, key):
+    state = (await client.get(f"/api/rigs/{rig_id}/function-walk")).json()["walk"]
+    for _ in range(40):
+        if state["step"] and state["step"]["key"] == key:
+            return state
+        state = (await client.post(f"/api/rigs/{rig_id}/function-walk/next")).json()["walk"]
+    raise AssertionError(f"never reached step {key}")
+
+
+def _slots(controller, address=1, count=10, universe=0):
+    return list(controller.get_universe(universe).data[address - 1:address - 1 + count])
+
+
+def _settle(controller, seconds=1.0, fps=40, start=100.0):
+    now = start
+    for _ in range(int(seconds * fps)):
+        controller._transmit_frame(now)
+        now += 1.0 / fps
+    return controller.socket.last()
+
+
+# ---------------------------------------------------------------------------
+# Steps come from the patched mode
+# ---------------------------------------------------------------------------
+
+
+def test_an_rgb_wash_walks_intensity_each_colour_its_strobe_and_zoom():
+    steps, left_out = steps_for(RGB_WASH, strobe_allowed=True, flash_limit_hz=3.0)
+    assert [s.key for s in steps] == [
+        "intensity_full", "intensity_low", "colour_red", "colour_green", "colour_blue",
+        "colour_white", "strobe", "zoom"]
+    assert left_out == []
+    by_key = {s.key: s for s in steps}
+    # Red alone: one emitter lit, the dimmer up.
+    assert [by_key["colour_red"].values[i] for i in range(5)] == [255, 255, 0, 0, 0]
+    assert "red" in by_key["colour_red"].expect
+    low = by_key["intensity_low"].values
+    assert 0 < low[0] < 128, "the low step is not low"
+    # The strobe channel rests at "No strobe" in every other step.
+    assert all(s.values[5] == 0 for s in steps if s.key != "strobe")
+    # Zoom moves; colours do not.
+    assert by_key["zoom"].moving and not by_key["colour_red"].moving
+    assert by_key["zoom"].values_at(0)[6] != by_key["zoom"].values_at(2.0)[6]
+
+
+def test_a_colour_wheel_spot_walks_named_slots_gobos_shutter_movement_and_focus():
+    steps, left_out = steps_for(SPOT, strobe_allowed=True, flash_limit_hz=3.0)
+    keys = [s.key for s in steps]
+    assert keys == [
+        "intensity_full", "intensity_low", "colour_wheel_1", "colour_wheel_2", "colour_wheel_3",
+        "shutter", "strobe", "pan_sweep", "tilt_sweep", "gobo_1", "gobo_2", "focus"]
+    by_key = {s.key: s for s in steps}
+    # No RGB step on a wheel fixture, and no step for the wheel's rotation range.
+    assert not any(k.startswith("colour_red") for k in keys)
+    assert by_key["colour_wheel_2"].title == "Colour wheel: Red"
+    assert by_key["colour_wheel_2"].values[6] == 14
+    assert by_key["gobo_2"].values[7] == 24
+    # Every step has the shutter open (not strobing) unless it is the shutter or strobe step.
+    assert all(s.values[5] == 14 for s in steps)
+    # Pan and tilt rest at the middle of their travel and the sweep is gentle.
+    assert by_key["intensity_full"].values[0] == 128 and by_key["intensity_full"].values[2] == 128
+    pan = [by_key["pan_sweep"].values_at(t / 20)[0] for t in range(0, 400)]
+    assert 128 - fw.PAN_SWEEP_AMPLITUDE <= min(pan) < 128 < max(pan) <= 128 + fw.PAN_SWEEP_AMPLITUDE
+    assert max(abs(a - b) for a, b in zip(pan, pan[1:])) <= 2, "the pan sweep jumps"
+    # The shutter step closes and opens; the strobe step (an unrated strobe) pulses the dimmer.
+    assert {by_key["shutter"].values_at(t)[5] for t in (0.5, 2.5)} == {14, 0}
+    assert by_key["strobe"].title == "Strobe (slow pulse)"
+    assert {by_key["strobe"].values_at(t)[4] for t in (0.2, 0.7)} == {255, 0}
+    assert left_out == []
+
+
+def test_a_dimmer_only_fixture_walks_intensity_only():
+    steps, left_out = steps_for(DIMMER_ONLY)
+    assert [s.key for s in steps] == ["intensity_full", "intensity_low"]
+    assert steps[0].values == {0: 255} and steps[1].values[0] < 255
+
+
+def test_a_mode_with_nothing_to_light_has_no_steps_and_says_why():
+    steps, left_out = steps_for([])
+    assert steps == [] and "no DMX mode" in left_out[0]["reason"]
+    steps, left_out = steps_for([ch(1, "pan"), ch(2, "tilt")])
+    assert steps == [] and "cannot turn it on" in left_out[0]["reason"]
+
+
+def test_strobes_switched_off_leave_the_strobe_step_out():
+    steps, left_out = steps_for(RGB_WASH, strobe_allowed=False, flash_limit_hz=3.0)
+    assert "strobe" not in [s.key for s in steps]
+    assert left_out[0]["function"] == "strobe" and "switched off" in left_out[0]["reason"]
+    steps, left_out = steps_for(RGB_WASH, strobe_allowed=True, flash_limit_hz=0.0)
+    assert "strobe" not in [s.key for s in steps] and "zero" in left_out[0]["reason"]
+
+
+def test_the_strobe_step_never_asks_for_more_than_the_flash_limit():
+    # Rated 1-20 Hz: held at its slowest byte when 1 Hz fits under the limit.
+    steps, _ = steps_for(RGB_WASH, strobe_allowed=True, flash_limit_hz=3.0)
+    strobe = next(s for s in steps if s.key == "strobe")
+    assert strobe.values[5] == 10 and not strobe.moving
+    # A limit under its slowest rate: the fixture's own strobe is not used.
+    steps, _ = steps_for(RGB_WASH, strobe_allowed=True, flash_limit_hz=0.5)
+    strobe = next(s for s in steps if s.key == "strobe")
+    assert strobe.values[5] == 0, "the fixture's own strobe was asked for faster than the limit"
+    [pulse] = strobe.motions
+    assert pulse.period >= 1 / 0.5
+
+
+# ---------------------------------------------------------------------------
+# Reachable, operator only
+# ---------------------------------------------------------------------------
+
+
+def test_the_walk_routes_are_registered():
+    registered = {route.path for route in app.routes}
+    for _, path in WALK_PATHS:
+        assert path.replace("/rigs/1", "/rigs/{rig_id}") in registered
+    assert "/api/rigs/{rig_id}/function-walk/ws" in registered
+
+
+@pytest.mark.parametrize("method,path", WALK_PATHS)
+async def test_walk_routes_require_an_operator(unauthenticated_client: AsyncClient, method, path):
+    response = await unauthenticated_client.request(method, path, json={})
+    assert response.status_code == 401, f"{method} {path} answered {response.status_code}"
+
+
+# ---------------------------------------------------------------------------
+# Output: through the stage, one fixture
+# ---------------------------------------------------------------------------
+
+
+async def test_every_step_reaches_the_wire_through_the_output_stage(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data, count=2)
+    walk = await _start(client, rig_id, fixture_id=ids[0])
+    assert walk["step"]["key"] == "intensity_full" and walk["total_steps"] == 8
+    assert walk["step"]["expect"]
+
+    frame = _settle(dmx_state)
+    assert list(frame[:5]) == [255, 255, 255, 255, 255]
+    assert not frame[20:30].any(), "the other fixture lit as well"
+
+    dmx_state.output_stage.set_master(0.5)
+    assert _settle(dmx_state, start=200.0)[0] == 127, "the walk is not under the grand master"
+    dmx_state.output_stage.set_master(1.0)
+
+    walk = (await client.post(f"/api/rigs/{rig_id}/function-walk/mark", json={"result": "pass"})).json()["walk"]
+    assert walk["step"]["key"] == "intensity_low"
+    walk = (await client.post(f"/api/rigs/{rig_id}/function-walk/mark", json={"result": "pass"})).json()["walk"]
+    assert walk["step"]["key"] == "colour_red"
+    frame = _settle(dmx_state, start=300.0)
+    assert list(frame[:5]) == [255, 255, 0, 0, 0]
+
+    dmx_state.output_stage.blackout()
+    assert not _settle(dmx_state, 0.1, start=400.0)[:10].any(), "the walk lit through a blackout"
+    state = (await client.get(f"/api/rigs/{rig_id}/function-walk")).json()
+    assert "lackout" in state["output_blocked_reason"]
+
+
+async def test_a_blackout_refuses_to_start_a_walk(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    dmx_state.output_stage.blackout()
+    refused = await client.post(f"/api/rigs/{rig_id}/function-walk/start", json={"fixture_id": ids[0]})
+    assert refused.status_code == 409 and "lackout" in refused.json()["detail"]
+    assert walk_runner.current is None
+
+
+async def test_the_strobe_step_on_the_wire_stays_under_the_flash_limit(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    """An unrated strobe is pulsed in software. Stepped by hand on the walk's
+    own clock, the wire may not flash more often than the limit allows."""
+    dmx_state.output_stage.set_flash_policy(True, 2.0)
+    rig_id, ids = await _rig(client, sample_rig_data, channels=SPOT, model="Spot")
+    await _start(client, rig_id, fixture_id=ids[0])
+    await _goto(client, rig_id, "strobe")
+    walk = walk_runner.current
+    from app.api.endpoints import fixture_test as fixture_test_module
+    service = fixture_test_module._test_service
+
+    fps, seconds = 40, 6.0
+    dimmer = []
+    for i in range(int(seconds * fps)):
+        t = i / fps
+        await walk_runner._write(service, walk, now=walk.step_started + t)
+        dmx_state._transmit_frame(1000.0 + t)
+        dimmer.append(int(dmx_state.socket.last()[4]))
+    rises = sum(1 for a, b in zip(dimmer, dimmer[1:]) if b - a > 0.18 * 255)
+    assert rises >= 3, "the strobe step did not flash at all"
+    assert rises <= int(dmx_state.output_stage.flash_limit_hz * seconds) + 1
+    assert rises <= int(fw.PULSE_MAX_HZ * seconds) + 1
+
+
+# ---------------------------------------------------------------------------
+# The fixture always goes back
+# ---------------------------------------------------------------------------
+
+
+async def test_stop_gives_the_fixture_and_the_room_back(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    house = dmx_state.get_universe(0)
+    house.set_channel(401, 200)
+    house.set_channel(1, 90)
+
+    await _start(client, rig_id, fixture_id=ids[0])
+    assert engine._dmx_callback is None, "dark mode left the show repainting over the walk"
+    assert _slots(dmx_state)[0] == 255 and dmx_state.get_universe(0).data[400] == 0
+
+    stopped = (await client.post(f"/api/rigs/{rig_id}/function-walk/stop")).json()
+    assert stopped["stopped"] is True and stopped["walk"] is None
+    assert stopped["summary"]["status"] == "released"
+    assert engine._dmx_callback == dmx_state.write_universe
+    assert dmx_state.get_universe(0).data[400] == 200 and dmx_state.get_universe(0).data[0] == 90
+    again = (await client.post(f"/api/rigs/{rig_id}/function-walk/stop")).json()
+    assert again["stopped"] is False
+
+
+async def test_keeping_the_rest_of_the_show_overlays_only_the_walked_fixture(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data, count=2)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    dmx_state.get_universe(0).data = [33] * 512
+
+    walk = await _start(client, rig_id, fixture_id=ids[0], others="current")
+    assert walk["others"] == "current"
+    assert engine._dmx_callback is not None and engine._dmx_callback != dmx_state.write_universe
+    # The show's next frame: everything it says, except the walked fixture.
+    engine._dmx_callback(0, [77] * 512)
+    data = dmx_state.get_universe(0).data
+    assert data[:5] == [255] * 5 and data[20:30] == [77] * 10 and data[400] == 77
+
+    dmx_state.output_stage.set_master(0.5)
+    assert _settle(dmx_state)[0] == 127, "the overlay is not under the grand master"
+
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+    assert engine._dmx_callback == dmx_state.write_universe
+    assert dmx_state.get_universe(0).data[:7] == [33] * 7, "the fixture's own levels were not put back"
+
+
+async def test_old_test_stop_route_releases_a_walk(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    await _start(client, rig_id, fixture_id=ids[0])
+    stopped = await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[0]}/test/stop")
+    assert stopped.status_code == 200, stopped.text
+    await asyncio.sleep(0.05)
+    assert max(_slots(dmx_state)) == 0 and engine._dmx_callback == dmx_state.write_universe
+    assert walk_runner.current.status == "released"
+
+
+async def test_two_minutes_with_no_answer_lets_go(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    engine = FakeEngine(dmx_state.write_universe)
+    app.state.effects_engine = engine
+    monkeypatch.setattr(fw, "TICK_S", 0.02)
+    monkeypatch.setattr(fw, "IDLE_TIMEOUT_S", 0.15)
+
+    await _start(client, rig_id, fixture_id=ids[0])
+    # Reading the step is not an answer: it must not keep the light up.
+    for _ in range(6):
+        await asyncio.sleep(0.06)
+        await client.get(f"/api/rigs/{rig_id}/function-walk")
+    assert max(_slots(dmx_state)) == 0, "the fixture is still lit with nobody answering"
+    assert engine._dmx_callback == dmx_state.write_universe
+    state = (await client.get(f"/api/rigs/{rig_id}/function-walk")).json()["walk"]
+    assert state["status"] == "released" and state["released_reason"] == "idle"
+    late = await client.post(f"/api/rigs/{rig_id}/function-walk/mark", json={"result": "pass"})
+    assert late.status_code == 409 and "two minutes" in late.json()["detail"]
+
+
+async def test_answers_keep_the_walk_alive(client: AsyncClient, sample_rig_data, dmx_state, monkeypatch):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    monkeypatch.setattr(fw, "TICK_S", 0.02)
+    monkeypatch.setattr(fw, "IDLE_TIMEOUT_S", 0.2)
+    await _start(client, rig_id, fixture_id=ids[0])
+    for _ in range(3):
+        await asyncio.sleep(0.1)
+        await client.post(f"/api/rigs/{rig_id}/function-walk/back")
+    assert walk_runner.current.status == "running"
+
+
+async def test_closing_the_socket_stops_the_walk(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    from app.api.endpoints import websocket as websocket_module
+
+    rig_id, ids = await _rig(client, sample_rig_data)
+    walk = await _start(client, rig_id, fixture_id=ids[0])
+    monkeypatch.setattr(websocket_module.settings, "AUTH_ENABLED", False)
+
+    class FakeSocket:
+        query_params = {"walk_id": walk["walk_id"]}
+
+        def __init__(self):
+            self.app = app
+            self.accepted = False
+
+        async def accept(self):
+            self.accepted = True
+
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+    socket = FakeSocket()
+    await walk_endpoints.walk_socket(socket, rig_id)
+    assert socket.accepted
+    assert walk_runner.current is None
+    assert max(_slots(dmx_state)) == 0
+
+
+async def test_a_setup_check_takes_the_wire_from_a_walk(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids = await _rig(client, sample_rig_data, count=2)
+    await _start(client, rig_id, fixture_id=ids[0])
+    shown = await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[1]}/setup-check/show",
+                              json={"check": "flash", "look": "white"})
+    assert shown.status_code == 200, shown.text
+    assert walk_runner.current is None
+    assert max(_slots(dmx_state)) == 0
+    # And the walk takes it back from the check.
+    await _start(client, rig_id, fixture_id=ids[0])
+    assert setup_hold.active() is None
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+
+
+# ---------------------------------------------------------------------------
+# A group, in turn, to the end
+# ---------------------------------------------------------------------------
+
+
+async def test_a_group_walks_each_fixture_in_turn_and_ends_with_a_summary(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data, channels=DIMMER_ONLY, count=2,
+                             group="Front pars", model="Par")
+    walk = await _start(client, rig_id, group="front pars")
+    assert walk["fixture_count"] == 2 and walk["total_steps"] == 4
+    assert walk["fixture"]["fixture_id"] == ids[0]
+
+    url = f"/api/rigs/{rig_id}/function-walk"
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    walk = (await client.post(f"{url}/mark", json={"result": "fail", "note": "stays full"})).json()["walk"]
+    assert walk["fixture"]["fixture_id"] == ids[1] and walk["position"] == 2
+    assert _slots(dmx_state, 1, 1) == [0] and _slots(dmx_state, 21, 1) == [255]
+
+    # Back crosses to the first fixture's last step, and lights it again.
+    walk = (await client.post(f"{url}/back")).json()["walk"]
+    assert walk["fixture"]["fixture_id"] == ids[0] and walk["step"]["key"] == "intensity_low"
+    assert walk["step"]["result"] == "fail"
+    assert _slots(dmx_state, 21, 1) == [0]
+    await client.post(f"{url}/next")
+
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    done = (await client.post(f"{url}/mark", json={"result": "skip"})).json()["walk"]
+    assert done["status"] == "complete" and done["step"] is None and done["holding"] is False
+    assert done["counts"] == {"pass": 2, "fail": 1, "skip": 1}
+    assert [s["result"] for s in done["results"][0]["steps"]] == ["pass", "fail"]
+    assert done["results"][0]["steps"][1]["note"] == "stays full"
+    assert max(_slots(dmx_state, 1, 30)) == 0, "a finished walk left a fixture lit"
+
+
+# ---------------------------------------------------------------------------
+# Kept, and readiness warns
+# ---------------------------------------------------------------------------
+
+
+async def test_results_are_saved_and_readiness_names_the_failed_fixture(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data, count=2)
+
+    def walk_check(body):
+        return next(c for c in body["checks"] if c["id"] == "function_walk")
+
+    before = walk_check((await client.get(f"/api/rigs/{rig_id}/readiness")).json())
+    assert before["status"] == "ok" and "No fixture" in before["message"]
+
+    await _start(client, rig_id, fixture_id=ids[0])
+    url = f"/api/rigs/{rig_id}/function-walk"
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    await client.post(f"{url}/mark", json={"result": "fail", "note": "came up green"})
+    await client.post(f"{url}/stop")
+
+    saved = (await client.get(f"{url}/results")).json()["fixtures"]
+    assert len(saved) == 1 and saved[0]["fixture_id"] == ids[0] and saved[0]["current"]
+    assert saved[0]["walked_at"]
+    assert saved[0]["results"]["colour_red"] == {
+        "function": "colour", "title": "Colour: Red", "result": "fail", "note": "came up green"}
+    assert saved[0]["results"]["intensity_full"]["result"] == "pass"
+    assert saved[0]["failed"] == ["Colour: Red"]
+
+    check = walk_check((await client.get(f"/api/rigs/{rig_id}/readiness")).json())
+    assert check["status"] == "warn" and check["fixture_ids"] == [ids[0]]
+    assert "Wash 1: Colour: Red" in check["message"] and "DMX mode" in check["message"]
+
+    # A new walk replaces the last one; a pass clears the warning.
+    await _start(client, rig_id, fixture_id=ids[0])
+    await client.post(f"{url}/mark", json={"result": "pass"})
+    await client.post(f"{url}/stop")
+    check = walk_check((await client.get(f"/api/rigs/{rig_id}/readiness")).json())
+    assert check["status"] == "ok"
+
+
+async def test_a_failure_does_not_outlive_the_patch_it_was_found_on(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    url = f"/api/rigs/{rig_id}/function-walk"
+    await _start(client, rig_id, fixture_id=ids[0])
+    await client.post(f"{url}/mark", json={"result": "fail"})
+    await client.post(f"{url}/stop")
+    readiness = (await client.get(f"/api/rigs/{rig_id}/readiness")).json()
+    assert next(c for c in readiness["checks"] if c["id"] == "function_walk")["status"] == "warn"
+
+    moved = await client.put(f"/api/rigs/{rig_id}/fixtures/{ids[0]}", json={"dmx_address": 101})
+    assert moved.status_code == 200, moved.text
+    readiness = (await client.get(f"/api/rigs/{rig_id}/readiness")).json()
+    assert next(c for c in readiness["checks"] if c["id"] == "function_walk")["status"] == "ok"
+    saved = (await client.get(f"{url}/results")).json()["fixtures"]
+    assert saved[0]["current"] is False and saved[0]["failed"] == []
+
+
+async def test_bad_answers_are_refused(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids = await _rig(client, sample_rig_data)
+    url = f"/api/rigs/{rig_id}/function-walk"
+    assert (await client.post(f"{url}/mark", json={"result": "pass"})).status_code == 404
+    await _start(client, rig_id, fixture_id=ids[0])
+    assert (await client.post(f"{url}/mark", json={"result": "maybe"})).status_code == 422
+    assert (await client.post(f"{url}/start", json={"fixture_id": ids[0], "others": "x"})).status_code == 422
+    assert (await client.post(f"{url}/start", json={"fixture_id": 99999})).status_code == 404
+    await client.post(f"{url}/stop")

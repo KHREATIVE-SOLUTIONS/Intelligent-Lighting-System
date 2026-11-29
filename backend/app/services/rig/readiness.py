@@ -37,6 +37,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from app.services.console_export.ma2 import ma2_script, ma2_xml
 from app.services.console_export.model import ExportRig, from_rig
 from app.services.console_export.mvr import mvr_bytes
+from app.services.fixture_test.function_walk import current_failures
+from app.services.fixture_test.setup_check import patch_signature
 from app.services.rig.patching_service import (
     MAX_DMX_CHANNELS, NO_MODE_CHANNELS, PatchingService, PatchPlanError, fixture_rows, plan_addresses,
 )
@@ -331,6 +333,45 @@ def check_modes(rows: Sequence[Any], data: Sequence[Dict[str, Any]]) -> Dict[str
     )
 
 
+def check_function_walk(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
+    """Fixtures whose last function walk, for the patch as it is now, failed a function.
+
+    A failed colour or a tilt that pans is most often a DMX mode on the unit
+    that is not the mode in the patch. A walk recorded at another address or
+    mode no longer counts. Never fails the rig: a walk is optional.
+    """
+    walks = getattr(rig, "function_walks", None)
+    walks = walks if isinstance(walks, dict) else {}
+    walked, failing = 0, []
+    for rf in rows:
+        record = walks.get(str(rf.id))
+        signature = patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
+        if not isinstance(record, dict) or record.get("signature") != signature:
+            continue
+        walked += 1
+        failed = current_failures(record, signature)
+        if failed:
+            failing.append((rf, failed))
+    title = "Function walk"
+    if failing:
+        shown = "; ".join(
+            f"{_label(rf)}: {', '.join(failed[:3])}{' and more' if len(failed) > 3 else ''}"
+            for rf, failed in failing[:3]
+        ) + (f"; and {len(failing) - 3} more" if len(failing) > 3 else "")
+        return _check(
+            "function_walk", title, WARN,
+            f"{_fixtures(len(failing))} failed a function in the last function walk ({shown}). "
+            "Check that the DMX mode set on each unit matches the mode in the patch, then walk it again.",
+            (rf.id for rf, _ in failing),
+        )
+    if walked:
+        return _check("function_walk", title, OK,
+                      f"{_fixtures(walked)} walked for the patch as it is now, and no function failed.")
+    return _check("function_walk", title, OK,
+                  "No fixture has been through a function walk yet. It is optional; it checks each "
+                  "fixture's DMX mode matches the unit.")
+
+
 def _room(rig: Any) -> Optional[Tuple[float, float, float]]:
     """(width, depth, height) of the stored room, or None when there is none to hold fixtures to."""
     room = (rig.room_shell or {}).get("room") if isinstance(rig.room_shell, dict) else None
@@ -456,6 +497,7 @@ def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
         check_addresses(rows, data),
         check_profiles(rows),
         check_modes(rows, data),
+        check_function_walk(rig, rows),
         check_room(rig, rows),
         check_groups(rows, export),
         check_carry_over(rig),

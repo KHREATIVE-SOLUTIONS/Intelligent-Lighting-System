@@ -74,6 +74,13 @@ class Rig(Base):
     # Read-only for aiming: nothing reaches a device. docs/FOCUS_PRESETS.md.
     focus_targets = Column(JSON, nullable=True)
 
+    # Each fixture's last function walk, keyed by rig fixture id (as text):
+    # {walk_id, walked_at, label, signature, results: {step: {function,
+    # title, result, note}}, failed}. `signature` is the universe, address and
+    # mode the walk was about; a re-patch retires it. Written by the function
+    # walk endpoints only (services/fixture_test/function_walk.py).
+    function_walks = Column(JSON, nullable=True)
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

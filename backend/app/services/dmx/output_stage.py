@@ -458,6 +458,11 @@ class OutputStage:
             self._hz_cap = cap
 
     @property
+    def strobe_allowed(self) -> bool:
+        """Whether the venue's strobe switch is on. Read-only here."""
+        return self._strobe_allowed
+
+    @property
     def flash_limit_hz(self) -> float:
         """Flashes a second any slot, and the rig, may make."""
         cap = self._hz_cap
