@@ -19,7 +19,7 @@ another local text engine, which then comes first.
 """
 
 import io
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from app.services.venue_import.model import VenueImportError
 
@@ -28,12 +28,24 @@ OcrEngine = Callable[[bytes], str]
 NO_PDF_READER = (
     "PDF files cannot be read on this machine: no PDF reader (pypdf or pdfminer.six) is "
     "installed. Export the patch as CSV or XLSX instead, or copy the table out of the PDF "
-    "into a .txt file and import that."
+    "into a .txt file and import that. A scanned PDF can be read once the free local OCR "
+    "is set up: pip install -r requirements-ocr.txt (in backend/)."
 )
 NO_PDF_TEXT = (
     "The PDF holds no text, so it is probably a scan. Export the patch as CSV or XLSX, or "
     "import a photo of the page on a machine with local OCR set up."
 )
+
+
+def no_pdf_ocr(missing: str) -> str:
+    """What to say about a scanned PDF when `missing` (the OCR engine, the PDF renderer) is not installed."""
+    return (
+        f"This PDF is a scan: its pages are pictures with no text in them. Scanned pages are "
+        f"read by local OCR, but {missing} is not installed on this machine. Install the free "
+        f"local engine and renderer with: pip install -r requirements-ocr.txt (in backend/), "
+        f"then restart the server. Until then, export the patch as CSV or XLSX, or type the "
+        f"table into a .txt file and import that."
+    )
 NO_OCR = (
     "Photos cannot be read on this machine: no local OCR engine is set up. Install the "
     "free local engine with: pip install -r requirements-ocr.txt (in backend/), then "
@@ -44,7 +56,7 @@ NO_OCR = (
 _ocr_engine: Optional[OcrEngine] = None
 
 
-def _pypdf_text(content: bytes) -> Optional[str]:
+def _pypdf_pages(content: bytes) -> Optional[List[str]]:
     try:
         from pypdf import PdfReader  # type: ignore
     except ImportError:
@@ -60,15 +72,19 @@ def _pypdf_text(content: bytes) -> Optional[str]:
         except TypeError:
             # An older release with no layout mode.
             pages.append(page.extract_text() or "")
-    return "\n".join(pages)
+    return pages
 
 
-def _pdfminer_text(content: bytes) -> Optional[str]:
+def _pdfminer_pages(content: bytes) -> Optional[List[str]]:
     try:
         from pdfminer.high_level import extract_text  # type: ignore
     except ImportError:
         return None
-    return extract_text(io.BytesIO(content)) or ""
+    # pdfminer ends every page with a form feed.
+    pages = (extract_text(io.BytesIO(content)) or "").split("\x0c")
+    if len(pages) > 1 and not pages[-1].strip():
+        pages.pop()
+    return pages
 
 
 def pdf_reader_available() -> bool:
@@ -81,20 +97,27 @@ def pdf_reader_available() -> bool:
     return False
 
 
-def pdf_text(content: bytes) -> str:
-    """The text of a PDF. Raises VenueImportError when it cannot be had."""
-    text: Optional[str] = None
-    for reader in (_pypdf_text, _pdfminer_text):
+def pdf_page_texts(content: bytes) -> Optional[List[str]]:
+    """The text of each page of a PDF, columns kept apart, or None when no PDF
+    reader is installed. Raises VenueImportError for a damaged file."""
+    for reader in (_pypdf_pages, _pdfminer_pages):
         try:
-            text = reader(content)
+            pages = reader(content)
         except VenueImportError:
             raise
         except Exception as e:  # a damaged or encrypted file, whatever the library calls it
             raise VenueImportError(f"The PDF could not be read: {e}")
-        if text is not None:
-            break
-    if text is None:
+        if pages is not None:
+            return pages
+    return None
+
+
+def pdf_text(content: bytes) -> str:
+    """The text of a PDF. Raises VenueImportError when it cannot be had."""
+    pages = pdf_page_texts(content)
+    if pages is None:
         raise VenueImportError(NO_PDF_READER)
+    text = "\n".join(pages)
     if not text.strip():
         raise VenueImportError(NO_PDF_TEXT)
     return text

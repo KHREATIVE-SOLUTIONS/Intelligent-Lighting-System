@@ -9,3 +9,7 @@
 # shapely, pyclipper, protobuf and flatbuffers (pip --dry-run, 2026-11-29). It
 # upgrades nothing: numpy, opencv-python, Pillow and PyYAML already satisfy it.
 rapidocr-onnxruntime>=1.4,<2
+# Scanned PDFs: each page with no text layer is drawn to an image locally and read
+# by the same OCR as a photo. pypdfium2 is PDFium (the PDF engine in Chrome) as a
+# self-contained wheel (~3 MB, no dependencies, Apache-2.0/BSD-3-Clause).
+pypdfium2>=4.20,<6
