@@ -175,6 +175,40 @@ trusses the scene builds (chord 3.5 m at z = +/-1.5 m), and a test locks front
 of house's nearest heads inside the frame (y under 0.92), which is why the
 wash truss over the DJ is kept.
 
+**Nov 28 2026, late evening: stills after the Lap check change.** New pinned
+stills (`.grok-team-shots/`, headless Chrome 1920x1080, LIV rig, demo track
+playing). This answers the Lap check's "re-take `?tourView=movers-close`"
+item. The unpinned lap has still not been watched. No code changed.
+
+- **movers-close** (`movers-close-1.png`, Drop, look "Beams only drop";
+  `movers-close-2.png`, Breakdown, "Washes only breathe"): passes. The heads
+  read clearly: two large heads mid-frame on rows B and C, the rows running in
+  from the top corners towards the middle, and the pixel bars along them. In
+  -1 well over six beams are lit and hang down through the frame. No truss
+  or wall cuts across the lens. The two wash trusses come in from the bottom
+  corners as a V over the crowd and fill about the bottom fifth, which is
+  consistent with the expected 3.2 m (a still can't measure it). The dark
+  dome is a wedge at the top middle, not most of the frame. -2 is dark because
+  that look lights no beams, not because of the camera. Minor: the nearest
+  right head is clipped in the top-right corner beside Fullscreen/Exit, and
+  the overlay panel top left sits where the matching left head and the start
+  of row B's truss fall. So for this view the overlay does cover a little of
+  the rig, unlike the earlier "covering none". Not fixed (that is the
+  overlay, not `tourViews.ts`).
+- **front-of-house** (Breakdown, "Floor wash verse"): framing holds: inside,
+  over the open floor, no balcony, booth and rows centred, and the wash truss
+  across the DJ as accepted above. No beams are lit in this look, so beams
+  were not judged here.
+- **side** (Build, "Beams strobes drop"): passes. Inside, no balcony, the
+  wash trusses and their heads centred over the crowd, and warm beams that
+  read clearly (not the near-white frame of the earlier still). The mover
+  rows sit at the top edge.
+- **dj-booth** (Drop, "Chase forward verse"): passes. Level over the crowd,
+  rows centred in the top half, beams faint but readable.
+- **overhead** (Drop, "Chase bounce chorus"): framing holds. Angled down
+  between the two wash trusses, which run along the view and not across the
+  lens. Only one beam pool is lit in this chase, so beams were barely judged.
+
 ### Movers close: the tour camera may look up (Nov 28 2026)
 
 The fix for the failed movers-close still above. *Partly superseded by Lap
