@@ -27,7 +27,7 @@ stick.
 1. Open **Fixture Library**.
 2. Click **Import GDTF fixture** (beside **Import OFL fixture**) and pick one or more
    `.gdtf` files. You can pick up to 20 at once.
-3. Leave **Replace existing** off unless you are updating a profile you imported
+3. Leave **Replace existing profiles...** off unless you are updating a profile you imported
    earlier.
 4. Click **Import**. The result list shows each profile that was imported or
    replaced, with its modes and every warning, and each file that was skipped, with
@@ -45,8 +45,8 @@ open. `/fixtures?import=ofl` does the same for the OFL dialog.
 The import uses the same GDTF parser as the rig import and the venue import, so a
 fixture gets the same profile whichever way it is imported.
 
-- **Manufacturer and name** come from the file. A file that names neither is
-  imported under `Unknown` with a warning. Fix the profile in the editor.
+- **Manufacturer and name** come from the file. If the file does not name one of
+  them, that field is imported as `Unknown` with a warning. Fix the profile in the editor.
 - **Modes.** Every DMX mode that has channels is imported, with its channels in DMX
   order.
 - **Channel types** come from the GDTF attributes (`Dimmer`, `ColorAdd_R`, `Pan`,
@@ -71,7 +71,7 @@ A file is **skipped**, and the result list says so, when a library profile has t
 same GDTF id, or the same manufacturer and fixture name. A fixture repeated within
 the same upload is also imported only once.
 
-With **Replace existing** on, the existing profile is rewritten in place. It keeps
+With **Replace existing profiles...** on, the existing profile is rewritten in place. It keeps
 its id, so rigs that use it keep their patch. Patched fixtures move to the new mode
 with the same name. If the new file no longer has a mode that some rig fixture is
 patched in, that file is skipped and the reason is shown. If the file's GDTF id
@@ -88,9 +88,9 @@ imported. The message names the file and the problem:
 - an archive with no `description.xml`
 - a description with no DMX mode that has channels
 - a file larger than 50 MB, or a `description.xml` larger than 16 MB
-- more than 20 files in one upload
 
-Remove or fix that file and upload again.
+Remove or fix that file and upload again. An upload of more than 20 files is also
+rejected as a whole. Split it into smaller uploads.
 
 ## API
 
