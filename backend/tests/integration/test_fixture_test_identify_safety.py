@@ -26,8 +26,8 @@ from tests.integration.test_function_walk import (  # noqa: F401 - dmx_state is 
 )
 
 LIT = [255, 255, 255, 255, 255]  # dimmer, red, green, blue, white
-# Long enough for the hold to notice a change, far short of its 3 s.
-NOTICE_S = fts.HOLD_POLL_S * 4
+# Long enough for the hold to notice a change (four of its HOLD_POLL_S), far short of its 3 s.
+NOTICE_S = 0.4
 
 
 def _identify(client, rig_id, fixture_id, test_type="identify"):
@@ -119,6 +119,8 @@ async def test_identify_is_refused_while_the_walkthrough_runs(client: AsyncClien
     assert refused.status_code == 409 and "Identify Lights" in refused.json()["detail"]
     identify_module._sessions["held"].released = True
     assert (await _identify(client, rig_id, ids[0])).status_code == 200
+    await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[0]}/test/stop")
+    assert not _active()
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +159,7 @@ async def test_a_blackout_during_the_hold_darkens_the_light_and_releases_it(
     # Released inside what would have been the 3 s, the white does not come back.
     stage.restore()
     assert not _settle(dmx_state, 0.2, start=200.0)[:7].any(), "white came back after the blackout"
+    assert fts.HOLD_POLL_S * 4 <= NOTICE_S, "the wait above no longer covers four polls of the hold"
 
 
 async def test_an_error_during_identify_never_leaves_white_on_the_wire(dmx_state):
