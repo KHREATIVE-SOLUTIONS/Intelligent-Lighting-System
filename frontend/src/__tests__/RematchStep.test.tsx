@@ -4,12 +4,13 @@
 // shows the summary. No match: no step. A refused apply shows the server's clash and no summary.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import GdtfImportButton from '../components/fixtures/GdtfImportButton';
 import OflImportButton from '../components/fixtures/OflImportButton';
 import { fixturesApi } from '../services/api';
-import type { OflImportResult, RematchFixture, RematchPreview } from '../services/api';
+import type { GdtfLibraryImportResult, OflImportResult, RematchFixture, RematchPreview } from '../services/api';
 
 vi.mock('../services/api', () => ({
-  fixturesApi: { importOFL: vi.fn(), rematchPreview: vi.fn(), rematchApply: vi.fn() },
+  fixturesApi: { importOFL: vi.fn(), importGDTFFiles: vi.fn(), rematchPreview: vi.fn(), rematchApply: vi.fn() },
 }));
 
 const api = vi.mocked(fixturesApi);
@@ -87,6 +88,67 @@ describe('RematchStep in the import dialog', () => {
     const apply = screen.getByRole('button', { name: /apply re-match/i }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
     expect(screen.getByText(/No mode has 34 channels/)).toBeTruthy();
+  });
+
+  it('offers no mode when fixtures of a type disagree, and applies the one picked to all of them', async () => {
+    api.rematchPreview.mockResolvedValue(preview([fixture(1, 901), fixture(2, null)]));
+    api.rematchApply.mockResolvedValue({ profile_id: 77, moved: [], moved_count: 2, message: 'Moved 2 fixtures.' });
+    await importOne();
+    const select = screen.getByTestId('rematch-mode-Robe MegaPointe') as HTMLInputElement;
+    expect(select.value).toBe('');
+    const apply = screen.getByRole('button', { name: /apply re-match/i }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+
+    // Pick through the menu: the hidden input's change event carries a string, and MUI matches
+    // it against the numeric MenuItem values strictly, so a synthetic change picks nothing.
+    fireEvent.mouseDown(within(screen.getByTestId('rematch-step')).getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Mode 2 (39 ch)' }));
+    expect(select.value).toBe('902');
+    expect(apply.disabled).toBe(false);
+    fireEvent.click(apply);
+    await flush();
+    expect(api.rematchApply).toHaveBeenCalledWith(77, [
+      { rig_fixture_id: 1, mode_id: 902 },
+      { rig_fixture_id: 2, mode_id: 902 },
+    ]);
+  });
+
+  it('leaves out a type that is unticked', async () => {
+    const other = { ...fixture(3, 901), type_name: 'MegaPointe Spare' };
+    api.rematchPreview.mockResolvedValue(preview([fixture(1, 901), other]));
+    api.rematchApply.mockResolvedValue({ profile_id: 77, moved: [], moved_count: 1, message: 'Moved 1 fixture.' });
+    await importOne();
+    fireEvent.click(screen.getByRole('checkbox', { name: /MegaPointe Spare/ }));
+    fireEvent.click(screen.getByRole('button', { name: /apply re-match/i }));
+    await flush();
+    expect(api.rematchApply).toHaveBeenCalledTimes(1);
+    expect(api.rematchApply).toHaveBeenCalledWith(77, [{ rig_fixture_id: 1, mode_id: 901 }]);
+  });
+
+  it('offers nothing when the preview fails, and the import still reads as done', async () => {
+    api.rematchPreview.mockRejectedValue(new Error('500'));
+    await importOne();
+    expect(screen.queryByTestId('rematch-step')).toBeNull();
+    expect(screen.getByTestId('ofl-import-result')).toBeTruthy();
+    expect(screen.queryByText(/import failed/i)).toBeNull();
+  });
+
+  it('is offered by the GDTF dialog too', async () => {
+    api.importGDTFFiles.mockResolvedValue({
+      ...IMPORTED,
+      created: [{ ...IMPORTED.created[0], file: 'robe-megapointe.gdtf', gdtf_id: null }],
+    } as unknown as GdtfLibraryImportResult);
+    api.rematchPreview.mockResolvedValue(preview([fixture(1, 901)]));
+    render(<GdtfImportButton />);
+    fireEvent.click(screen.getByRole('button', { name: /import gdtf fixture/i }));
+    fireEvent.change(screen.getByTestId('gdtf-file-input'), {
+      target: { files: [new File(['x'], 'robe-megapointe.gdtf')] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^import$/i }));
+    await flush();
+    await flush();
+    expect(api.rematchPreview).toHaveBeenCalledWith(77);
+    expect(screen.getByTestId('rematch-step')).toBeTruthy();
   });
 
   it('shows the clash a refused apply names, and no summary', async () => {
