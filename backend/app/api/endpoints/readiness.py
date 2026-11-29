@@ -21,7 +21,7 @@ that changes something also keeps what it changed on the rig
 docs/READINESS.md, services/rig/readiness.py and readiness_undo.py.
 """
 
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
@@ -174,6 +174,27 @@ def _readdress_message(plan: dict, dry_run: bool) -> str:
     return " ".join(parts)
 
 
+async def write_addresses(db: AsyncSession, rig, rows, planned: Dict[int, Tuple[int, int]], **extra) -> list:
+    """Write `universe` and `dmx_address` on the fixtures in `planned` (id -> (universe, address)), as one Re-address undo.
+
+    The one write path for an address change made from a check: Re-address and
+    the function walk's Find address. `extra` goes on the undo record. Returns
+    the fixtures it changed.
+    """
+    entries, changed = [], []
+    for rf in rows:
+        move = planned.get(rf.id)
+        if move is not None:
+            after = {"universe": int(move[0]), "dmx_address": int(move[1])}
+            entries.append(readiness_undo.entry(rf, readiness_undo.FIX_READDRESS, after))
+            rf.universe, rf.dmx_address = after["universe"], after["dmx_address"]
+            changed.append(rf)
+    if changed:
+        rig.readiness_undo = readiness_undo.make_record(readiness_undo.FIX_READDRESS, entries, **extra)
+        await db.flush()
+    return changed
+
+
 @router.post("/rigs/{rig_id}/readiness/fix/readdress")
 async def fix_readdress(
     rig_id: int,
@@ -193,17 +214,7 @@ async def fix_readdress(
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
     plan = plan_readdress(rows)
     if not dry_run and plan["moves"]:
-        planned = {m["id"]: m for m in plan["moves"]}
-        entries = []
-        for rf in rows:
-            move = planned.get(rf.id)
-            if move is not None:
-                after = {"universe": move["to_universe"], "dmx_address": move["to_address"]}
-                entries.append(readiness_undo.entry(rf, readiness_undo.FIX_READDRESS, after))
-                rf.universe = move["to_universe"]
-                rf.dmx_address = move["to_address"]
-        rig.readiness_undo = readiness_undo.make_record(readiness_undo.FIX_READDRESS, entries)
-        await db.flush()
+        await write_addresses(db, rig, rows, {m["id"]: (m["to_universe"], m["to_address"]) for m in plan["moves"]})
     return {
         "rig_id": rig.id,
         "dry_run": dry_run,

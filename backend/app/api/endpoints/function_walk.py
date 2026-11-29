@@ -19,6 +19,16 @@ GET  /api/rigs/{rig_id}/function-walk/mode-check/{fixture_id}   Check DMX mode: 
 POST /api/rigs/{rig_id}/function-walk/mode-check/{fixture_id}/apply   set the picked mode
                                               (?dry_run=true answers the plan only); undo token
 POST /api/rigs/{rig_id}/function-walk/mode-check/undo   put that mode back, if nothing changed since
+POST /api/rigs/{rig_id}/function-walk/address-find/start   Find address: light the footprint at the
+                                              likeliest free start address, the room dark
+GET  /api/rigs/{rig_id}/function-walk/address-find         which address is lit
+POST /api/rigs/{rig_id}/function-walk/address-find/next|back   the next or previous candidate
+POST /api/rigs/{rig_id}/function-walk/address-find/stop    light dark, show back (always safe)
+POST /api/rigs/{rig_id}/function-walk/address-find/lit     "That one lit": let go, answer the plan
+POST /api/rigs/{rig_id}/function-walk/address-find/{fixture_id}/apply   move the patch there
+                                              (?dry_run=true answers the plan only); undo token
+POST /api/rigs/{rig_id}/function-walk/address-find/undo    put that address back, if nothing changed since
+WS   /ws/function-walk/{rig_id}/address-find?find_id=...   closing it lets go of the light
 
 Answers are saved on the rig (`rigs.function_walks`) as they are given, with
 the patch they were about, and readiness warns about fixtures with a failed
@@ -46,9 +56,10 @@ from app.db.database import get_db
 from app.models.fixture import FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.services.fixture_test import function_walk as fw
-from app.services.fixture_test import setup_check, walk_mode_fix, walk_report
+from app.services.fixture_test import setup_check, walk_address_find, walk_mode_fix, walk_report
 from app.services.rig import readiness_undo
 from app.services.fixture_test.function_walk import walk_runner
+from app.services.fixture_test.walk_address_find import address_finder
 from app.services.fixture_test.walk_report import SUMMARY_NOT_WALKED, summary_csv  # noqa: F401 - re-exported
 from app.services.fixture_test.setup_check import setup_hold
 
@@ -287,6 +298,7 @@ async def start_walk(rig_id: int, body: StartWalk, request: Request = None,
     for session in list(rig_identify._sessions.values()):
         await rig_identify._end_session(session, service)
     await setup_hold.release(service)
+    await address_finder.stop(service, reason="taken")
 
     try:
         await walk_runner.start(service, request.app.state, rig_id=rig_id,
@@ -518,12 +530,28 @@ async def undo_mode(rig_id: int, body: ModeUndo, db: AsyncSession = Depends(get_
     that undo since, or the fixture's patch (universe, address or mode) is no
     longer what the change left.
     """
+    restored = await _undo_with_token(db, rig_id, body.undo_token, readiness_undo.FIX_SET_MODES,
+                                      "mode change", "DMX mode")
+    names = ", ".join(r["name"] or f"Fixture {r['id']}" for r in restored)
+    return {"rig_id": rig_id, "restored": restored, "undo": None,
+            "message": f"Undid the mode change: {names} back on the DMX mode it had."}
+
+
+async def _undo_with_token(db: AsyncSession, rig_id: int, token: str, fix: str,
+                           change: str, what: str) -> List[Dict[str, Any]]:
+    """Put back exactly what the change with this undo token replaced, or refuse (409) and change nothing.
+
+    Refused when another change has replaced the undo since (the token, or the
+    kind of fix, is no longer the rig's last), or when a fixture it changed has
+    been re-patched since (its universe, address or mode is not what the
+    change left). Check DMX mode and Find address both undo through here.
+    """
     rig, rows = await _mode_rows(db, rig_id)
     record = rig.readiness_undo if isinstance(rig.readiness_undo, dict) else None
-    if record is None or record.get("undo_token") != body.undo_token:
+    if record is None or record.get("undo_token") != token or record.get("fix") != fix:
         raise HTTPException(status_code=409, detail={"message": (
-            "This mode change can no longer be undone: another change has been made since. "
-            "Nothing was put back. Set the DMX mode by hand."), "stale": []})
+            f"This {change} can no longer be undone: another change has been made since. "
+            f"Nothing was put back. Set the {what} by hand."), "stale": []})
     by_id = {rf.id: rf for rf in rows}
     left = record.get("signatures") or {}
     moved = [{"id": int(i), "name": (by_id[int(i)].name if int(i) in by_id else f"Fixture {i}"),
@@ -533,15 +561,276 @@ async def undo_mode(rig_id: int, body: ModeUndo, db: AsyncSession = Depends(get_
     stale = plan["stale"] or moved
     if stale:
         raise HTTPException(status_code=409, detail={"message": (
-            f"Cannot undo the mode change: {', '.join(s['name'] or 'a fixture' for s in stale)} has been "
-            "re-patched since. Nothing was put back. Set the DMX mode by hand."), "stale": stale})
+            f"Cannot undo the {change}: {', '.join(s['name'] or 'a fixture' for s in stale)} has been "
+            f"re-patched since. Nothing was put back. Set the {what} by hand."), "stale": stale})
     restored = readiness_undo.restore(plan)
     rig.readiness_undo = None
     await db.flush()
-    readiness_endpoints._forget_modes(db, [rf for rf, _ in plan["restore"]])
+    if fix == readiness_undo.FIX_SET_MODES:
+        readiness_endpoints._forget_modes(db, [rf for rf, _ in plan["restore"]])
+    return restored
+
+
+# ---------------------------------------------------------------------------
+# Find address: where is the light that does not answer (services/fixture_test/walk_address_find.py)
+# ---------------------------------------------------------------------------
+
+
+class StartFind(BaseModel):
+    fixture_id: int
+    # Also try this universe (counted from 0), after the fixture's own universe's likely addresses.
+    other_universe: Optional[int] = Field(default=None, ge=0, le=32767)
+
+
+class FindMove(BaseModel):
+    find_id: Optional[str] = None
+
+
+class AddressChange(BaseModel):
+    universe: int = Field(ge=0, le=32767)
+    dmx_address: int = Field(ge=1, le=512)
+
+
+def _find_payload(rig_id: int, request: Request) -> Dict[str, Any]:
+    find = address_finder.get(rig_id)
+    dmx = getattr(request.app.state, "dmx_controller", None)
+    blocked = setup_check.output_block_reason(dmx)
+    if not blocked and find is not None and find.lit is not None:
+        blocked = setup_check.output_block_reason(dmx, find.lit[0], find.lit[1], find.channel_count)
+    return {"rig_id": rig_id, "find": address_finder.state(find), "output_blocked_reason": blocked,
+            "idle_timeout_s": fw.IDLE_TIMEOUT_S}
+
+
+def _require_find(rig_id: int, find_id: Optional[str]) -> walk_address_find.Find:
+    find = address_finder.get(rig_id)
+    if find is None or (find_id is not None and find.find_id != find_id):
+        raise HTTPException(status_code=404, detail="Find address is not running on this rig.")
+    return find
+
+
+def _had_walk(rig: Rig, rf: RigFixture) -> bool:
+    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    record = walks.get(str(rf.id))
+    return isinstance(record, dict) and record.get("signature") == _signature(rf)
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/start")
+async def start_find(rig_id: int, body: StartFind, request: Request = None,
+                     db: AsyncSession = Depends(get_db)):
+    """Light this fixture's footprint at the likeliest free start address, the room dark.
+
+    Refused (409) while blackout is on or the grand master or venue limit is at
+    zero, as the walk is, and for a light with no DMX mode (its footprint is
+    unknown). Takes the wire from a walk, a setup check or the walkthrough.
+    """
+    rig, rows = await _mode_rows(db, rig_id)
+    rf = _find(rows, body.fixture_id)
+    if rf.mode is None or not rf.mode.channels:
+        raise HTTPException(status_code=409, detail=(
+            f"{_label(rf)} has no DMX mode, so how many channels it takes is unknown. Set its mode first."))
+    dmx = getattr(request.app.state, "dmx_controller", None)
+    blocked = setup_check.output_block_reason(dmx)
+    if blocked:
+        raise HTTPException(status_code=409, detail=blocked)
+    level = int(round(255 * rig_identify._venue_intensity_cap(request.app.state)))
+    if level <= 0:
+        raise HTTPException(status_code=409, detail=(
+            "The venue intensity limit is set to zero, so the light would not be seen. Raise it first."))
+    service = get_test_service(request)
+    channels = list(rf.mode.channels)
+    count = max(1, int(rf.mode.channel_count or 0))
+    values = walk_address_find.steady_look(channels, service._build_channel_map(channels), count, level,
+                                           **_flash_policy(dmx))
+    if not values:
+        raise HTTPException(status_code=409, detail=(
+            "This light's mode has no dimmer or colour channel, so it cannot be turned on to find it."))
+    found = walk_address_find.candidates(rf, rows, count, other_universe=body.other_universe)
+    if not found:
+        raise HTTPException(status_code=409, detail=(
+            f"There is no free address where {_label(rf)}'s {count} channels would fit."))
+
+    # One owner of the wire at a time.
+    for session in list(rig_identify._sessions.values()):
+        await rig_identify._end_session(session, service)
+    await setup_hold.release(service)
+    await walk_runner.stop(service, reason="taken")
+    try:
+        await address_finder.start(service, request.app.state, rig_id=rig_id, fixture_id=rf.id,
+                                   label=_label(rf), universe=rf.universe or 0, dmx_address=rf.dmx_address,
+                                   channel_count=count, values=values, candidates=found)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    logger.info("Find address: rig %s fixture %s, %s candidates", rig_id, rf.id, len(found))
+    return _find_payload(rig_id, request)
+
+
+@router.get("/rigs/{rig_id}/function-walk/address-find")
+async def find_state(rig_id: int, request: Request = None):
+    """Which address is lit. Reading it does not keep the light up: only Next, Back and answers do."""
+    return _find_payload(rig_id, request)
+
+
+async def _find_move(rig_id: int, body: Optional[FindMove], request: Request, delta: int):
+    find = _require_find(rig_id, body.find_id if body else None)
+    try:
+        await address_finder.move(get_test_service(request), request.app.state, find, delta)
+    except LookupError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return _find_payload(rig_id, request)
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/next")
+async def find_next(rig_id: int, body: Optional[FindMove] = None, request: Request = None):
+    return await _find_move(rig_id, body, request, +1)
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/back")
+async def find_back(rig_id: int, body: Optional[FindMove] = None, request: Request = None):
+    return await _find_move(rig_id, body, request, -1)
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/stop")
+async def find_stop(rig_id: int, request: Request = None):
+    """Light dark, show back. Not an error when nothing is held."""
+    find = address_finder.get(rig_id)
+    stopped = None
+    if find is not None:
+        stopped = await address_finder.stop(get_test_service(request), find.find_id)
+    payload = _find_payload(rig_id, request)
+    payload["stopped"] = stopped is not None
+    return payload
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/lit")
+async def find_lit(rig_id: int, body: Optional[FindMove] = None, request: Request = None,
+                   db: AsyncSession = Depends(get_db)):
+    """"That one lit": let go of the light and answer the change it would take (a dry run, nothing written)."""
+    find = _require_find(rig_id, body.find_id if body else None)
+    try:
+        chosen = await address_finder.lit(get_test_service(request), find)
+    except LookupError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    rig, rows = await _mode_rows(db, rig_id)
+    rf = _find(rows, find.fixture_id)
+    payload = _find_payload(rig_id, request)
+    payload["plan"] = _address_plan(rig, rf, rows, chosen["universe"], chosen["dmx_address"], dry_run=True)
+    return payload
+
+
+def _address_plan(rig: Rig, rf: RigFixture, rows: List[RigFixture], universe: int, address: int,
+                  dry_run: bool) -> Dict[str, Any]:
+    plan = walk_address_find.plan_move(rf, universe, address, rows)
+    out = {"rig_id": rig.id, "dry_run": dry_run, **plan, "undo": None, "walk_goes_stale": _had_walk(rig, rf),
+           "locked": bool(rf.is_address_locked)}
+    if plan["refused"]:
+        out["message"] = (f"Cannot move {plan['label']} to {plan['after']['address_label']}: "
+                          + " ".join(c["message"] for c in plan["collisions"][:3]) + " Nothing was changed.")
+    elif rf.is_address_locked:
+        out["refused"] = True
+        out["message"] = (f"{plan['label']}'s address is locked, so it cannot be moved from here. "
+                          "Unlock it in the patch first. Nothing was changed.")
+    else:
+        out["message"] = (f"Would move {plan['label']} from {plan['before']['footprint']} "
+                          f"to {plan['after']['footprint']}.")
+    return out
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/{fixture_id}/apply")
+async def apply_address(rig_id: int, fixture_id: int, body: AddressChange, request: Request = None,
+                        dry_run: bool = Query(False, description="Answer the change and change nothing."),
+                        db: AsyncSession = Depends(get_db)):
+    """Move this fixture's start to the address that lit, after the operator confirms.
+
+    Refused (409) when the footprint there would overlap another fixture or run
+    past 512, when the fixture's address is locked, or while a walk that
+    includes it is running (or finished and not stopped). Writes `universe` and
+    `dmx_address` only, through the same write as readiness Re-address, with one
+    step of undo by token (POST .../address-find/undo). Sends nothing to the
+    lights (a Find address hold on this fixture is let go first). The saved
+    walk stops counting (its patch changed), so walk it again.
+    """
+    rig, rows = await _mode_rows(db, rig_id)
+    rf = _find(rows, fixture_id)
+    if rf.mode is None:
+        raise HTTPException(status_code=422, detail=f"{_label(rf)} has no DMX mode, so its footprint is unknown.")
+    if (rf.universe or 0) == body.universe and rf.dmx_address == body.dmx_address:
+        raise HTTPException(status_code=422, detail=(
+            f"{_label(rf)} is already at {walk_mode_fix.address_label(body.universe, body.dmx_address)}."))
+    plan = _address_plan(rig, rf, rows, body.universe, body.dmx_address, dry_run=dry_run)
+    if dry_run:
+        return plan
+    if plan["refused"]:
+        raise HTTPException(status_code=409, detail={"message": plan["message"], "collisions": plan["collisions"]})
+    if _walking(rig_id, rf.id):
+        raise HTTPException(status_code=409, detail=(
+            "A function walk with this light is running (or finished but not stopped). "
+            "Stop the walk first, then change the address."))
+    find = address_finder.get(rig_id)
+    if find is not None and find.fixture_id == rf.id:
+        await address_finder.stop(get_test_service(request), find.find_id, reason="applied")
+
+    token = uuid.uuid4().hex
+    after_signature = setup_check.patch_signature(body.universe, body.dmx_address, rf.mode_id)
+    await readiness_endpoints.write_addresses(db, rig, rows, {rf.id: (body.universe, body.dmx_address)},
+                                              undo_token=token, signatures={str(rf.id): after_signature})
+    logger.info("Find address: rig %s fixture %s moved to %s", rig_id, rf.id, plan["after"]["address_label"])
+    return {
+        **plan, "dry_run": False,
+        "undo": {"token": token, "label": "Undo address change"},
+        "message": (f"Moved {plan['label']} to {plan['after']['footprint']}. Leave the unit where it is "
+                    "(it already answers there), then walk it again: the earlier walk no longer counts."),
+    }
+
+
+@router.post("/rigs/{rig_id}/function-walk/address-find/undo")
+async def undo_address(rig_id: int, body: ModeUndo, db: AsyncSession = Depends(get_db)):
+    """Put back exactly the address the last Find address change replaced.
+
+    Refused (409), with nothing put back, when another change has replaced
+    that undo since, or the fixture's patch (universe, address or mode) is no
+    longer what the change left.
+    """
+    restored = await _undo_with_token(db, rig_id, body.undo_token, readiness_undo.FIX_READDRESS,
+                                      "address change", "address")
     names = ", ".join(r["name"] or f"Fixture {r['id']}" for r in restored)
     return {"rig_id": rig_id, "restored": restored, "undo": None,
-            "message": f"Undid the mode change: {names} back on the DMX mode it had."}
+            "message": f"Undid the address change: {names} back at the address it had."}
+
+
+async def release_find_for_socket(rig_id: int, find_id: Optional[str], service: Any) -> bool:
+    """The dialog's socket closed: let go of the light it was finding."""
+    find = address_finder.get(rig_id)
+    if find is None or (find_id and find.find_id != find_id):
+        return False
+    return (await address_finder.stop(service, find.find_id, reason="disconnected")) is not None
+
+
+@ws_router.websocket("/function-walk/{rig_id}/address-find")
+async def find_socket(websocket: WebSocket, rig_id: int):
+    """Open while the Find address dialog is. When it closes the light is let go of (dead-man)."""
+    from app.api.endpoints.websocket import reject_unauthenticated
+
+    if await reject_unauthenticated(websocket):
+        return
+    find_id = websocket.query_params.get("find_id") or None
+    await websocket.accept()
+    try:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # pragma: no cover - any end of the socket is the same
+        logger.debug("Find address socket ended", exc_info=True)
+    finally:
+        if address_finder.get(rig_id) is not None:
+            try:
+                service = get_test_service(websocket)
+            except HTTPException:
+                service = None
+            if service is not None:
+                await release_find_for_socket(rig_id, find_id, service)
 
 
 async def release_for_socket(rig_id: int, walk_id: Optional[str], service: Any) -> bool:

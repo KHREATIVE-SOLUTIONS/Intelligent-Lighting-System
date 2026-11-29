@@ -19,7 +19,10 @@ import itertools
 from types import SimpleNamespace
 
 import pytest
+from httpx import AsyncClient
 
+from app.api.endpoints import function_walk as walk_endpoints
+from app.main import app
 from app.services.fixture_test import function_walk as fw
 from app.services.fixture_test import walk_address_find as waf
 from app.services.fixture_test import walk_mode_fix
@@ -28,6 +31,8 @@ from app.services.fixture_test.walk_address_find import address_finder
 from tests.integration.test_function_walk import (  # noqa: F401 - dmx_state is a fixture
     RGB_WASH, FakeEngine, _settle, dmx_state,
 )
+from tests.integration.test_walk_mode_fix import _fail_colour, _walk_record
+from tests.integration.test_walk_mode_fix import _rig as _mode_rig
 
 
 def _mode(count, mode_id=1):
@@ -298,3 +303,278 @@ async def test_that_one_lit_lets_go_and_keeps_the_candidate(dmx_state):
         await address_finder.move(service, _app_state(dmx_state), find, +1)
     assert address_finder.state(find)["chosen"]["dmx_address"] == chosen["dmx_address"]
     await address_finder.stop(service)
+
+
+# ---------------------------------------------------------------------------
+# The API: from a failed walk to a moved patch, and back
+# ---------------------------------------------------------------------------
+
+
+def _url(rig_id, tail=""):
+    return f"/api/rigs/{rig_id}/function-walk/address-find{tail}"
+
+
+async def _address_of(client, rig_id, fixture_id):
+    rig = (await client.get(f"/api/rigs/{rig_id}")).json()
+    rf = next(f for f in rig["fixtures"] if f["id"] == fixture_id)
+    return rf["universe"], rf["dmx_address"]
+
+
+async def _find_start(client, rig_id, fixture_id, **extra):
+    response = await client.post(_url(rig_id, "/start"), json={"fixture_id": fixture_id, **extra})
+    assert response.status_code == 200, response.text
+    return response.json()["find"]
+
+
+async def test_find_address_lights_the_off_by_one_address_first_through_the_output_stage(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _fail_colour(client, rig_id, ids[0])
+    find = await _find_start(client, rig_id, ids[0])
+    assert find["status"] == "running" and find["holding"] is True
+    assert find["candidate"]["dmx_address"] == 2 and find["candidate"]["kind"] == "off_by_one"
+    assert find["candidate"]["address_label"] == "1.002" and "off-by-one" in find["candidate"]["reason"]
+    assert find["patched"]["footprint"] == "1.001-007" and find["likely_count"] >= 2
+    frame = _settle(dmx_state)
+    assert frame[0] == 0 and list(frame[1:6]) == [255] * 5, "the look is not at 1.002"
+    assert not frame[20:30].any(), "Wash 2 lit as well"
+    dmx_state.output_stage.set_master(0.5)
+    assert _settle(dmx_state, start=200.0)[1] == 127, "not under the grand master"
+    dmx_state.output_stage.set_master(1.0)
+
+    nxt = (await client.post(_url(rig_id, "/next"), json={"find_id": find["find_id"]})).json()["find"]
+    assert nxt["index"] == 1 and nxt["candidate"]["dmx_address"] != 2
+    back = (await client.post(_url(rig_id, "/back"))).json()["find"]
+    assert back["index"] == 0
+    # Reading changes nothing.
+    assert (await client.get(_url(rig_id))).json()["find"]["index"] == 0
+    stopped = (await client.post(_url(rig_id, "/stop"))).json()
+    assert stopped["stopped"] is True and stopped["find"] is None
+    assert max(dmx_state.get_universe(0).data[:40]) == 0
+    assert (await client.post(_url(rig_id, "/stop"))).json()["stopped"] is False
+
+
+async def test_find_address_refuses_while_the_output_is_not_safe_to_test(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    dmx_state.output_stage.blackout()
+    refused = await client.post(_url(rig_id, "/start"), json={"fixture_id": ids[0]})
+    assert refused.status_code == 409 and "lackout" in refused.json()["detail"]
+    assert address_finder.current is None
+    missing = await client.post(_url(rig_id, "/start"), json={"fixture_id": 999999})
+    assert missing.status_code == 404
+
+
+async def test_find_address_takes_the_wire_from_a_walk_and_a_walk_takes_it_back(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    started = await client.post(f"/api/rigs/{rig_id}/function-walk/start", json={"fixture_id": ids[0]})
+    assert started.status_code == 200
+    await _find_start(client, rig_id, ids[0])
+    assert walk_endpoints.walk_runner.current is None, "the walk was left holding the light"
+    restarted = await client.post(f"/api/rigs/{rig_id}/function-walk/start", json={"fixture_id": ids[0]})
+    assert restarted.status_code == 200
+    assert address_finder.current is None
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+    # A setup check takes it too.
+    await _find_start(client, rig_id, ids[0])
+    shown = await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[1]}/setup-check/show",
+                              json={"check": "flash", "look": "white"})
+    assert shown.status_code == 200, shown.text
+    assert address_finder.current is None
+
+
+async def test_old_test_stop_route_releases_find_address(client: AsyncClient, sample_rig_data, dmx_state):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _find_start(client, rig_id, ids[0])
+    stopped = await client.post(f"/api/rigs/{rig_id}/fixtures/{ids[0]}/test/stop")
+    assert stopped.status_code == 200, stopped.text
+    await asyncio.sleep(0.05)
+    assert max(dmx_state.get_universe(0).data[:40]) == 0
+    state = (await client.get(_url(rig_id))).json()["find"]
+    assert state["status"] == "released" and state["holding"] is False
+    late = await client.post(_url(rig_id, "/next"))
+    assert late.status_code == 409
+
+
+async def test_two_minutes_with_no_answer_lets_go_over_the_api(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    monkeypatch.setattr(fw, "TICK_S", 0.02)
+    monkeypatch.setattr(fw, "IDLE_TIMEOUT_S", 0.15)
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _find_start(client, rig_id, ids[0])
+    for _ in range(6):
+        await asyncio.sleep(0.06)
+        await client.get(_url(rig_id))
+    state = (await client.get(_url(rig_id))).json()["find"]
+    assert state["released_reason"] == "idle" and max(dmx_state.get_universe(0).data[:40]) == 0
+    late = await client.post(_url(rig_id, "/next"))
+    assert late.status_code == 409 and "two minutes" in late.json()["detail"]
+
+
+async def test_closing_the_socket_lets_go_and_a_stale_socket_does_not(
+    client: AsyncClient, sample_rig_data, dmx_state, monkeypatch
+):
+    from app.api.endpoints import websocket as websocket_module
+
+    monkeypatch.setattr(websocket_module.settings, "AUTH_ENABLED", False)
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    find = await _find_start(client, rig_id, ids[0])
+
+    class FakeSocket:
+        def __init__(self, find_id):
+            self.query_params = {"find_id": find_id}
+            self.app = app
+            self.accepted = False
+
+        async def accept(self):
+            self.accepted = True
+
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+    await walk_endpoints.find_socket(FakeSocket("an-older-session"), rig_id)
+    assert address_finder.current is not None and address_finder.current.status == "running"
+    socket = FakeSocket(find["find_id"])
+    await walk_endpoints.find_socket(socket, rig_id)
+    assert socket.accepted and address_finder.current is None
+    assert max(dmx_state.get_universe(0).data[:40]) == 0
+
+
+async def test_that_one_lit_answers_a_dry_run_and_writes_nothing(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _fail_colour(client, rig_id, ids[0])
+    await _find_start(client, rig_id, ids[0])
+    lit = await client.post(_url(rig_id, "/lit"))
+    assert lit.status_code == 200, lit.text
+    body = lit.json()
+    plan = body["plan"]
+    assert plan["dry_run"] is True and plan["refused"] is False and plan["collisions"] == []
+    assert plan["before"]["footprint"] == "1.001-007" and plan["after"]["footprint"] == "1.002-008"
+    assert plan["walk_goes_stale"] is True and plan["undo"] is None
+    assert body["find"]["status"] == "released" and body["find"]["chosen"]["dmx_address"] == 2
+    assert max(dmx_state.get_universe(0).data[:40]) == 0, "the light is still held after That one lit"
+    assert await _address_of(client, rig_id, ids[0]) == (0, 1)
+    assert (await _walk_record(client, rig_id, ids[0]))["current"] is True
+
+
+async def test_apply_moves_the_patch_the_walk_goes_stale_and_undo_puts_it_back(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _fail_colour(client, rig_id, ids[0])
+    sent = len(dmx_state.socket.packets)
+    applied = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 2})
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert body["dry_run"] is False and body["walk_goes_stale"] is True
+    token = body["undo"]["token"]
+    assert token and "walk it again" in body["message"]
+    assert await _address_of(client, rig_id, ids[0]) == (0, 2)
+    assert await _address_of(client, rig_id, ids[1]) == (0, 21)
+    record = await _walk_record(client, rig_id, ids[0])
+    assert record["current"] is False and record["failed"] == []
+
+    undone = await client.post(_url(rig_id, "/undo"), json={"undo_token": token})
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["restored"][0]["to"] == {"universe": 0, "dmx_address": 1}
+    assert await _address_of(client, rig_id, ids[0]) == (0, 1)
+    assert (await _walk_record(client, rig_id, ids[0]))["current"] is True
+    again = await client.post(_url(rig_id, "/undo"), json={"undo_token": token})
+    assert again.status_code == 409
+    assert len(dmx_state.socket.packets) == sent, "changing the patch sent something to the lights"
+
+
+async def test_a_move_that_would_collide_or_a_locked_light_is_refused(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    dry = (await client.post(_url(rig_id, f"/{ids[0]}/apply?dry_run=true"),
+                             json={"universe": 0, "dmx_address": 18})).json()
+    assert dry["refused"] is True and "would overlap Wash 2" in dry["message"]
+    refused = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 18})
+    assert refused.status_code == 409 and refused.json()["detail"]["collisions"]
+    past = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 510})
+    assert past.status_code == 409
+    same = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 1})
+    assert same.status_code == 422
+    locked = await client.put(f"/api/rigs/{rig_id}/fixtures/{ids[0]}", json={"is_address_locked": True})
+    assert locked.status_code == 200, locked.text
+    refused = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 2})
+    assert refused.status_code == 409 and "locked" in refused.json()["detail"]["message"]
+    assert await _address_of(client, rig_id, ids[0]) == (0, 1)
+
+
+async def test_an_address_cannot_change_while_a_walk_with_the_fixture_is_not_stopped(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await client.post(f"/api/rigs/{rig_id}/function-walk/start", json={"fixture_id": ids[0]})
+    refused = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 2})
+    assert refused.status_code == 409 and "Stop the walk first" in refused.json()["detail"]
+    await client.post(f"/api/rigs/{rig_id}/function-walk/stop")
+    after = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 2})
+    assert after.status_code == 200, after.text
+
+
+async def test_apply_lets_go_of_a_find_still_holding_this_light(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, _ = await _mode_rig(client, sample_rig_data)
+    await _find_start(client, rig_id, ids[0])
+    applied = await client.post(_url(rig_id, f"/{ids[0]}/apply"), json={"universe": 0, "dmx_address": 2})
+    assert applied.status_code == 200, applied.text
+    assert address_finder.current is None and max(dmx_state.get_universe(0).data[:40]) == 0
+
+
+async def test_undo_is_refused_after_the_fixture_is_repatched(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, modes = await _mode_rig(client, sample_rig_data)
+    token = (await client.post(_url(rig_id, f"/{ids[0]}/apply"),
+                               json={"universe": 0, "dmx_address": 2})).json()["undo"]["token"]
+    changed = await client.put(f"/api/rigs/{rig_id}/fixtures/{ids[0]}", json={"mode_id": modes["5ch"]})
+    assert changed.status_code == 200, changed.text
+    response = await client.post(_url(rig_id, "/undo"), json={"undo_token": token})
+    assert response.status_code == 409 and "re-patched since" in response.json()["detail"]["message"]
+    assert await _address_of(client, rig_id, ids[0]) == (0, 2)
+
+    token = (await client.post(_url(rig_id, f"/{ids[0]}/apply"),
+                               json={"universe": 0, "dmx_address": 101})).json()["undo"]["token"]
+    moved = await client.put(f"/api/rigs/{rig_id}/fixtures/{ids[0]}", json={"dmx_address": 201})
+    assert moved.status_code == 200
+    response = await client.post(_url(rig_id, "/undo"), json={"undo_token": token})
+    assert response.status_code == 409
+    assert await _address_of(client, rig_id, ids[0]) == (0, 201)
+
+
+async def test_undo_is_refused_once_another_fix_replaced_it_and_tokens_do_not_cross(
+    client: AsyncClient, sample_rig_data, dmx_state
+):
+    rig_id, ids, modes = await _mode_rig(client, sample_rig_data)
+    token = (await client.post(_url(rig_id, f"/{ids[0]}/apply"),
+                               json={"universe": 0, "dmx_address": 2})).json()["undo"]["token"]
+    mode_token = (await client.post(f"/api/rigs/{rig_id}/function-walk/mode-check/{ids[1]}/apply",
+                                    json={"mode_id": modes["5ch"]})).json()["undo"]["token"]
+    response = await client.post(_url(rig_id, "/undo"), json={"undo_token": token})
+    assert response.status_code == 409 and "another change" in response.json()["detail"]["message"]
+    assert await _address_of(client, rig_id, ids[0]) == (0, 2)
+    # A mode change's token does not undo through Find address.
+    crossed = await client.post(_url(rig_id, "/undo"), json={"undo_token": mode_token})
+    assert crossed.status_code == 409
+    # And the other way round.
+    token = (await client.post(_url(rig_id, f"/{ids[0]}/apply"),
+                               json={"universe": 0, "dmx_address": 101})).json()["undo"]["token"]
+    crossed = await client.post(f"/api/rigs/{rig_id}/function-walk/mode-check/undo", json={"undo_token": token})
+    assert crossed.status_code == 409
+    assert await _address_of(client, rig_id, ids[0]) == (0, 101)
+    # The readiness Undo takes back the latest change, as it does for Re-address.
+    undone = await client.post(f"/api/rigs/{rig_id}/readiness/fix/undo")
+    assert undone.status_code == 200 and undone.json()["fix"] == "readdress"
+    assert await _address_of(client, rig_id, ids[0]) == (0, 2)

@@ -47,6 +47,14 @@ WALK_PATHS = [
     ("GET", "/api/rigs/1/function-walk/mode-check/{fixture_id}"),
     ("POST", "/api/rigs/1/function-walk/mode-check/{fixture_id}/apply"),
     ("POST", "/api/rigs/1/function-walk/mode-check/undo"),
+    ("POST", "/api/rigs/1/function-walk/address-find/start"),
+    ("GET", "/api/rigs/1/function-walk/address-find"),
+    ("POST", "/api/rigs/1/function-walk/address-find/next"),
+    ("POST", "/api/rigs/1/function-walk/address-find/back"),
+    ("POST", "/api/rigs/1/function-walk/address-find/stop"),
+    ("POST", "/api/rigs/1/function-walk/address-find/lit"),
+    ("POST", "/api/rigs/1/function-walk/address-find/{fixture_id}/apply"),
+    ("POST", "/api/rigs/1/function-walk/address-find/undo"),
 ]
 
 
@@ -139,6 +147,12 @@ def _reset_runner():
         walk.task.cancel()
     walk_runner.current = None
     walk_runner._lock = None
+    from app.services.fixture_test.walk_address_find import address_finder
+    find = address_finder.current
+    if find is not None and find.task is not None and not find.task.done():
+        find.task.cancel()
+    address_finder.current = None
+    address_finder._lock = None
 
 
 @pytest.fixture
@@ -326,6 +340,7 @@ def test_the_walk_routes_are_registered():
     for _, path in WALK_PATHS:
         assert path.replace("/rigs/1", "/rigs/{rig_id}") in registered
     assert "/ws/function-walk/{rig_id}" in registered
+    assert "/ws/function-walk/{rig_id}/address-find" in registered
 
 
 @pytest.mark.parametrize("method,path", WALK_PATHS)

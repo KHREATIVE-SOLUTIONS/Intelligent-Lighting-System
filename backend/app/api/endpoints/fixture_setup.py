@@ -36,6 +36,7 @@ from app.models.fixture import FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.services.fixture_test import setup_check
 from app.services.fixture_test.function_walk import walk_runner
+from app.services.fixture_test.walk_address_find import address_finder
 from app.services.fixture_test.setup_check import setup_hold
 
 logger = logging.getLogger(__name__)
@@ -229,8 +230,9 @@ async def show_look(
     # A walkthrough owns the wire while it runs; it lets go before this takes it.
     for session in list(rig_identify._sessions.values()):
         await rig_identify._end_session(session, service)
-    # So does a function walk.
+    # So does a function walk, and Find address.
     await walk_runner.stop(service, reason="taken")
+    await address_finder.stop(service, reason="taken")
 
     await setup_hold.show(
         service, request.app.state,
