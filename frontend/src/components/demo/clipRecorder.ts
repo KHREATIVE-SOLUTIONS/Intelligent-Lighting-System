@@ -1,7 +1,8 @@
 /**
  * Owner demo mode: record a short clip of the 3D view to send a venue owner.
  *
- * The pure parts (which WebM type to ask for, the file name, whether this
+ * The pure parts (which MP4 or WebM type to ask for, the file name and its
+ * extension from what the recorder really made, whether this
  * browser can record at all) and one recording session with every way it can
  * end. Nothing here imports React or three: the canvas, the recorder class,
  * the per-frame hook and the 2D canvas factory are passed in, so the tests can
@@ -20,13 +21,32 @@ export const CANVAS_WATCH_MS = 500;
 /** If a recorder never says it has stopped, give up waiting after this long. */
 export const STOP_GRACE_MS = 3000;
 
-/** Best first. All WebM, so the file is always .webm. */
-export const MIME_PREFERENCE = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'] as const;
+export const CLIP_FORMATS = ['mp4', 'webm'] as const;
+export type ClipFormat = (typeof CLIP_FORMATS)[number];
+export const CLIP_FORMAT_LABELS: Record<ClipFormat, string> = {
+  mp4: 'MP4 (plays on iPhone)',
+  webm: 'WebM',
+};
+/** Shown on a greyed-out format option. */
+export const FORMAT_UNSUPPORTED_REASON = 'not in this browser';
 
-/** The first type the browser says it can record, or null for none. */
-export function pickMimeType(isTypeSupported: ((type: string) => boolean) | undefined): string | null {
+/** Best first, per format. H.264 baseline + AAC plays on every iPhone and Mac. */
+export const MP4_PREFERENCE = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'] as const;
+export const WEBM_PREFERENCE = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'] as const;
+export const FORMAT_PREFERENCE: Record<ClipFormat, readonly string[]> = {
+  mp4: MP4_PREFERENCE,
+  webm: WEBM_PREFERENCE,
+};
+/** The WebM list, kept under its old name. */
+export const MIME_PREFERENCE = WEBM_PREFERENCE;
+
+/** The first type (of `preference`, WebM by default) the browser says it can record, or null for none. */
+export function pickMimeType(
+  isTypeSupported: ((type: string) => boolean) | undefined,
+  preference: readonly string[] = WEBM_PREFERENCE,
+): string | null {
   if (typeof isTypeSupported !== 'function') return null;
-  for (const type of MIME_PREFERENCE) {
+  for (const type of preference) {
     try {
       if (isTypeSupported(type)) return type;
     } catch {
@@ -51,11 +71,23 @@ export function safeFilePart(text: string | null | undefined, fallback = 'rig'):
   return cleaned || fallback;
 }
 
-/** ils-demo-<rig name>-<YYYYMMDD-HHMM>.webm, in local time. */
-export function clipFileName(rigName: string | null | undefined, when: Date): string {
+/**
+ * The file extension for what the recorder really produced. Browsers may hand
+ * back a different type than was asked for (or none at all), so this reads the
+ * recorder's own mimeType and only falls back to the asked-for format.
+ */
+export function extensionForMime(mimeType: string | null | undefined, fallback: ClipFormat = 'webm'): ClipFormat {
+  const base = String(mimeType ?? '').split(';')[0].trim().toLowerCase();
+  if (base === 'video/mp4' || base === 'audio/mp4') return 'mp4';
+  if (base === 'video/webm' || base === 'audio/webm') return 'webm';
+  return fallback;
+}
+
+/** ils-demo-<rig name>-<YYYYMMDD-HHMM>.<ext>, in local time. */
+export function clipFileName(rigName: string | null | undefined, when: Date, ext: ClipFormat = 'webm'): string {
   const stamp = `${when.getFullYear()}${pad(when.getMonth() + 1)}${pad(when.getDate())}`
     + `-${pad(when.getHours())}${pad(when.getMinutes())}`;
-  return `ils-demo-${safeFilePart(rigName)}-${stamp}.webm`;
+  return `ils-demo-${safeFilePart(rigName)}-${stamp}.${ext}`;
 }
 
 /** "0:30", "1:00". */
@@ -76,8 +108,16 @@ export type RecordEnv = {
   canvasPrototype?: { captureStream?: unknown } | undefined;
 };
 
+/** The type to ask for in each format, or null where this browser cannot record it. */
+export type FormatTypes = Record<ClipFormat, string | null>;
+
 export type RecordSupport =
-  | { ok: true; mimeType: string }
+  | {
+    ok: true;
+    formats: FormatTypes;
+    /** MP4 when the browser can record any MP4 type, else WebM. */
+    preferred: ClipFormat;
+  }
   | { ok: false; reason: string };
 
 export function browserRecordEnv(): RecordEnv {
@@ -88,15 +128,24 @@ export function browserRecordEnv(): RecordEnv {
   };
 }
 
-/** Can this browser record the 3D view, and in which type? The reason is short, for the UI. */
+/** Can this browser record the 3D view, and in which types? The reason is short, for the UI. */
 export function recordingSupport(env: RecordEnv = browserRecordEnv()): RecordSupport {
   if (!env.MediaRecorder) return { ok: false, reason: 'This browser cannot record video' };
   if (typeof env.canvasPrototype?.captureStream !== 'function') {
     return { ok: false, reason: 'This browser cannot capture the 3D view' };
   }
-  const mimeType = pickMimeType(env.MediaRecorder.isTypeSupported?.bind(env.MediaRecorder));
-  if (!mimeType) return { ok: false, reason: 'This browser cannot record WebM video' };
-  return { ok: true, mimeType };
+  const ask = env.MediaRecorder.isTypeSupported?.bind(env.MediaRecorder);
+  const formats: FormatTypes = {
+    mp4: pickMimeType(ask, MP4_PREFERENCE),
+    webm: pickMimeType(ask, WEBM_PREFERENCE),
+  };
+  if (!formats.mp4 && !formats.webm) return { ok: false, reason: 'This browser cannot record MP4 or WebM video' };
+  return { ok: true, formats, preferred: formats.mp4 ? 'mp4' : 'webm' };
+}
+
+/** A stored format choice, if it is one this browser can record; else the preferred one. */
+export function chooseFormat(stored: string | null | undefined, formats: FormatTypes, preferred: ClipFormat): ClipFormat {
+  return (stored === 'mp4' || stored === 'webm') && formats[stored] ? stored : preferred;
 }
 
 /** The overlay text burned into the clip, one entry per line (empty lines dropped). */

@@ -12,17 +12,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { addAfterEffect } from '@react-three/fiber';
 import {
-  DEFAULT_CLIP_S, clipFileName, recordingSupport, startClip,
+  DEFAULT_CLIP_S, chooseFormat, clipFileName, extensionForMime, recordingSupport, startClip,
 } from './clipRecorder';
 import type {
-  ClipLengthS, ClipResult, ClipSession, RecordEnv, RecorderCtor, StopReason,
+  ClipFormat, ClipLengthS, ClipResult, ClipSession, FormatTypes, RecordEnv, RecorderCtor, StopReason,
 } from './clipRecorder';
 
 export type ClipPhase = 'idle' | 'recording' | 'done';
 
+/** localStorage key for the remembered clip format. */
+export const CLIP_FORMAT_KEY = 'ils.demo.clipFormat';
+
+type FormatStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+function defaultStorage(): FormatStorage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null; // Storage blocked (private mode, sandboxed frame).
+  }
+}
+
+const storageOf = (d: { storage?: FormatStorage | null }) => (d.storage !== undefined ? d.storage : defaultStorage());
+
+const NO_FORMATS: FormatTypes = { mp4: null, webm: null };
+
 export type FinishedClip = {
   url: string;
   fileName: string;
+  /** What the recorder really produced; the extension follows it. */
+  mimeType: string;
   size: number;
   reason: StopReason;
   burnedIn: boolean;
@@ -46,6 +65,8 @@ export type ClipRecorderDeps = {
   now?: () => Date;
   createObjectURL?: (blob: Blob) => string;
   revokeObjectURL?: (url: string) => void;
+  /** Where the format choice is remembered; localStorage by default. */
+  storage?: FormatStorage | null;
 };
 
 export type ClipRecorder = {
@@ -55,6 +76,12 @@ export type ClipRecorder = {
   phase: ClipPhase;
   lengthS: ClipLengthS;
   setLengthS: (s: ClipLengthS) => void;
+  /** The chosen format; always one this browser can record while supported. */
+  format: ClipFormat;
+  /** The type each format asks for, null where this browser cannot record it. */
+  formats: FormatTypes;
+  /** Ignored for a format the browser cannot record; remembered otherwise. */
+  setFormat: (f: ClipFormat) => void;
   overlayOn: boolean;
   setOverlayOn: (on: boolean) => void;
   /** Date.now() start time of the running recording, for the countdown. */
@@ -80,6 +107,17 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
   const support = useMemo(() => recordingSupport(deps.env), [deps.env]);
   const [phase, setPhase] = useState<ClipPhase>('idle');
   const [lengthS, setLengthS] = useState<ClipLengthS>(DEFAULT_CLIP_S);
+  const formats = support.ok ? support.formats : NO_FORMATS;
+  const [storedFormat, setStoredFormat] = useState<string | null>(() => {
+    try { return storageOf(deps)?.getItem(CLIP_FORMAT_KEY) ?? null; } catch { return null; }
+  });
+  // A remembered format this browser cannot record falls back to the preferred one.
+  const format: ClipFormat = support.ok ? chooseFormat(storedFormat, formats, support.preferred) : 'webm';
+  const setFormat = useCallback((f: ClipFormat) => {
+    if (!formats[f]) return;
+    setStoredFormat(f);
+    try { storageOf(depsRef.current)?.setItem(CLIP_FORMAT_KEY, f); } catch { /* not remembered, still used */ }
+  }, [formats]);
   const [overlayOn, setOverlayOn] = useState(true);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [burningIn, setBurningIn] = useState(false);
@@ -89,6 +127,7 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
   const session = useRef<ClipSession | null>(null);
   const mounted = useRef(true);
   const clipUrl = useRef<string | null>(null);
+  const askedFormat = useRef<ClipFormat>('webm');
 
   const revoke = useCallback(() => {
     if (clipUrl.current) {
@@ -113,9 +152,12 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
     revoke();
     const url = (d.createObjectURL ?? URL.createObjectURL)(result.blob);
     clipUrl.current = url;
+    // The recorder may have made another type than was asked for: name the file for what it made.
+    const ext = extensionForMime(result.mimeType, askedFormat.current);
     setClip({
       url,
-      fileName: clipFileName(d.getRigName(), (d.now ?? (() => new Date()))()),
+      fileName: clipFileName(d.getRigName(), (d.now ?? (() => new Date()))(), ext),
+      mimeType: result.mimeType,
       size: result.blob.size,
       reason: result.reason,
       burnedIn: result.burnedIn,
@@ -127,6 +169,8 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
 
   const start = useCallback(() => {
     if (!support.ok || session.current) return;
+    const mimeType = support.formats[format];
+    if (!mimeType) return;
     const d = depsRef.current;
     const canvas = d.getCanvas();
     if (!canvas) {
@@ -141,7 +185,7 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
       const s = startClip({
         canvas,
         lengthMs: lengthS * 1000,
-        mimeType: support.mimeType,
+        mimeType,
         MediaRecorder: Recorder,
         audio: d.getAudio?.() ?? null,
         overlay: overlayOn
@@ -150,6 +194,7 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
         onDone,
       });
       session.current = s;
+      askedFormat.current = format;
       setStartedAt(Date.now());
       setBurningIn(s.burnedIn);
       setPhase('recording');
@@ -157,7 +202,7 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
       setError('Could not start recording');
       setPhase('idle');
     }
-  }, [support, lengthS, overlayOn, onDone, revoke]);
+  }, [support, format, lengthS, overlayOn, onDone, revoke]);
 
   const stop = useCallback(() => session.current?.stop('stopped'), []);
 
@@ -199,6 +244,9 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
     phase,
     lengthS,
     setLengthS,
+    format,
+    formats,
+    setFormat,
     overlayOn,
     setOverlayOn,
     startedAt,

@@ -1,16 +1,20 @@
 /**
  * Owner demo mode: the "Record clip" row in the overlay.
  *
- * Idle: length (15, 30, 60 s), "Show overlay in clip", Record clip.
+ * Idle: length (15, 30, 60 s), format (MP4 or WebM; one the browser cannot
+ * record is greyed out with the reason), "Show overlay in clip", Record clip.
  * Recording: a red REC dot with the time left, and Stop.
- * Done: Download (ils-demo-<rig>-<YYYYMMDD-HHMM>.webm) and Discard.
+ * Done: Download (ils-demo-<rig>-<YYYYMMDD-HHMM>.mp4 or .webm, from the type
+ * the recorder really made) and Discard.
  * The countdown ticks inside RecCountdown only, so the page and the 3D view
  * are not re-rendered by it.
  */
 import { useEffect, useState } from 'react';
 import { Box, Button, Checkbox, FormControlLabel, NativeSelect, Typography } from '@mui/material';
-import { CLIP_LENGTHS_S, formatClock, formatSize } from './clipRecorder';
-import type { ClipLengthS } from './clipRecorder';
+import {
+  CLIP_FORMATS, CLIP_FORMAT_LABELS, CLIP_LENGTHS_S, FORMAT_UNSUPPORTED_REASON, formatClock, formatSize,
+} from './clipRecorder';
+import type { ClipFormat, ClipLengthS } from './clipRecorder';
 import type { ClipRecorder } from './useClipRecorder';
 
 export const COUNTDOWN_EVERY_MS = 250;
@@ -99,6 +103,23 @@ export default function ClipRecorderControl({ recorder, hasAudio }: { recorder: 
           sx={{ color: '#fff', minWidth: 56, '& option': { color: '#000' } }}
         >
           {CLIP_LENGTHS_S.map((s) => <option key={s} value={s}>{s} s</option>)}
+        </NativeSelect>
+        <NativeSelect
+          variant="standard"
+          value={r.format}
+          disabled={!r.supported}
+          onChange={(e) => r.setFormat(e.target.value as ClipFormat)}
+          inputProps={{ 'aria-label': 'Clip format' }}
+          sx={{ color: '#fff', minWidth: 72, '& option': { color: '#000' }, '& option:disabled': { color: '#888' } }}
+        >
+          {CLIP_FORMATS.map((f) => {
+            const can = !!r.formats[f];
+            return (
+              <option key={f} value={f} disabled={!can}>
+                {can ? CLIP_FORMAT_LABELS[f] : `${CLIP_FORMAT_LABELS[f]} - ${FORMAT_UNSUPPORTED_REASON}`}
+              </option>
+            );
+          })}
         </NativeSelect>
         <FormControlLabel
           control={(
