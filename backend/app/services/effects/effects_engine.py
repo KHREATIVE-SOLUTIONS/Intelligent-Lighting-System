@@ -4809,12 +4809,19 @@ class EffectsEngine:
     # === Live busking ===
 
     def busking_flash_limit_hz(self) -> float:
-        """The flash rate the venue allows now: the stage's, or the engine's own cap."""
+        """How fast the busking strobe may flash now. Zero while strobing is off.
+
+        The venue's strobe switch (no_strobe, camera mode, a theatre) is a
+        complete off switch, for the panel's strobe as for the show's. When it
+        is on, the stage's flash limit applies, or the engine's own cap.
+        """
+        allowed, cap = self.flash_policy()
+        if not allowed:
+            return 0.0
         stage = self._output_stage
         if stage is not None:
             return float(stage.flash_limit_hz)
-        allowed, cap = self.flash_policy()
-        return cap if allowed else min(cap, 3.0)
+        return float(cap)
 
     def busked_states(self, now: Optional[float] = None):
         """The fixtures to render this frame with the busking overrides in, or None.
@@ -4844,11 +4851,19 @@ class EffectsEngine:
                 busking.set_blackout(True, now=now, from_level=0.0)
             self.busked_states(now)
             return
-        was_dark = self.blackout_active and busking.blackout_level(now) >= 1.0
+        if self.blackout_active and busking.blackout_level(now) >= 1.0:
+            # Released from an instant blackout the busking fade never saw.
+            # Under that latch the buffers still hold the lit show, so a dark
+            # frame from the fade goes into them first; unlatching before it
+            # would let the transmitter send one lit frame. Then fade in.
+            busking.set_blackout(False, now=now, from_level=0.0)
+            self._blackout_latched = False  # so _emit_dmx renders, faded to dark
+            self._emit_dmx()
+            self.restore()
+            busking.set_blackout(False, now=now, from_level=0.0)
+            return
         self.restore()
-        # Released from an instant blackout the busking fade never saw: fade
-        # in from dark rather than snap.
-        busking.set_blackout(False, now=now, from_level=0.0 if was_dark else None)
+        busking.set_blackout(False, now=now)
 
     def busking_freeze(self, active: bool, now: Optional[float] = None) -> None:
         self.busking.set_freeze(active, self.fixtures.fixtures, now=now)

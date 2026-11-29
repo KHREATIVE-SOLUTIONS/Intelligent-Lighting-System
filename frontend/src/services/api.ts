@@ -1522,7 +1522,8 @@ export interface BuskingState {
   freeze: { active: boolean; releasing: boolean; release_s: number };
   colour: { active: boolean; name: string | null; rgb: number[] | null; group: string | null; fade_s: number };
   flash: BuskingHold;
-  strobe: BuskingHold & { cap_hz: number; rate_hz: number };
+  // blocked: the venue has strobing switched off, so holding does nothing.
+  strobe: BuskingHold & { cap_hz: number; rate_hz: number; blocked?: boolean };
   deadman_s: number;
   auto_releases: number;
   palette: BuskingSwatch[];

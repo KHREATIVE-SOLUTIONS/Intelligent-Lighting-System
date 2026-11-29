@@ -38,6 +38,9 @@ button still taps the tempo instead of flashing.
   channel, so the output stage's flash limiter sees and counts every flash. Its
   rate is capped by `STROBE_OFF_MAX_HZ` (3 Hz) and by the venue's current flash
   limit, and run just under it so no flash is softened by the limiter.
+* While the venue has strobing switched off (`no_strobe`, camera mode, a
+  theatre, broadcast or corporate venue), Hold strobe does nothing and the
+  button reads "Strobe off (venue)". Flash still works.
 * Freeze never holds a fixture's own strobe on.
 * Dedicated strobe fixtures stay held off while the venue's strobe switch is
   off, whatever this panel does.
@@ -60,7 +63,7 @@ the 30 fps `lighting` payload carries it too, as `lighting.busking`.
 | POST | `/api/busking/colour/clear` | |
 | POST | `/api/busking/flash/press` / `keepalive` / `release` | press: `{"group": "left"}` (optional) |
 | POST | `/api/busking/strobe/press` / `keepalive` / `release` | same |
-| POST | `/api/busking/reset` | |
+| POST | `/api/busking/reset` (or `/api/busking/reset-all`) | |
 
 Bodies carry the state you want, not a toggle, so a repeated request is harmless.
 
@@ -71,3 +74,9 @@ fixture state. Both the DMX emit and the 3D preview frames go through it.
 After it come the output stage's grand master, blackout latch, flash limiter
 and watchdog, unchanged. The grand master is saved in `busking.json` in the
 data folder.
+
+## TODO
+
+* Run `npx vitest run src --reporter=dot BuskingPanel` (and `MasterControl`).
+  The suite in `src/__tests__/BuskingPanel.test.tsx` was written and type-checks,
+  but vitest was not allowed to run in the session that built it.

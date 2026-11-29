@@ -24,10 +24,20 @@ export function blackoutKeyClaimed(): boolean {
   return blackoutKeyClaims > 0;
 }
 
+// Inputs that take keystrokes as text. A slider (range), checkbox or button
+// does not: after dragging the grand master the shortcuts must still work.
+const NON_TEXT_INPUTS = new Set([
+  'range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image',
+]);
+
 /** True while the operator is typing, when single-key shortcuts must not fire. */
 export function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || typeof el.tagName !== 'string') return false;
   const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+  if (tag === 'INPUT') {
+    const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    return !NON_TEXT_INPUTS.has(type);
+  }
+  return tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
 }

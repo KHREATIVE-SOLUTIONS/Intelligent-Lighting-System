@@ -466,7 +466,9 @@ class Busking:
 
                 if self._flash is not None and fid in members(self._flash.group):
                     _full_on(state)
-                if self._strobe is not None and fid in members(self._strobe.group):
+                # With strobing switched off by the venue the rate is zero and
+                # a held strobe does nothing at all, rather than hold the group dark.
+                if self._strobe is not None and rate > 0.0 and fid in members(self._strobe.group):
                     _full_on(state)
                     if not strobe_lit:
                         # On a fixture with no dimmer channel the renderer
@@ -516,6 +518,8 @@ class Busking:
                     **_hold_status(self._strobe),
                     'cap_hz': cap,
                     'rate_hz': round(strobe_rate_hz(cap), 3),
+                    # The venue has strobing switched off: holding does nothing.
+                    'blocked': strobe_rate_hz(cap) <= 0.0,
                 },
                 'deadman_s': DEADMAN_S,
                 'auto_releases': self.auto_releases,

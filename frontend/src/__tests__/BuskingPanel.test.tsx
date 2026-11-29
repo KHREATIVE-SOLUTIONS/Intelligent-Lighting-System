@@ -199,6 +199,27 @@ describe('BuskingPanel', () => {
     expect(api.release).not.toHaveBeenCalled();
   });
 
+  it('still answers the keys after the grand master slider has focus', async () => {
+    render(<BuskingPanel />);
+    await flush();
+    const slider = screen.getByRole('slider', { name: /busking grand master/i });
+    slider.focus();
+    fireEvent.keyDown(slider, { key: 'b' });
+    expect(api.setBlackout).toHaveBeenCalledWith(true);
+    fireEvent.keyDown(slider, { key: 'f' });
+    expect(api.setFreeze).toHaveBeenCalledWith(true);
+    await flush();
+  });
+
+  it('says so when the venue has strobing switched off', async () => {
+    api.get.mockResolvedValue(
+      makeState({ strobe: { active: false, group: null, cap_hz: 0, rate_hz: 0, blocked: true } })
+    );
+    render(<BuskingPanel />);
+    await flush();
+    expect(screen.getByRole('button', { name: /strobe off \(venue\)/i })).toBeTruthy();
+  });
+
   it('takes B from the header blackout while it is on screen, so one press toggles once', async () => {
     const { unmount } = render(
       <>

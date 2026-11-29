@@ -62,7 +62,9 @@ def _look(mover, par):
 
 @pytest.fixture
 def engine():
-    eng = EffectsEngine(EffectsConfig())
+    # The profile main.py boots with: strobing on, held to three a second.
+    eng = EffectsEngine(EffectsConfig(
+        strobe_enabled=True, accessibility_mode="conservative", strobe_hz_cap=3.0))
     manager, mover, par = _rig()
     eng.set_fixture_manager(manager)
     frames = {}
@@ -177,6 +179,16 @@ def test_master_panel_instant_blackout_is_the_same_latch(engine):
     assert not engine.blackout_active
     assert _frame(engine, t + 0.01)[DIM] < 30, "released from dark it should fade in, not snap"
     assert _frame(engine, t + 0.3)[DIM] == 127
+
+
+def test_releasing_an_instant_blackout_never_sends_a_lit_frame_first(engine):
+    engine.blackout()
+    _look(engine.mover, engine.par)  # the show renders on under the latch
+    engine.test_frames.clear()
+    engine.busking_blackout(False)
+    # What reached the buffers before the latch let go was dark.
+    assert engine.test_frames[0][DIM] == 0 and engine.test_frames[0][PAR_B] == 0
+    assert not engine.blackout_active
 
 
 def test_master_panel_restore_releases_a_busking_blackout(engine):
@@ -346,6 +358,17 @@ def test_strobe_follows_a_tighter_venue_limit(engine):
     assert edges and _most_in_any_second(edges) <= 2
 
 
+def test_strobe_does_nothing_while_the_venue_has_strobing_off(engine):
+    engine.config.accessibility_mode = "no_strobe"
+    engine.busking.press('strobe')
+    status = engine.busking_status()
+    assert status['strobe']['active'] and status['strobe']['blocked']
+    assert status['strobe']['rate_hz'] == 0.0
+    t0 = engine.clock.now
+    for k in range(200):
+        assert _frame(engine, t0 + k * 0.01)[DIM] == 127, "strobed, or held dark, with strobing off"
+
+
 def test_strobe_cap_reuses_the_stage_constant():
     assert strobe_cap_hz(None) == STROBE_OFF_MAX_HZ
     assert strobe_cap_hz(10.0) == STROBE_OFF_MAX_HZ
@@ -410,6 +433,8 @@ def test_reset_all_clears_overrides_but_never_turns_light_on(engine):
     assert body['blackout']['active']
     for key in ('freeze', 'colour', 'flash', 'strobe'):
         assert not body[key]['active'], key
+    client.post("/api/busking/freeze", json={"active": True})
+    assert not client.post("/api/busking/reset-all").json()['freeze']['active']
 
 
 def test_every_change_is_broadcast_on_the_audio_socket(engine, monkeypatch):

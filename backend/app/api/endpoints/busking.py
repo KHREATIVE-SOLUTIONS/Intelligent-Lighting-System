@@ -185,6 +185,7 @@ _hold_routes("strobe")
 
 
 @router.post("/reset")
+@router.post("/reset-all")
 async def reset_all(request: Request):
     """Freeze, colour, flash and strobe off. Never turns light on: blackout and the grand master stay."""
     engine = _engine(request)

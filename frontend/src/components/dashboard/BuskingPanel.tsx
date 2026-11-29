@@ -226,6 +226,7 @@ export default function BuskingPanel() {
 
   const flashOn = held.flash || (state?.flash.active ?? false);
   const strobeOn = held.strobe || (state?.strobe.active ?? false);
+  const strobeBlocked = Boolean(state?.strobe.blocked);
   const colour = state?.colour;
   const groups = state?.groups ?? [{ id: 'all', name: 'All fixtures', count: 0 }];
   const active: string[] = [];
@@ -313,11 +314,15 @@ export default function BuskingPanel() {
           size="large"
           startIcon={<StrobeIcon />}
           aria-pressed={strobeOn}
-          title={`Hold to strobe, ${state ? state.strobe.rate_hz.toFixed(1) : '…'} flashes a second at most`}
+          title={
+            strobeBlocked
+              ? 'Strobing is switched off for this venue: holding does nothing'
+              : `Hold to strobe, ${state ? state.strobe.rate_hz.toFixed(1) : '…'} flashes a second at most`
+          }
           sx={{ minWidth: 150, minHeight: 72, fontWeight: 700, touchAction: 'none', userSelect: 'none' }}
           {...holdHandlers('strobe')}
         >
-          Hold strobe
+          {strobeBlocked ? 'Strobe off (venue)' : 'Hold strobe'}
         </Button>
 
         <Box component="div" sx={{ flex: 1, minWidth: 220, px: 1 }}>
