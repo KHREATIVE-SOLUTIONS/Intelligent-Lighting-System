@@ -43,7 +43,7 @@ router = APIRouter()
 async def read_readiness(rig_id: int, db: AsyncSession = Depends(get_db)):
     """Whether this rig is ready to program, check by check. Writes nothing."""
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
-    return readiness(rig, rows)
+    return readiness(rig, rows, await _modes_by_profile(rows, db))
 
 
 @router.get("/rigs/{rig_id}/handoff-pack")

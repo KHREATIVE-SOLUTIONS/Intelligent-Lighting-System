@@ -31,7 +31,10 @@ Locate, is the flash-and-tap walkthrough started with the fixtures the
 Positions check names; it has no planner. The fifth, Import profile, is
 only links: the profiles check lists each venue fixture type with no
 profile (`missing_types`), and the panel opens the Fixture Library's OFL or
-GDTF import (/fixtures?import=ofl|gdtf) to bring one in.
+GDTF import (/fixtures?import=ofl|gdtf) to bring one in. The modes check
+offers the same links beside Set modes for a fixture whose profile may be
+incomplete (`incomplete_types`, maybe_incomplete), with Replace ticked
+(&replace=1), to bring in a fuller file over that profile.
 """
 
 import math
@@ -339,12 +342,59 @@ def mode_problem(rf: Any) -> Optional[str]:
     return None
 
 
-def check_modes(rows: Sequence[Any], data: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def maybe_incomplete(rf: Any, modes_by_profile: Optional[Dict[int, Sequence[Any]]] = None) -> bool:
+    """A matched fixture whose mode problem may be its profile's: the profile could lack its mode.
+
+    True when it has no mode, or a mode id that points at no mode, or its
+    profile has no modes at all, or the footprint it is patched with (the
+    mode it is set to now) is the channel count of none of its profile's
+    modes. Without `modes_by_profile` only the first two can be told.
+    """
+    problem = mode_problem(rf)
+    if problem is None:
+        return False
+    mode = getattr(rf, "mode", None)
+    if mode is None:
+        return True
+    if modes_by_profile is None:
+        return False
+    counts = {int(m.channel_count) for m in modes_by_profile.get(rf.fixture_id, ())}
+    return int(mode.channel_count) not in counts
+
+
+def _import_message(rows: Sequence[Any]) -> str:
+    one = len(rows) == 1
+    return (
+        f"{_fixtures(len(rows))} ({_named(rows)}) may be on an incomplete profile: "
+        f"{'its' if one else 'their'} profile may not have the mode {'it is' if one else 'they are'} set to. "
+        "Import a fuller OFL or GDTF file of the same make and model with Replace existing ticked: "
+        "the profile keeps its id, so then Set modes and Check again."
+    )
+
+
+def check_modes(
+    rows: Sequence[Any],
+    data: Sequence[Dict[str, Any]],
+    modes_by_profile: Optional[Dict[int, Sequence[Any]]] = None,
+) -> Dict[str, Any]:
     """Each matched fixture's DMX mode is set on it, and is a mode of its profile.
 
     Unmatched fixtures are left to the profiles check: they have no profile
-    to hold a mode to.
+    to hold a mode to. The fixtures whose profile may be incomplete
+    (maybe_incomplete) are also listed by type in `incomplete_types`, with
+    `import_message` and `import_fix` ("import-profile"): a second fix
+    beside the check's `fix` (Set modes), the OFL or GDTF import
+    with Replace on. `modes_by_profile` (profile id -> its modes) is optional.
     """
+    check = _modes_check(rows, data)
+    incomplete = [rf for rf in rows if not is_unmatched(rf) and maybe_incomplete(rf, modes_by_profile)]
+    check["import_fix"] = FIX_IMPORT_PROFILE if incomplete else None
+    check["incomplete_types"] = missing_types(incomplete)
+    check["import_message"] = _import_message(incomplete) if incomplete else None
+    return check
+
+
+def _modes_check(rows: Sequence[Any], data: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     counted = {d["id"]: d["channel_count"] for d in data}
     matched = [rf for rf in rows if not is_unmatched(rf)]
     foreign = [rf for rf in matched if mode_problem(rf) == "foreign"]
@@ -491,8 +541,14 @@ def check_exports(export: ExportRig) -> List[Dict[str, Any]]:
     return [ma2, mvr]
 
 
-def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
-    """Every check for one rig. `rows` need `fixture` and `mode` (with channels) loaded."""
+def readiness(
+    rig: Any, rows: Sequence[Any], modes_by_profile: Optional[Dict[int, Sequence[Any]]] = None,
+) -> Dict[str, Any]:
+    """Every check for one rig. `rows` need `fixture` and `mode` (with channels) loaded.
+
+    `modes_by_profile` (profile id -> its modes) lets the modes check tell a
+    profile with no mode of a fixture's footprint; without it that is not told.
+    """
     rows = sorted(rows, key=lambda rf: (int(rf.universe or 0), int(rf.dmx_address or 0), int(rf.id or 0)))
     data = fixture_rows(rows)
     export = from_rig(rig, rows)
@@ -501,7 +557,7 @@ def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
         check_positions(rows),
         check_addresses(rows, data),
         check_profiles(rows),
-        check_modes(rows, data),
+        check_modes(rows, data, modes_by_profile),
         check_room(rig, rows),
         check_groups(rows, export),
         check_carry_over(rig),
