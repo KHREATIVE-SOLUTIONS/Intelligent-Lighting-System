@@ -14,6 +14,11 @@ WS   /ws/function-walk/{rig_id}?walk_id=...   liveness: closing it stops the wal
 GET  /api/rigs/{rig_id}/function-walk/results each fixture's last saved walk
 GET  /api/rigs/{rig_id}/function-walk/summary every fixture, per step, with notes
 GET  /api/rigs/{rig_id}/function-walk/summary.csv   the same, as CSV for the venue handoff
+GET  /api/rigs/{rig_id}/function-walk/mode-check/{fixture_id}   Check DMX mode: the other modes,
+                                              ranked by how well each explains the failure
+POST /api/rigs/{rig_id}/function-walk/mode-check/{fixture_id}/apply   set the picked mode
+                                              (?dry_run=true answers the plan only); undo token
+POST /api/rigs/{rig_id}/function-walk/mode-check/undo   put that mode back, if nothing changed since
 
 Answers are saved on the rig (`rigs.function_walks`) as they are given, with
 the patch they were about, and readiness warns about fixtures with a failed
@@ -24,21 +29,25 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.endpoints import readiness as readiness_endpoints
 from app.api.endpoints import rig_identify
 from app.api.endpoints.fixture_test import get_test_service
+from app.api.endpoints.rig_patching import _get_rig_fixtures_with_channels
 from app.db.database import get_db
 from app.models.fixture import FixtureMode
 from app.models.rig import Rig, RigFixture
 from app.services.fixture_test import function_walk as fw
-from app.services.fixture_test import setup_check, walk_report
+from app.services.fixture_test import setup_check, walk_mode_fix, walk_report
+from app.services.rig import readiness_undo
 from app.services.fixture_test.function_walk import walk_runner
 from app.services.fixture_test.walk_report import SUMMARY_NOT_WALKED, summary_csv  # noqa: F401 - re-exported
 from app.services.fixture_test.setup_check import setup_hold
@@ -392,6 +401,145 @@ async def walk_summary_csv(rig_id: int, db: AsyncSession = Depends(get_db)):
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", rig.name or f"rig-{rig_id}").strip("-") or f"rig-{rig_id}"
     return Response(content=text, media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="function-walk-{safe}.csv"'})
+
+
+# ---------------------------------------------------------------------------
+# Check DMX mode: fix the mode from a failed step (services/fixture_test/walk_mode_fix.py)
+# ---------------------------------------------------------------------------
+
+
+class ModeChange(BaseModel):
+    mode_id: int
+
+
+class ModeUndo(BaseModel):
+    undo_token: str = Field(min_length=1, max_length=64)
+
+
+async def _mode_rows(db: AsyncSession, rig_id: int):
+    rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
+    return rig, list(rows)
+
+
+def _find(rows: List[RigFixture], fixture_id: int) -> RigFixture:
+    for rf in rows:
+        if rf.id == fixture_id:
+            return rf
+    raise HTTPException(status_code=404, detail="No such fixture in this rig.")
+
+
+async def _profile_modes(db: AsyncSession, rf: RigFixture) -> List[FixtureMode]:
+    """The fixture's profile's modes, with their channels (the layout is what is compared)."""
+    if rf.fixture_id is None:
+        return []
+    query = (select(FixtureMode).where(FixtureMode.fixture_id == rf.fixture_id)
+             .options(selectinload(FixtureMode.channels)).order_by(FixtureMode.channel_count, FixtureMode.id))
+    return list((await db.execute(query)).scalars().all())
+
+
+def _walking(rig_id: int, fixture_id: int) -> bool:
+    walk = walk_runner.get(rig_id)
+    return (walk is not None and walk.status == fw.STATUS_RUNNING
+            and any(f.fixture_id == fixture_id for f in walk.fixtures))
+
+
+def _signature(rf: RigFixture) -> str:
+    return setup_check.patch_signature(rf.universe, rf.dmx_address, rf.mode_id)
+
+
+@router.get("/rigs/{rig_id}/function-walk/mode-check/{fixture_id}")
+async def mode_check(rig_id: int, fixture_id: int, db: AsyncSession = Depends(get_db)):
+    """The profile's other DMX modes, ranked by how well each explains what failed. Reads only."""
+    rig, rows = await _mode_rows(db, rig_id)
+    rf = _find(rows, fixture_id)
+    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    failed = walk_mode_fix.failed_functions(walks.get(str(rf.id)), _signature(rf))
+    return {"rig_id": rig_id, **walk_mode_fix.rank_modes(rf, await _profile_modes(db, rf), rows, failed)}
+
+
+@router.post("/rigs/{rig_id}/function-walk/mode-check/{fixture_id}/apply")
+async def apply_mode(rig_id: int, fixture_id: int, body: ModeChange,
+                     dry_run: bool = Query(False, description="Answer the change and change nothing."),
+                     db: AsyncSession = Depends(get_db)):
+    """Set this fixture to the mode the operator picked, after they confirm.
+
+    Refused (409) when the new footprint would overlap another fixture or run
+    past 512, or while a walk that includes the fixture is running. Writes
+    `mode_id` only, through the same write as readiness Set modes, and keeps
+    one step of undo with a token (POST .../mode-check/undo). Sends nothing to
+    the lights. The fixture's saved walk stops counting (its patch changed), so
+    walk it again. With dry_run it answers the same plan and writes nothing.
+    """
+    rig, rows = await _mode_rows(db, rig_id)
+    rf = _find(rows, fixture_id)
+    mode = next((m for m in await _profile_modes(db, rf) if m.id == body.mode_id), None)
+    if mode is None:
+        raise HTTPException(status_code=422, detail="That mode is not one of this light's profile.")
+    if mode.id == rf.mode_id:
+        raise HTTPException(status_code=422, detail=f"{_label(rf)} is already in {mode.name}.")
+    plan = walk_mode_fix.plan_change(rf, mode, rows)
+    walks = rig.function_walks if isinstance(rig.function_walks, dict) else {}
+    had_walk = isinstance(walks.get(str(rf.id)), dict) and walks[str(rf.id)].get("signature") == _signature(rf)
+    if plan["refused"]:
+        message = (f"Cannot set {plan['label']} to {mode.name}: "
+                   + " ".join(c["message"] for c in plan["collisions"][:3])
+                   + " Nothing was changed. Re-address first, or pick another mode.")
+        if not dry_run:
+            raise HTTPException(status_code=409, detail={"message": message, "collisions": plan["collisions"]})
+        return {"rig_id": rig_id, "dry_run": True, **plan, "message": message, "undo": None}
+    if dry_run:
+        return {"rig_id": rig_id, "dry_run": True, **plan, "undo": None, "walk_goes_stale": had_walk,
+                "message": f"Would set {plan['label']} to {mode.name} ({plan['after']['footprint']})."}
+    if _walking(rig_id, rf.id):
+        raise HTTPException(status_code=409, detail=(
+            "A function walk with this light is running. Stop the walk first, then change the mode."))
+
+    token = uuid.uuid4().hex
+    after_signature = setup_check.patch_signature(rf.universe, rf.dmx_address, mode.id)
+    await readiness_endpoints.write_modes(db, rig, rows, {rf.id: mode.id}, undo_token=token,
+                                          signatures={str(rf.id): after_signature})
+    logger.info("Check DMX mode: rig %s fixture %s set to mode %s", rig_id, rf.id, mode.id)
+    return {
+        "rig_id": rig_id, "dry_run": False, **plan,
+        "undo": {"token": token, "label": "Undo mode change"},
+        "walk_goes_stale": had_walk,
+        "message": (f"Set {plan['label']} to {mode.name} ({plan['after']['footprint']}). Set the same mode on "
+                    "the unit itself, then walk it again: the earlier walk no longer counts."),
+    }
+
+
+@router.post("/rigs/{rig_id}/function-walk/mode-check/undo")
+async def undo_mode(rig_id: int, body: ModeUndo, db: AsyncSession = Depends(get_db)):
+    """Put back exactly the mode the last Check DMX mode change replaced.
+
+    Refused (409), with nothing put back, when another change has replaced
+    that undo since, or the fixture's patch (universe, address or mode) is no
+    longer what the change left.
+    """
+    rig, rows = await _mode_rows(db, rig_id)
+    record = rig.readiness_undo if isinstance(rig.readiness_undo, dict) else None
+    if record is None or record.get("undo_token") != body.undo_token:
+        raise HTTPException(status_code=409, detail={"message": (
+            "This mode change can no longer be undone: another change has been made since. "
+            "Nothing was put back. Set the DMX mode by hand."), "stale": []})
+    by_id = {rf.id: rf for rf in rows}
+    left = record.get("signatures") or {}
+    moved = [{"id": int(i), "name": (by_id[int(i)].name if int(i) in by_id else f"Fixture {i}"),
+              "reason": "changed" if int(i) in by_id else "removed"}
+             for i, sig in left.items() if int(i) not in by_id or _signature(by_id[int(i)]) != sig]
+    plan = readiness_undo.plan_undo(rows, record)
+    stale = plan["stale"] or moved
+    if stale:
+        raise HTTPException(status_code=409, detail={"message": (
+            f"Cannot undo the mode change: {', '.join(s['name'] or 'a fixture' for s in stale)} has been "
+            "re-patched since. Nothing was put back. Set the DMX mode by hand."), "stale": stale})
+    restored = readiness_undo.restore(plan)
+    rig.readiness_undo = None
+    await db.flush()
+    readiness_endpoints._forget_modes(db, [rf for rf, _ in plan["restore"]])
+    names = ", ".join(r["name"] or f"Fixture {r['id']}" for r in restored)
+    return {"rig_id": rig_id, "restored": restored, "undo": None,
+            "message": f"Undid the mode change: {names} back on the DMX mode it had."}
 
 
 async def release_for_socket(rig_id: int, walk_id: Optional[str], service: Any) -> bool:

@@ -44,6 +44,9 @@ WALK_PATHS = [
     ("GET", "/api/rigs/1/function-walk/results"),
     ("GET", "/api/rigs/1/function-walk/summary"),
     ("GET", "/api/rigs/1/function-walk/summary.csv"),
+    ("GET", "/api/rigs/1/function-walk/mode-check/{fixture_id}"),
+    ("POST", "/api/rigs/1/function-walk/mode-check/{fixture_id}/apply"),
+    ("POST", "/api/rigs/1/function-walk/mode-check/undo"),
 ]
 
 
