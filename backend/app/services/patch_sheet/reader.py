@@ -22,9 +22,10 @@ positions of their own and go to POST /api/import/venue.
 
 import io
 import zipfile
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 from app.services.venue_import.csv_patch import (
+    _normalise,
     decode,
     find_header_row,
     header_columns,
@@ -34,8 +35,9 @@ from app.services.venue_import.csv_patch import (
 )
 from app.services.venue_import.model import ParsedVenue, VenueImportError
 
-from .extract import image_text, pdf_text, plugged_ocr_engine
-from .ocr import ENGINE_NAME, LOW_CONFIDENCE, OcrTable, doubtful_cells, rapidocr_available, read_photo_table
+from .extract import NO_PDF_READER, image_text, no_pdf_ocr, ocr_available, pdf_page_texts, plugged_ocr_engine
+from .ocr import ENGINE_NAME, LOW_CONFIDENCE, Cell, OcrTable, doubtful_cells, rapidocr_available, read_photo_table
+from .pdf_pages import PagePlan, pdfium_pages, plan_pages, render_pages, renderer_available
 from .text_table import read_text_table, skipped_warning
 from .xlsx import Sheet, read_xlsx
 
@@ -161,33 +163,229 @@ def mark_read_by_ocr(parsed: ParsedVenue) -> None:
         parsed.warnings.append(OCR_WARNING)
 
 
-def _from_photo_table(table: OcrTable, filename: str, universe_base: str, up_axis: str) -> ParsedVenue:
+PageOrigin = Tuple[int, int]  # (page from 0, row under that page's header from 1)
+
+
+def _from_photo_table(
+    table: OcrTable,
+    filename: str,
+    universe_base: str,
+    up_axis: str,
+    origin: Optional[Sequence[Optional[PageOrigin]]] = None,
+) -> ParsedVenue:
+    """A rebuilt table as a patch. With `origin` (one entry per row) the table
+    was joined from the pages of a PDF, and warnings name the page."""
+    from_pdf = origin is not None
     if table.header_index is None:
         raise VenueImportError(
             "Text was read off the photo but no line of column names (such as Name, Type, "
             "Universe, Address) was found in it. Take the photo again with the header row "
             "in frame, flat, well lit and straight on."
         )
-    parsed = parse_patch_rows(table.texts(), filename, format="image", universe_base=universe_base, up_axis=up_axis)
+    parsed = parse_patch_rows(
+        table.texts(), filename, format="pdf" if from_pdf else "image", universe_base=universe_base, up_axis=up_axis,
+    )
     doubtful = doubtful_cells(table)
     for cell in doubtful[:MAX_CELLS_LISTED]:
+        where = origin[cell["row"]] if from_pdf else None
+        label = (
+            f"Page {where[0] + 1} row {where[1]}" if where else f"Photo row {cell['row'] - table.header_index}"
+        )
         parsed.warnings.append(
-            f"Photo row {cell['row'] - table.header_index}, {cell['header']}: "
-            f"'{cell['text']}' {cell['reason']}. Check it against the sheet."
+            f"{label}, {cell['header']}: '{cell['text']}' {cell['reason']}. Check it against the sheet."
         )
     if len(doubtful) > MAX_CELLS_LISTED:
-        parsed.warnings.append(f"{len(doubtful) - MAX_CELLS_LISTED} more cells off the photo need checking.")
+        parsed.warnings.append(
+            f"{len(doubtful) - MAX_CELLS_LISTED} more cells off the {'scan' if from_pdf else 'photo'} need checking."
+        )
     parsed.assumptions.append(
+        "The table was rebuilt from the scanned pages of the PDF by lining each piece of text up under its column heading."
+        if from_pdf else
         "The table was rebuilt from the photo by lining each piece of text up under its column heading."
     )
     parsed.ocr = {
         "engine": ENGINE_NAME,
+        "source": "pdf" if from_pdf else "photo",
         "threshold": LOW_CONFIDENCE,
         "header_index": table.header_index,
         "rows": [[cell.as_dict() for cell in row] for row in table.rows[table.header_index:]],
         # Row numbers here count from the header row, which is row 0 of "rows".
         "doubtful": [dict(cell, row=cell["row"] - table.header_index) for cell in doubtful],
     }
+    return parsed
+
+
+# --- PDF: text pages, scanned pages, or both --------------------------------
+
+
+def _text_page_table(text: str) -> OcrTable:
+    """A page's text layer as a table of cells, so it joins the scanned pages.
+    A text cell was not guessed at, so it has no score."""
+    rows = read_text_table(text).rows
+    score, header_index = find_header_row(rows)
+    return OcrTable(rows=[[Cell(t) for t in row] for row in rows], header_index=header_index if score >= 2 else None)
+
+
+def join_pages(pages: Sequence[Tuple[int, OcrTable]]) -> Tuple[OcrTable, List[Optional[PageOrigin]], List[str]]:
+    """The pages of a sheet as one table under the first header found.
+
+    Each page found its own header, so a later page with its columns in another
+    order, or spaced differently on the scan, still lines up: its columns are
+    matched to the first page's by heading. Its header row is not repeated.
+    A page where no header was found is left out and named in a warning; its
+    lines cannot be put under columns.
+    """
+    rows: List[List[Cell]] = []
+    origin: List[Optional[PageOrigin]] = []
+    warnings: List[str] = []
+    header: Optional[List[Cell]] = None
+    header_index: Optional[int] = None
+    keys: List[str] = []
+    fields = {}
+    for page, table in pages:
+        if table.header_index is None:
+            if any(cell.text for row in table.rows for cell in row):
+                warnings.append(
+                    f"Page {page + 1}: no line of column names (such as Name, Type, Universe, Address) "
+                    "was found, so its rows were not read. Check that page against the sheet by hand."
+                )
+            continue
+        page_header = table.rows[table.header_index]
+        if header is None:
+            header, header_index = page_header, table.header_index
+            keys = [_normalise(c.text) for c in header]
+            fields = header_columns([c.text for c in header])
+            for index, row in enumerate(table.rows):
+                rows.append(row)
+                origin.append((page, index - table.header_index) if index > table.header_index else None)
+            continue
+
+        page_fields = {column: name for name, column in header_columns([c.text for c in page_header]).items()}
+        mapping = {}
+        for column, cell in enumerate(page_header):
+            key = _normalise(cell.text)
+            if key in keys:
+                mapping[column] = keys.index(key)
+            elif page_fields.get(column) in fields:
+                mapping[column] = fields[page_fields[column]]
+        lost = [c.text for i, c in enumerate(page_header) if i not in mapping and c.text]
+        if lost:
+            warnings.append(
+                f"Page {page + 1}: column(s) {', '.join(lost)} are not on the first page's header and were left out."
+            )
+        for index, row in enumerate(table.rows[table.header_index + 1:], start=1):
+            out = [Cell() for _ in header]
+            for column, cell in enumerate(row):
+                if column not in mapping or not cell.text:
+                    continue
+                target = out[mapping[column]]
+                target.text = f"{target.text} {cell.text}".strip()
+                if cell.confidence is not None:
+                    target.confidence = (
+                        cell.confidence if target.confidence is None else min(target.confidence, cell.confidence)
+                    )
+            rows.append(out)
+            origin.append((page, index))
+    if header is None:
+        raise VenueImportError(
+            "Text was read off the PDF's scanned pages but no line of column names (such as Name, "
+            "Type, Universe, Address) was found on any of them. Scan the sheet again flat and "
+            "straight, or export the patch as CSV or XLSX."
+        )
+    return OcrTable(rows=rows, header_index=header_index), origin, warnings
+
+
+def _pdf_pages(content: bytes) -> Tuple[List[str], bool, Optional[List[bool]]]:
+    """Each page's text, whether that text kept its columns (pypdf or pdfminer),
+    and, when the renderer is installed, whether each page draws anything."""
+    texts = pdf_page_texts(content)
+    if renderer_available():
+        try:
+            probe_texts, drawn = pdfium_pages(content)
+        except VenueImportError:
+            if texts is None:
+                # Not even the renderer opens it, and nothing else here reads PDFs.
+                raise VenueImportError(NO_PDF_READER)
+            return texts, True, None
+        return (probe_texts, False, drawn) if texts is None else (texts, True, drawn)
+    if texts is None:
+        raise VenueImportError(NO_PDF_READER)
+    return texts, True, None
+
+
+def _scanned_pages_warning(plan: PagePlan, why: str) -> str:
+    shown = ", ".join(str(p + 1) for p in plan.ocr_pages + plan.skipped_pages)
+    return (
+        f"Page(s) {shown} of the PDF have no text: they look like scans and were not read, because {why}. "
+        "Install the free local OCR with: pip install -r requirements-ocr.txt (in backend/), "
+        "or check those pages against the sheet by hand."
+    )
+
+
+def _read_pdf(filename: str, content: bytes, universe_base: str, up_axis: str) -> ParsedVenue:
+    texts, kept_columns, drawn = _pdf_pages(content)
+    if not texts:
+        raise VenueImportError("The PDF has no pages.")
+    plan = plan_pages(texts, drawn)
+    scans = bool(plan.ocr_pages or plan.skipped_pages)
+
+    if plan.text_pages and not kept_columns:
+        # Text the renderer can see but nothing here can lay out in columns.
+        raise VenueImportError(NO_PDF_READER)
+
+    missing = None
+    if scans and not renderer_available():
+        missing = "the PDF renderer (pypdfium2)"
+    elif scans and not ocr_available():
+        missing = "the OCR engine (RapidOCR)"
+
+    def as_text(extra: Sequence[str] = ()) -> ParsedVenue:
+        # A PDF with a text layer reads as it always has.
+        parsed = _from_text("\n".join(texts), filename, "pdf", universe_base, up_axis)
+        parsed.assumptions.append(
+            "The table was rebuilt from the PDF's text by lining each value up under its column heading."
+        )
+        parsed.warnings.extend(extra)
+        return parsed
+
+    if not scans:
+        return as_text()
+    if missing:
+        if plan.text_pages:
+            return as_text([_scanned_pages_warning(plan, f"{missing} is not installed")])
+        raise VenueImportError(no_pdf_ocr(missing))
+
+    images = dict(zip(plan.ocr_pages, render_pages(content, plan.ocr_pages)))
+    if plugged_ocr_engine() is None and rapidocr_available():
+        tables: List[Tuple[int, OcrTable]] = []
+        page_warnings: List[str] = []
+        for page in sorted(plan.text_pages + plan.ocr_pages):
+            if page not in images:
+                tables.append((page, _text_page_table(texts[page])))
+                continue
+            try:
+                tables.append((page, read_photo_table(images[page])))
+            except VenueImportError as e:
+                if len(plan.ocr_pages) == 1 and not plan.text_pages:
+                    raise
+                page_warnings.append(f"Page {page + 1} of the PDF could not be read by OCR: {e}")
+        read_scans = [p for p, t in tables if p in images and t.header_index is not None]
+        if plan.text_pages and not read_scans:
+            # Nothing on the pages without text was a table (a logo, a
+            # signature): the text pages are the whole sheet, read as before.
+            return as_text(page_warnings + plan.warnings())
+        joined, origin, join_warnings = join_pages(tables)
+        parsed = _from_photo_table(joined, filename, universe_base, up_axis, origin=origin)
+        parsed.warnings.extend(page_warnings + join_warnings)
+        parsed.ocr["pages"] = [p + 1 for p in plan.ocr_pages]
+    else:
+        # A plain text engine: each scanned page's text takes its place in the PDF.
+        page_texts = list(texts)
+        for page, image in images.items():
+            page_texts[page] = image_text(image)
+        parsed = _from_text("\n".join(page_texts), filename, "pdf", universe_base, up_axis)
+    parsed.warnings.extend(plan.warnings())
+    mark_read_by_ocr(parsed)
     return parsed
 
 
@@ -213,11 +411,7 @@ def read_patch_sheet(
         return parsed
 
     if kind == "pdf":
-        parsed = _from_text(pdf_text(content), filename, "pdf", universe_base, up_axis)
-        parsed.assumptions.append(
-            "The table was rebuilt from the PDF's text by lining each value up under its column heading."
-        )
-        return parsed
+        return _read_pdf(filename, content, universe_base, up_axis)
 
     if kind == "image":
         if plugged_ocr_engine() is None and rapidocr_available():

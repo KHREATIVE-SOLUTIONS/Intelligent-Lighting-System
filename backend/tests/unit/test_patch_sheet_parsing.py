@@ -327,7 +327,8 @@ def test_pdf_without_a_reader_says_what_to_do_instead():
 
 def test_pdf_text_goes_through_the_table_reader(monkeypatch):
     # The PDF library is stood in for; what is tested is everything after it.
-    monkeypatch.setattr("app.services.patch_sheet.reader.pdf_text", lambda content: ALIGNED)
+    monkeypatch.setattr("app.services.patch_sheet.reader.pdf_page_texts", lambda content: [ALIGNED])
+    monkeypatch.setattr("app.services.patch_sheet.reader.renderer_available", lambda: False)
     parsed = read_patch_sheet("patch.pdf", b"%PDF-1.4\n%%EOF\n")
     assert parsed.format == "pdf" and len(parsed.fixtures) == 4
     assert (by_name(parsed)["Wash 2"].universe, by_name(parsed)["Wash 2"].dmx_address) == (1, 15)
