@@ -61,7 +61,13 @@ booth when the computer has several.
    playing.
 2. Otherwise the deck already being followed, for as long as it keeps
    beating. Two decks playing at once do not make it flip between them.
+   Once it misses about two of its own beats, the follow moves to the deck
+   that beat most recently, well before the 2 s drop.
 3. Otherwise the deck that beat most recently.
+
+Players (device numbers 1 to 32) come before the mixer (33 and up) in rules
+2 and 3: a mixer's beat-in-bar is not tied to the players' downbeat, so the
+mixer is only followed when no player is beating.
 
 A deck silent for 2 seconds is dropped. Small tempo wobble from a pitch
 fader is smoothed. A real tempo change (more than 3%) is taken at once.
@@ -109,9 +115,11 @@ set the bind address to the booth interface.
   `count % 4 == beat_in_bar - 1`, the same convention as the analyser (beat
   one at residue 0). The count never repeats or goes back, even after a
   missed beat or a deck change.
-- The byte offsets follow the Deep Symmetry "DJ Link Ecosystem Analysis".
-  They were written from that layout but not yet checked against a capture
-  from real hardware: beat packet length 0x60, device name at 0x0b, device
+- The byte offsets were written from memory of the Deep Symmetry "DJ Link
+  Ecosystem Analysis". They have **not** been checked against that document
+  (it could not be fetched when this was written) or against a capture from
+  real hardware. Capture a booth with Wireshark (filter `udp.port == 50001 ||
+  udp.port == 50002`) and compare before relying on this live. Beat packet length 0x60, device name at 0x0b, device
   number at 0x21, next-beat ms at 0x24, pitch at 0x54 (0x100000 = 100%), BPM
   x100 at 0x5a, beat in bar at 0x5c; master flag 0x20 at 0x89 in CDJ status
   (0x0a) and 0x27 in mixer status (0x29). They are named constants at the top

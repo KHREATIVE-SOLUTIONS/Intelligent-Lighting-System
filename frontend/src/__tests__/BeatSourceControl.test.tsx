@@ -79,6 +79,14 @@ describe('BeatSourceControl', () => {
     expect(screen.queryByTestId('bar-dot-1')).toBeNull();
   });
 
+  it('says Pro DJ Link is waiting, not on audio, when no players are heard', async () => {
+    api.get.mockResolvedValue({ ...audioOnly, beat_source: 'prodjlink', listening: true });
+    render(<BeatSourceControl />);
+
+    expect(await screen.findByText('Waiting for players')).toBeTruthy();
+    expect(screen.queryByText('Following audio')).toBeNull();
+  });
+
   it('reports a listener that could not bind', async () => {
     api.get.mockResolvedValue({
       ...audioOnly,

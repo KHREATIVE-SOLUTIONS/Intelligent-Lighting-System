@@ -131,7 +131,13 @@ export default function BeatSourceControl() {
               size="small"
               variant="outlined"
               color={live ? 'success' : 'default'}
-              label={live ? 'Following Pro DJ Link' : 'Following audio'}
+              label={
+                live
+                  ? 'Following Pro DJ Link'
+                  : mode === 'auto'
+                  ? 'Following audio'
+                  : 'Waiting for players'
+              }
             />
             {live && link?.bpm != null && (
               <Chip size="small" label={`${link.bpm.toFixed(1)} BPM`} />
