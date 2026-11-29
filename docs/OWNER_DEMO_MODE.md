@@ -20,6 +20,28 @@ show is in (Intro, Build, Drop and so on), the BPM and the input level.
 | **Esc**           | Leaves fullscreen first; pressed again, leaves demo mode.      |
 | **Exit**          | Back to the page you came from (the dashboard if none).        |
 
+## Auto-hide controls
+
+While the camera tour runs, leave the pointer and keys alone for 4 seconds
+and the overlay and the Fullscreen/Exit buttons fade down to 15% (600 ms
+ease), so the rig is unobstructed (on Movers close the overlay otherwise
+sits over a head). Move the pointer, touch the screen, press a key, or tab
+into a control and they come back at once. They never fade with **Camera
+tour** off. They only fade: every control stays in place and reachable from
+the keyboard. With the system's reduced-motion setting on, they switch
+without the ease.
+
+Switch **Auto-hide controls** off to keep them up. The choice is remembered
+in the browser (`localStorage` key `ownerDemo.autoHideControls`, default on).
+The fade is written straight onto the two boxes by `IdleFade.tsx`, not React
+state, so it re-renders nothing, the 3D view included. A clip recording's REC
+dot and time left (not on this branch yet) must mount beside those two boxes,
+not inside them, to stay fully visible.
+
+Tests: "Owner demo: auto-hide controls" in `src/__tests__/OwnerDemoPage.test.tsx`
+(fake timers). Written without being run (the session could not run shell
+commands). Run `cd frontend; npx vitest run OwnerDemo` and `npx tsc --noEmit -p .`.
+
 ## Play demo track
 
 No DJ plugged in yet? Switch on **Play demo track**. The backend plays a

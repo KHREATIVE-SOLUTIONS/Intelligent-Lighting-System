@@ -16,6 +16,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Box, Button, FormControlLabel, Switch, Typography } from '@mui/material';
 import RigVisualizer from '../rig/RigVisualizer';
 import CameraTour from './CameraTour';
+import IdleFade, { DEMO_FADE_SX, readAutoHide, writeAutoHide } from './IdleFade';
 import OverlayReadings from './OverlayReadings';
 import { useLookShowcase } from './useLookShowcase';
 import { demoTrackApi } from '../../services/api';
@@ -44,6 +45,18 @@ export default function OwnerDemoPage() {
   // Camera tour: on by default.
   const [tourOn, setTourOn] = useState(true);
   const sceneExtras = useMemo(() => (tourOn && rig ? <CameraTour rig={rig} /> : null), [tourOn, rig]);
+
+  // Auto-hide controls: while the tour runs and nobody touches the laptop,
+  // IdleFade fades the overlay and the top-right buttons down. It writes
+  // opacity on these two elements directly, so idling re-renders nothing.
+  const [autoHide, setAutoHide] = useState(readAutoHide);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const buttonsRef = useRef<HTMLDivElement>(null);
+  const fadeTargets = useMemo(() => [overlayRef, buttonsRef], []);
+  const onAutoHide = useCallback((on: boolean) => {
+    setAutoHide(on);
+    writeAutoHide(on);
+  }, []);
 
   // Built-in demo track, for a venue with no DJ feed plugged in yet.
   const [track, setTrack] = useState<DemoTrackStatus | null>(null);
@@ -137,14 +150,21 @@ export default function OwnerDemoPage() {
   return (
     <Box sx={{ position: 'fixed', inset: 0, bgcolor: '#000', zIndex: 1300 }} data-testid="owner-demo">
       <DemoVisualizer chromeless onRigLoaded={setRig} sceneExtras={sceneExtras} />
+      <IdleFade active={autoHide && tourOn && rig !== null} targets={fadeTargets} />
+      {/* Anything that must stay fully visible while the controls fade (a
+          clip recording's REC dot and time left) mounts here, as a sibling of
+          the two faded boxes, never inside them: a child cannot be more
+          opaque than its parent. */}
 
       <Box
+        ref={overlayRef}
         role="region"
         aria-label="Demo overlay"
+        data-testid="demo-overlay"
         sx={{
           position: 'absolute', top: 16, left: 16, maxWidth: 360, p: 1.5, borderRadius: 2,
           bgcolor: 'rgba(0,0,0,0.55)', color: '#fff', backdropFilter: 'blur(4px)',
-          pointerEvents: 'auto',
+          pointerEvents: 'auto', ...DEMO_FADE_SX,
         }}
       >
         <Typography variant="h6" sx={{ lineHeight: 1.2 }}>{rig?.name ?? 'Loading rig…'}</Typography>
@@ -175,6 +195,10 @@ export default function OwnerDemoPage() {
             control={<Switch size="small" checked={showcaseOn} onChange={(e) => setShowcaseOn(e.target.checked)} />}
             label="Showcase looks"
           />
+          <FormControlLabel
+            control={<Switch size="small" checked={autoHide} onChange={(e) => onAutoHide(e.target.checked)} />}
+            label="Auto-hide controls"
+          />
         </Box>
         {trackError && <Typography variant="caption" color="error.light">{trackError}</Typography>}
         <Typography variant="caption" component="div" sx={{ mt: 0.5, opacity: 0.7 }}>
@@ -182,7 +206,11 @@ export default function OwnerDemoPage() {
         </Typography>
       </Box>
 
-      <Box sx={{ position: 'absolute', top: 16, right: 16, display: 'flex', gap: 1 }}>
+      <Box
+        ref={buttonsRef}
+        data-testid="demo-buttons"
+        sx={{ position: 'absolute', top: 16, right: 16, display: 'flex', gap: 1, ...DEMO_FADE_SX }}
+      >
         <Button variant="outlined" color="inherit" size="small" onClick={flipFullscreen} sx={{ color: '#fff' }}>
           {fullscreen ? 'Leave fullscreen' : 'Fullscreen'}
         </Button>

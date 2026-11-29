@@ -222,6 +222,122 @@ describe('Owner demo: the overlay does not re-render the 3D view', () => {
   });
 });
 
+describe('Owner demo: auto-hide controls', () => {
+  const overlay = () => screen.getByTestId('demo-overlay');
+  const buttons = () => screen.getByTestId('demo-buttons');
+  const opacities = () => [overlay().style.opacity, buttons().style.opacity];
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  async function renderLoaded() {
+    vi.useFakeTimers();
+    renderAt(['/demo']);
+    await advance(0);
+    expect(screen.getByText('Main Room')).toBeTruthy();
+  }
+
+  beforeEach(() => { window.localStorage.clear(); });
+
+  it('fades the overlay and the buttons after 4 s still with the tour on', async () => {
+    await renderLoaded();
+    expect(opacities()).toEqual(['1', '1']);
+    await advance(3999);
+    expect(opacities()).toEqual(['1', '1']);
+    await advance(1);
+    expect(opacities()).toEqual(['0.15', '0.15']);
+    // The marker that turns the 600 ms ease on (down only).
+    expect([overlay().dataset.faded, buttons().dataset.faded]).toEqual(['true', 'true']);
+    // Faded only: every control is still there to reach.
+    for (const el of [overlay(), buttons()]) {
+      expect(el.style.display).not.toBe('none');
+      expect(el.style.visibility).not.toBe('hidden');
+      expect(el.style.pointerEvents).not.toBe('none');
+    }
+    expect(screen.getByRole('button', { name: 'Exit' })).toBeTruthy();
+  });
+
+  it('comes back at once on pointer move, key press and focus, and fades again after', async () => {
+    await renderLoaded();
+    await advance(4000);
+    expect(opacities()).toEqual(['0.15', '0.15']);
+
+    fireEvent.pointerMove(window);
+    expect(opacities()).toEqual(['1', '1']);
+    // Marker gone with the opacity change, so the return has no ease.
+    expect([overlay().dataset.faded, buttons().dataset.faded]).toEqual([undefined, undefined]);
+    await advance(4000);
+    expect(opacities()).toEqual(['0.15', '0.15']);
+
+    // Not F or Esc: those have their own jobs on this page.
+    fireEvent.keyDown(window, { key: 'a' });
+    expect(opacities()).toEqual(['1', '1']);
+    expect([overlay().dataset.faded, buttons().dataset.faded]).toEqual([undefined, undefined]);
+    await advance(4000);
+
+    fireEvent.touchStart(window);
+    expect(opacities()).toEqual(['1', '1']);
+    await advance(4000);
+
+    fireEvent.focusIn(screen.getByRole('button', { name: 'Exit' }));
+    expect(opacities()).toEqual(['1', '1']);
+  });
+
+  it('stays visible with the tour off', async () => {
+    await renderLoaded();
+    await advance(4000);
+    expect(opacities()).toEqual(['0.15', '0.15']);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Camera tour' }));
+    expect(opacities()).toEqual(['1', '1']);
+    await advance(20_000);
+    expect(opacities()).toEqual(['1', '1']);
+  });
+
+  it('never fades with Auto-hide controls off, and remembers that', async () => {
+    await renderLoaded();
+    const toggle = screen.getByRole('checkbox', { name: 'Auto-hide controls' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(false);
+    expect(window.localStorage.getItem('ownerDemo.autoHideControls')).toBe('false');
+    await advance(20_000);
+    expect(opacities()).toEqual(['1', '1']);
+
+    cleanup();
+    renderAt(['/demo']);
+    await advance(0);
+    expect((screen.getByRole('checkbox', { name: 'Auto-hide controls' }) as HTMLInputElement).checked).toBe(false);
+    await advance(20_000);
+    expect(opacities()).toEqual(['1', '1']);
+  });
+
+  it('fading and waking do not re-render the 3D view', async () => {
+    await renderLoaded();
+    const before = visualizer.renders;
+    await advance(4000);
+    fireEvent.pointerMove(window);
+    await advance(4000);
+    fireEvent.keyDown(window, { key: 'a' });
+    expect(visualizer.renders).toBe(before);
+  });
+
+  it('fades only the two control boxes, so a REC indicator beside them stays fully visible', async () => {
+    // No clip recording on this branch yet: this pins the structure a REC dot
+    // relies on. The page root is never faded, and anything marked demo-rec
+    // has no faded ancestor.
+    await renderLoaded();
+    await advance(4000);
+    expect(opacities()).toEqual(['0.15', '0.15']);
+    const root = screen.getByTestId('owner-demo');
+    expect(root.style.opacity).toBe('');
+    for (const rec of Array.from(root.querySelectorAll('[data-testid="demo-rec"]'))) {
+      for (let el: HTMLElement | null = rec as HTMLElement; el; el = el.parentElement) {
+        expect(el.style.opacity === '' || el.style.opacity === '1').toBe(true);
+      }
+    }
+    expect(overlay().parentElement).toBe(root);
+    expect(buttons().parentElement).toBe(root);
+  });
+});
+
 describe('Owner demo: look showcase', () => {
   it('is off with no demo track, and can be switched on by hand', async () => {
     renderAt(['/demo']);
