@@ -33,7 +33,8 @@ stick.
    replaced, with its modes and every warning, and each file that was skipped, with
    the reason. The library list refreshes when at least one profile was written.
 
-This adds profiles to the library only. No rig is changed. To patch a single GDTF
+This adds profiles to the library. A rig changes only if you then apply the re-match the
+dialog offers (see [Re-match](#re-match)). To patch a single GDTF
 fixture straight into a rig, use the rig editor's Import/Export dialog, which is
 unchanged.
 
@@ -84,6 +85,20 @@ with the same name. If the new file no longer has a mode that some rig fixture i
 patched in, that file is skipped and the reason is shown. If the file's GDTF id
 already belongs to a different profile, the replaced profile is written without the
 id, and a warning says which profile owns it.
+
+## Re-match
+
+It works as in the OFL import (docs/OFL_IMPORT.md, "Re-match"). After the import, rig
+fixtures that a venue import left on a stand-in profile with a matching type name are
+listed, ignoring case, punctuation and spaces. Each type gets one mode choice, filled in
+only when exactly one mode has the fixtures' patched channel count. Nothing moves until
+**Apply re-match**.
+
+Apply changes only the profile and mode, and removes the `unmatched_type` tag. Address,
+universe, position, group and other tags are kept. A batch whose new footprints would
+overlap another fixture or run past channel 512 is refused, and nothing is moved.
+Stand-in profiles stay in the library. The routes, `GET /api/fixtures/rematch/preview`
+and `POST /api/fixtures/rematch/apply`, are described in the OFL doc's API section.
 
 ## Errors
 

@@ -49,8 +49,9 @@ the venue on a laptop or USB stick.
 (`?import=gdtf` opens the GDTF one). The venue readiness panel links there: when a
 patched fixture has no profile, its **Fixture profiles** check names the fixture type
 the venue patch used and offers **Import OFL file** and **Import GDTF file**, each in
-a new tab. Importing only adds the profile to the library: choose it for those
-fixtures in the patch editor, then press **Check again**. See docs/READINESS.md.
+a new tab. Importing adds the profile to the library. To move those fixtures onto it,
+apply the re-match the dialog offers (see [Re-match](#re-match)) or choose the profile in
+the patch editor, then press **Check again**. See docs/READINESS.md.
 
 ### How the manufacturer is chosen
 
@@ -119,6 +120,37 @@ with the same name. If the new file no longer has a mode that some rig fixture i
 patched in, that file is skipped and the reason is shown, so no patch is left
 pointing at a mode that is gone.
 
+## Re-match
+
+A venue import (MVR, GDTF, MA2, CSV) puts a fixture whose type it cannot match on a
+stand-in profile named after the file's type. After an import writes a profile, the
+dialog looks in every rig for fixtures on a stand-in whose type name matches it. A
+match is either the fixture name alone or the manufacturer and name together; case,
+punctuation and spaces are ignored, so `ROBE mega-pointe` matches Robe MegaPointe. When
+it finds some, it lists them by type under **Rig fixtures on a stand-in for these
+types**. No fixture moves until you press **Apply re-match**.
+
+- Each type has one **Mode** choice. It is filled in only when exactly one mode has the
+  channel count the fixtures are patched with, and every fixture of the type agrees. If
+  no mode or several modes fit, the dialog says so and Apply stays off until you pick
+  one. A mode with a different channel count changes how many addresses the fixture
+  uses.
+- Untick a type to leave its fixtures where they are.
+- Apply changes only the profile and mode, and removes the `unmatched_type` tag. DMX
+  address, universe, position, rotation, group and other tags stay as they are.
+- If any new footprint would overlap another fixture in the same rig and universe, or
+  run past channel 512, the whole batch is refused. The message names the clash and
+  no fixture is moved. Re-address the fixture in the patch editor, or pick another mode.
+- Stand-in profiles stay in the library. Delete them from there once nothing uses them.
+
+When no rig fixture matches, or the lookup fails, the dialog offers nothing and the
+import result stands as it is.
+
+Two limits. The dialog sends one apply per imported profile, so when an upload created
+several profiles and a later apply is refused, earlier ones stay applied (the summary
+says which). And fixtures of one type all get the same mode, so if they were patched
+with different footprints, change the odd ones in the patch editor.
+
 ## Errors
 
 If any file in an upload cannot be used, the whole upload is rejected and nothing is
@@ -147,6 +179,18 @@ The response has two lists. `created` holds each profile written, with `fixture_
 `manufacturer`, `model`, `fixture_type`, `modes`, `replaced` and `warnings`.
 `skipped` holds each file not written, with a `reason`. If any file is unusable, the
 response is a 400 whose `detail` names that file.
+
+Re-match uses two routes, shared with the GDTF import:
+
+- `GET /api/fixtures/rematch/preview?profile_id=N` reads only. It returns `profile`,
+  `modes` and `fixtures`; each fixture has `id`, `name`, `rig_id`, `rig_name`, `universe`,
+  `dmx_address`, `footprint`, `type_name`, `current_profile`, `proposed_mode_id` (null
+  when none or several fit), `candidate_modes` and `reason`. An unknown profile is a 404.
+- `POST /api/fixtures/rematch/apply` takes
+  `{"profile_id": N, "moves": [{"rig_fixture_id": 1, "mode_id": 2}]}`. It returns
+  `moved`, `moved_count` and `message`. A 400 whose `detail` names the reason, with nothing
+  written, means one of these: an empty or repeated move, a fixture that is not on a
+  matching stand-in, a mode of another profile, an overlap, or a run past 512.
 
 OFL definitions are licensed MIT by the Open Fixture Library contributors. See
 `data/fixtures/ofl/LICENSE.OFL.md`.
