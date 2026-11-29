@@ -57,7 +57,7 @@ export type ClipRecorder = {
   setLengthS: (s: ClipLengthS) => void;
   overlayOn: boolean;
   setOverlayOn: (on: boolean) => void;
-  /** performance.now()-style start time of the running recording, for the countdown. */
+  /** Date.now() start time of the running recording, for the countdown. */
   startedAt: number | null;
   /** Whether the running recording has the overlay burned in. */
   burningIn: boolean;
@@ -150,7 +150,7 @@ export function useClipRecorder(deps: ClipRecorderDeps): ClipRecorder {
         onDone,
       });
       session.current = s;
-      setStartedAt(performance.now());
+      setStartedAt(Date.now());
       setBurningIn(s.burnedIn);
       setPhase('recording');
     } catch {

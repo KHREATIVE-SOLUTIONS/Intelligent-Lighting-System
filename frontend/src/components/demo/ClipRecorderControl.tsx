@@ -8,7 +8,7 @@
  * are not re-rendered by it.
  */
 import { useEffect, useState } from 'react';
-import { Box, Button, Checkbox, FormControlLabel, MenuItem, Select, Typography } from '@mui/material';
+import { Box, Button, Checkbox, FormControlLabel, NativeSelect, Typography } from '@mui/material';
 import { CLIP_LENGTHS_S, formatClock, formatSize } from './clipRecorder';
 import type { ClipLengthS } from './clipRecorder';
 import type { ClipRecorder } from './useClipRecorder';
@@ -17,9 +17,9 @@ export const COUNTDOWN_EVERY_MS = 250;
 export const VIDEO_ONLY_NOTE = 'Video only - the demo track plays on the PC';
 
 export function RecCountdown({ startedAt, lengthMs }: { startedAt: number; lengthMs: number }) {
-  const [now, setNow] = useState(() => performance.now());
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(performance.now()), COUNTDOWN_EVERY_MS);
+    const timer = window.setInterval(() => setNow(Date.now()), COUNTDOWN_EVERY_MS);
     return () => window.clearInterval(timer);
   }, []);
   const left = lengthMs - (now - startedAt);
@@ -90,17 +90,16 @@ export default function ClipRecorderControl({ recorder, hasAudio }: { recorder: 
         >
           Record clip
         </Button>
-        <Select
-          size="small"
+        <NativeSelect
           variant="standard"
           value={r.lengthS}
           disabled={!r.supported}
           onChange={(e) => r.setLengthS(Number(e.target.value) as ClipLengthS)}
           inputProps={{ 'aria-label': 'Clip length' }}
-          sx={{ color: '#fff', minWidth: 56 }}
+          sx={{ color: '#fff', minWidth: 56, '& option': { color: '#000' } }}
         >
-          {CLIP_LENGTHS_S.map((s) => <MenuItem key={s} value={s}>{s} s</MenuItem>)}
-        </Select>
+          {CLIP_LENGTHS_S.map((s) => <option key={s} value={s}>{s} s</option>)}
+        </NativeSelect>
         <FormControlLabel
           control={(
             <Checkbox
