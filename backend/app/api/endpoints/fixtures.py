@@ -490,6 +490,113 @@ async def import_ofl_files(
     }
 
 
+# GDTF archives are large (3D models, thumbnails); cap a batch so one upload
+# cannot hold gigabytes in memory.
+MAX_GDTF_FILES_PER_UPLOAD = 20
+
+
+@router.post("/import/gdtf/files")
+async def import_gdtf_files(
+    files: List[UploadFile] = File(...),
+    replace: bool = Form(False),
+    db: AsyncSession = Depends(get_db),
+):
+    """Add the fixture profiles of uploaded .gdtf files to the library (no rig change).
+
+    The same contract as `/import/ofl`: every file is checked before anything
+    is written, so one unusable file rejects the upload (400, naming it). A
+    profile already in the library with the same GDTF id, or the same
+    manufacturer and name, is skipped unless `replace`, which rewrites it in
+    place (same id) and is refused when a patched mode would disappear.
+    Channels whose GDTF attribute this build cannot map come back as warnings.
+    """
+    from app.services.fixture_library import gdtf_file_import as gdtf_files
+
+    if len(files) > MAX_GDTF_FILES_PER_UPLOAD:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_GDTF_FILES_PER_UPLOAD} files per upload",
+        )
+
+    parsed_files = []
+    for upload in files:
+        filename = upload.filename or "upload"
+        if not filename.lower().endswith(".gdtf"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{filename}: a GDTF fixture file must be a .gdtf file",
+            )
+        content = await upload.read(gdtf_files.MAX_GDTF_FILE_BYTES + 1)
+        try:
+            parsed = await asyncio.to_thread(gdtf_files.parse_gdtf_file, filename, content)
+        except gdtf_files.GDTFFileError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        parsed_files.append(parsed)
+
+    created, skipped = [], []
+    seen = {}
+    for parsed in parsed_files:
+        identities = [("name", parsed.manufacturer.lower(), parsed.model.lower())]
+        if parsed.gdtf_id:
+            identities.append(("gdtf", parsed.gdtf_id.lower(), ""))
+        earlier = next((seen[i] for i in identities if i in seen), None)
+        if earlier is not None:
+            skipped.append({
+                "file": parsed.filename,
+                "manufacturer": parsed.manufacturer,
+                "model": parsed.model,
+                "fixture_id": None,
+                "reason": f"same fixture as {earlier} earlier in this upload",
+                "warnings": parsed.warnings,
+            })
+            continue
+        for identity in identities:
+            seen[identity] = parsed.filename
+
+        existing = await gdtf_files.find_duplicate(db, parsed)
+        if existing is not None and not replace:
+            skipped.append({
+                "file": parsed.filename,
+                "manufacturer": existing.manufacturer,
+                "model": existing.model,
+                "fixture_id": existing.id,
+                "reason": "already in the library; import with replace to overwrite it",
+                "warnings": parsed.warnings,
+            })
+            continue
+
+        if existing is not None:
+            blocker = await gdtf_files.replace_blocker(db, existing, parsed)
+            if blocker:
+                skipped.append({
+                    "file": parsed.filename,
+                    "manufacturer": existing.manufacturer,
+                    "model": existing.model,
+                    "fixture_id": existing.id,
+                    "reason": blocker,
+                    "warnings": parsed.warnings,
+                })
+                continue
+            fixture = await gdtf_files.replace_profile(db, existing, parsed)
+        else:
+            fixture = await gdtf_files.create_profile(db, parsed)
+
+        created.append({
+            "file": parsed.filename,
+            **_ofl_profile_summary(fixture, parsed.fixture_data["modes"]),
+            "gdtf_id": fixture.gdtf_id,
+            "replaced": existing is not None,
+            "warnings": parsed.warnings,
+        })
+
+    return {
+        "created": created,
+        "skipped": skipped,
+        "total_created": len(created),
+        "total_skipped": len(skipped),
+    }
+
+
 @router.post("/import/gdtf")
 async def import_gdtf(
     file: UploadFile = File(...),
