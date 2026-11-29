@@ -154,6 +154,39 @@ def test_most_recent_deck_takes_over_when_the_followed_one_goes_quiet():
     assert snap.bpm == pytest.approx(140.0)
 
 
+def test_a_stopped_deck_hands_over_well_before_two_seconds():
+    src = ProDJLinkSource()
+    t = 0.0
+    for _ in range(3):  # both decks play, deck 2 is followed
+        src.ingest(beat_packet(device=2, bpm=128.0), t)
+        src.ingest(beat_packet(device=3, bpm=128.0, beat=2), t + 0.2)
+        t += 0.469
+    last_a = t - 0.469
+    assert src.snapshot(last_a + 0.3).device == 2
+    handed_over_at = None
+    for _ in range(4):  # deck 2 stops, deck 3 carries on
+        beat_t = t + 0.2
+        src.ingest(beat_packet(device=3, bpm=128.0, beat=2), beat_t)
+        if handed_over_at is None and src.snapshot(beat_t).device == 3:
+            handed_over_at = beat_t
+            still_listed = [d["device"] for d in src.status(beat_t)["devices"]]
+        t += 0.469
+    assert handed_over_at is not None
+    # About two missed beats, not the 2 s stale drop: deck 2 is still listed.
+    assert handed_over_at - last_a < 1.5
+    assert 2 in still_listed
+
+
+def test_players_come_before_the_mixer_without_a_master():
+    src = ProDJLinkSource()
+    src.ingest(beat_packet(device=33, name="DJM-900NXS2", beat=3), 0.0)
+    assert src.snapshot(0.0).device == 33  # only the mixer is heard
+    src.ingest(beat_packet(device=2, beat=1), 0.1)
+    assert src.snapshot(0.1).device == 2  # a player takes over at once
+    src.ingest(beat_packet(device=33, name="DJM-900NXS2", beat=4), 0.5)
+    assert src.snapshot(0.5).device == 2
+
+
 def test_stale_source_is_dropped_after_two_seconds():
     src = ProDJLinkSource()
     src.ingest(beat_packet(device=2), 10.0)

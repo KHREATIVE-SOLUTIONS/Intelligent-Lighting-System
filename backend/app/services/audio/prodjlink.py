@@ -72,6 +72,11 @@ FLAG_MASTER = 0x20
 
 # A source with no beat for this long is gone: the deck stopped, or the cable.
 STALE_S = 2.0
+# Without a master flag, a deck that has missed this many of its own beats
+# hands the follow to one that is still beating (well before STALE_S).
+_HANDOVER_BEATS = 2.2
+# Device numbers from 33 up are mixers (DJM); players are 1 to 32.
+MIXER_DEVICE_MIN = 33
 # Two beats from one deck closer than this are one beat seen twice (some
 # setups deliver the broadcast on two interfaces).
 _DUPLICATE_S = 0.08
@@ -275,18 +280,33 @@ class ProDJLinkSource:
                 return dev
         return None
 
+    def _missed_beats(self, dev: _Device, now: float) -> bool:
+        """The deck has let about two of its own beats go by: it stopped."""
+        period = 60.0 / dev.bpm if dev.bpm else 0.5
+        return now - dev.last_beat_t > _HANDOVER_BEATS * period
+
     def _choose(self, now: float) -> None:
-        """Follow the tempo master when it is beating; else hold the current
-        deck while it is fresh; else take the deck that beat most recently."""
+        """Follow the tempo master when it is beating. Otherwise hold the
+        current deck while it keeps beating, and hand over to the deck that
+        beat most recently once it stops. Players come before the mixer: a
+        mixer's beat in the bar does not follow the players' downbeat."""
         master = self._master(now)
         if master is not None and self._fresh(master, now):
             self._followed = master.device
             return
-        if self._followed is not None:
-            return  # _drop_stale already cleared it if it went quiet
         fresh = [d for d in self._devices.values() if self._fresh(d, now)]
-        if fresh:
-            self._followed = max(fresh, key=lambda d: d.last_beat_t).device
+        players = [d for d in fresh if d.device < MIXER_DEVICE_MIN]
+        candidates = players or fresh
+        if not candidates:
+            return
+        newest = max(candidates, key=lambda d: d.last_beat_t)
+        current = self._devices.get(self._followed) if self._followed is not None else None
+        if current is None:
+            self._followed = newest.device
+        elif current.device >= MIXER_DEVICE_MIN and players:
+            self._followed = newest.device
+        elif newest.device != current.device and self._missed_beats(current, now):
+            self._followed = newest.device
 
     def _take_beat(self, dev: _Device, now: float) -> None:
         # Next count with the bar position this deck reports, never backwards.
