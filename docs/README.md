@@ -19,7 +19,7 @@ An emotionally intelligent lighting control system that uses real-time audio ana
 - **DMX Control**
   - ArtNet protocol support
   - Multi-universe output
-  - Fixture library with GDTF support
+  - Fixture library with GDTF support, and offline import of Open Fixture Library files ([OFL_IMPORT.md](./OFL_IMPORT.md))
   - Real-time cue execution
 
 - **3D Visualization**

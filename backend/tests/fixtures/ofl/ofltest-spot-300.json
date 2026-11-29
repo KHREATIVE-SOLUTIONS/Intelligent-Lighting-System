@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "OFLTest Spot 300",
+  "categories": ["Moving Head", "Color Changer"],
+  "meta": {
+    "authors": ["Intelligent Lighting System tests"],
+    "createDate": "2026-11-28",
+    "lastModifyDate": "2026-11-28"
+  },
+  "physical": {
+    "dimensions": [300, 450, 220],
+    "weight": 14.2,
+    "power": 300,
+    "lens": { "degreesMinMax": [12, 12] }
+  },
+  "wheels": {
+    "Color Wheel": {
+      "slots": [
+        { "type": "Open" },
+        { "type": "Color", "name": "Red", "colors": ["#ff0000"] },
+        { "type": "Color", "name": "Blue", "colors": ["#0000ff"] }
+      ]
+    }
+  },
+  "availableChannels": {
+    "Pan": {
+      "fineChannelAliases": ["Pan fine"],
+      "defaultValue": "50%",
+      "capability": { "type": "Pan", "angleStart": "0deg", "angleEnd": "540deg" }
+    },
+    "Tilt": {
+      "fineChannelAliases": ["Tilt fine"],
+      "capability": { "type": "Tilt", "angleStart": "0deg", "angleEnd": "270deg" }
+    },
+    "Shutter": {
+      "defaultValue": 255,
+      "capabilities": [
+        { "dmxRange": [0, 7], "type": "ShutterStrobe", "shutterEffect": "Closed" },
+        { "dmxRange": [8, 15], "type": "ShutterStrobe", "shutterEffect": "Open" },
+        {
+          "dmxRange": [16, 131],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Strobe",
+          "speedStart": "1Hz",
+          "speedEnd": "20Hz"
+        },
+        { "dmxRange": [132, 255], "type": "ShutterStrobe", "shutterEffect": "Open" }
+      ]
+    },
+    "Dimmer": {
+      "capability": { "type": "Intensity" }
+    },
+    "Color Wheel": {
+      "capabilities": [
+        { "dmxRange": [0, 9], "type": "WheelSlot", "slotNumber": 1 },
+        { "dmxRange": [10, 19], "type": "WheelSlot", "slotNumber": 2 },
+        { "dmxRange": [20, 255], "type": "WheelSlot", "slotNumber": 3 }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "9-channel",
+      "shortName": "9ch",
+      "channels": ["Pan", "Pan fine", "Tilt", "Tilt fine", "Shutter", "Dimmer", "Color Wheel", null, null]
+    },
+    {
+      "name": "5-channel",
+      "shortName": "5ch",
+      "channels": ["Pan", "Tilt", "Shutter", "Dimmer", "Color Wheel"]
+    }
+  ]
+}

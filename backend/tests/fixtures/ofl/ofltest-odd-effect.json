@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "OFLTest Odd Effect",
+  "categories": ["Effect"],
+  "meta": {
+    "authors": ["Intelligent Lighting System tests"],
+    "createDate": "2026-11-28",
+    "lastModifyDate": "2026-11-28"
+  },
+  "availableChannels": {
+    "Dimmer": { "capability": { "type": "Intensity" } },
+    "Teleport": {
+      "capabilities": [
+        { "dmxRange": [0, 127], "type": "Teleporter", "comment": "Beam me up" },
+        { "dmxRange": [128, 255], "type": "NoFunction" }
+      ]
+    },
+    "Mystery Colour": { "capability": { "type": "ColorIntensity", "color": "Octarine" } },
+    "Reset": { "capability": { "type": "Maintenance", "comment": "Reset" } }
+  },
+  "modes": [
+    {
+      "name": "5-channel",
+      "channels": ["Dimmer", "Teleport", "Mystery Colour", "Reset", "Ghost"]
+    }
+  ]
+}

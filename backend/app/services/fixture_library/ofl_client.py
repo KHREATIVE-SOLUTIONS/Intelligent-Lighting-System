@@ -913,6 +913,92 @@ def _build_mode(
     }
 
 
+# Capability types the converter reads by a rule rather than by the map.
+_RULE_CAPABILITY_TYPES = frozenset({"ShutterStrobe", "ColorIntensity", "ColorTemperature"})
+
+
+def _capability_type_known(capability_type: str) -> bool:
+    return (
+        capability_type in OFL_CAPABILITY_TYPE_MAP
+        or capability_type in _RULE_CAPABILITY_TYPES
+        or capability_type.startswith("Wheel")
+    )
+
+
+def _dmx_range_text(capability: Dict[str, Any]) -> str:
+    dmx_range = capability.get("dmxRange")
+    if isinstance(dmx_range, list) and len(dmx_range) == 2:
+        return f" (DMX {dmx_range[0]}-{dmx_range[1]})"
+    return ""
+
+
+def ofl_conversion_warnings(ofl_data: Dict[str, Any]) -> List[str]:
+    """What the converter could not understand in an OFL definition, in words.
+
+    The converter types a capability it has no meaning for as "other", which the
+    engine never drives; that is safe, but an operator patching the fixture must
+    be told rather than find a dead channel at the venue. Capability types that
+    are known and deliberately left alone (Generic, NoFunction, Maintenance) are
+    not reported.
+    """
+    channels = _resolvable_channels(ofl_data)
+    wheels = _build_wheels(ofl_data)
+    fine_aliases = _fine_alias_map(channels)
+    switching = _switching_channel_map(channels)
+    matrix = ofl_data.get("matrix") or {}
+    warnings: List[str] = []
+
+    used: List[str] = []
+    for ofl_mode in ofl_data.get("modes") or []:
+        if not isinstance(ofl_mode, dict):
+            continue
+        mode_name = str(ofl_mode.get("name", "Default"))
+        for number, key in enumerate(_mode_channel_keys(ofl_mode, matrix), start=1):
+            if key is None:
+                continue
+            definition_key, _ = _resolve_slot(key, channels, fine_aliases, switching)
+            if definition_key is None:
+                warnings.append(
+                    f"Mode '{mode_name}' channel {number}: '{key}' is not defined in "
+                    "availableChannels; imported as a generic channel (other)"
+                )
+            elif definition_key not in used:
+                used.append(definition_key)
+
+    for channel_key in used:
+        channel = channels[channel_key]
+        resolved = _resolve_channel_type(channel, channel_key, wheels)
+        for capability in _capabilities(channel):
+            capability_type = str(capability.get("type") or "")
+            where = f"Channel '{channel_key}'{_dmx_range_text(capability)}"
+            outcome = (
+                "the channel is imported as a generic channel (other)"
+                if resolved is ChannelType.OTHER
+                else f"the channel is imported as {resolved.value}"
+            )
+            if not _capability_type_known(capability_type):
+                warnings.append(
+                    f"{where}: capability type '{capability_type or '(none)'}' is not "
+                    f"understood; {outcome}"
+                )
+            elif capability_type == "ColorIntensity" and str(
+                capability.get("color") or ""
+            ) not in OFL_COLOR_MAP:
+                warnings.append(
+                    f"{where}: colour '{capability.get('color') or '(none)'}' is not "
+                    f"understood; {outcome}"
+                )
+            elif capability_type.startswith("Wheel") and _capability_channel_type(
+                capability, channel_key, wheels
+            ) is ChannelType.OTHER:
+                warnings.append(
+                    f"{where}: wheel '{capability.get('wheel') or channel_key}' is of a "
+                    f"kind this build does not know; {outcome}"
+                )
+
+    return warnings
+
+
 def convert_ofl_to_internal(
     ofl_data: Dict[str, Any],
     manufacturer_key: str,

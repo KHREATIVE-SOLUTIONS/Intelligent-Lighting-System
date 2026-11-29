@@ -114,6 +114,20 @@ class OFLSnapshot:
             key = target
         return key
 
+    def manufacturers_of(self, fixture_key: str) -> List[str]:
+        """Every manufacturer key holding a fixture under this fixture key.
+
+        An OFL definition file names neither its key nor its manufacturer: the
+        repository keeps both in the path, fixtures/<manufacturer>/<key>.json, and
+        only the file name survives a download.
+        """
+        suffix = f"/{fixture_key}"
+        return sorted(
+            key[: -len(suffix)]
+            for key in self._load()["fixtures"]
+            if key.endswith(suffix) and key.count("/") == 1
+        )
+
     def get(self, manufacturer_key: str, fixture_key: str) -> Optional[Dict[str, Any]]:
         """The raw OFL definition, or None when the snapshot does not hold it."""
         key = self.resolve_key(manufacturer_key, fixture_key)

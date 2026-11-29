@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "OFLTest RGBW Par",
+  "categories": ["Color Changer"],
+  "meta": {
+    "authors": ["Intelligent Lighting System tests"],
+    "createDate": "2026-11-28",
+    "lastModifyDate": "2026-11-28"
+  },
+  "physical": { "weight": 2.1, "power": 90 },
+  "availableChannels": {
+    "Dimmer": {
+      "fineChannelAliases": ["Dimmer fine"],
+      "capability": { "type": "Intensity" }
+    },
+    "Red": { "capability": { "type": "ColorIntensity", "color": "Red" } },
+    "Green": { "capability": { "type": "ColorIntensity", "color": "Green" } },
+    "Blue": { "capability": { "type": "ColorIntensity", "color": "Blue" } },
+    "White": { "capability": { "type": "ColorIntensity", "color": "White" } },
+    "Strobe": {
+      "capabilities": [
+        { "dmxRange": [0, 9], "type": "ShutterStrobe", "shutterEffect": "Open" },
+        {
+          "dmxRange": [10, 255],
+          "type": "ShutterStrobe",
+          "shutterEffect": "Strobe",
+          "speedStart": "1Hz",
+          "speedEnd": "25Hz"
+        }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "4-channel",
+      "channels": ["Red", "Green", "Blue", "White"]
+    },
+    {
+      "name": "8-channel",
+      "channels": ["Dimmer", "Dimmer fine", "Red", "Green", "Blue", "White", "Strobe", null]
+    }
+  ]
+}
