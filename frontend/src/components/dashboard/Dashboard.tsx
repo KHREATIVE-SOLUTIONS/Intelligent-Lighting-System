@@ -26,6 +26,7 @@ import AudioDeviceChooser from '../common/AudioDeviceChooser';
 import BeatSourceControl from '../common/BeatSourceControl';
 import SetupChecklist from './SetupChecklist';
 import GenreCheckPanel from './GenreCheckPanel';
+import BuskingPanel from './BuskingPanel';
 
 export default function Dashboard() {
   const {
@@ -126,6 +127,11 @@ export default function Dashboard() {
       </Typography>
 
       <SetupChecklist />
+
+      {/* The operator's hands-on fallback over the automatic show */}
+      <Box component="div" sx={{ mb: 3 }}>
+        <BuskingPanel />
+      </Box>
 
       {/* Audio Capture Control */}
       <Card sx={{ mb: 3 }}>

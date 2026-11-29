@@ -1493,6 +1493,66 @@ export const masterApi = {
   },
 };
 
+export interface BuskingSwatch {
+  name: string;
+  label: string;
+  red: number;
+  green: number;
+  blue: number;
+  white?: number;
+  amber?: number;
+  uv?: number;
+}
+
+export interface BuskingGroup {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface BuskingHold {
+  active: boolean;
+  group: string | null;
+}
+
+export interface BuskingState {
+  grand_master: number;
+  grand_master_percent: number;
+  blackout: { active: boolean; level: number; latched?: boolean; fade_s: number };
+  freeze: { active: boolean; releasing: boolean; release_s: number };
+  colour: { active: boolean; name: string | null; rgb: number[] | null; group: string | null; fade_s: number };
+  flash: BuskingHold;
+  strobe: BuskingHold & { cap_hz: number; rate_hz: number };
+  deadman_s: number;
+  auto_releases: number;
+  palette: BuskingSwatch[];
+  groups: BuskingGroup[];
+  any_active: boolean;
+}
+
+export type BuskingHoldKind = 'flash' | 'strobe';
+
+// The live override panel. Every call answers with the whole state.
+export const buskingApi = {
+  get: async (): Promise<BuskingState> => (await api.get('/busking')).data,
+  setGrandMaster: async (percent: number): Promise<BuskingState> =>
+    (await api.post('/busking/grandmaster', { level: percent })).data,
+  setBlackout: async (active: boolean): Promise<BuskingState> =>
+    (await api.post('/busking/blackout', { active })).data,
+  setFreeze: async (active: boolean): Promise<BuskingState> =>
+    (await api.post('/busking/freeze', { active })).data,
+  setColour: async (name: string, group: string | null): Promise<BuskingState> =>
+    (await api.post('/busking/colour', { name, group })).data,
+  clearColour: async (): Promise<BuskingState> => (await api.post('/busking/colour/clear')).data,
+  press: async (kind: BuskingHoldKind, group: string | null): Promise<BuskingState> =>
+    (await api.post(`/busking/${kind}/press`, { group })).data,
+  keepalive: async (kind: BuskingHoldKind): Promise<BuskingState> =>
+    (await api.post(`/busking/${kind}/keepalive`)).data,
+  release: async (kind: BuskingHoldKind): Promise<BuskingState> =>
+    (await api.post(`/busking/${kind}/release`)).data,
+  reset: async (): Promise<BuskingState> => (await api.post('/busking/reset')).data,
+};
+
 export const proLightingApi = {
   enable: async (enabled = true) => {
     const response = await api.post('/effects/pro/enable', null, { params: { enabled } });

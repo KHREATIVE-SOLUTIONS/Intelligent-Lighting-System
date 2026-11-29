@@ -2,18 +2,12 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Button, CircularProgress, Slider, Typography } from '@mui/material';
 import { PowerSettingsNew as BlackoutIcon } from '@mui/icons-material';
 import { masterApi, MasterState } from '../../services/api';
+import { blackoutKeyClaimed, isTypingTarget } from './operatorKeys';
 
 export const MASTER_POLL_MS = 2000;
 // A drag sends every 40ms; ignore polled levels for a moment after the last
 // local change so the fader does not jump back under the operator's finger.
 const LOCAL_HOLD_MS = 1500;
-
-const isTypingTarget = (target: EventTarget | null) => {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
-};
 
 // Grand master and a blackout that holds. Both act on intensity only, so heads
 // stay where they are. The server owns the state; this panel mirrors it and
@@ -94,6 +88,8 @@ export default function MasterControl({ compact = false, trailing }: MasterContr
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key !== 'b' && event.key !== 'B') return;
       if (isTypingTarget(event.target)) return;
+      // The dashboard's busking panel answers B while it is on screen.
+      if (blackoutKeyClaimed()) return;
       event.preventDefault();
       toggleBlackout();
     };
