@@ -523,7 +523,12 @@ async def lifespan(app: FastAPI):
 
         chosen = _beat_settings.load_beat_source()
         app.state.beat_selector = BeatSelector()
-        await apply_beat_source(app.state, chosen["beat_source"], chosen["prodjlink_bind"])
+        await apply_beat_source(
+            app.state,
+            chosen["beat_source"],
+            chosen["prodjlink_bind"],
+            _beat_settings.load_midi_clock_port(),
+        )
         print(f" Beat source: {app.state.beat_selector.mode}")
     except Exception as e:
         print(f"Warning: Could not set up the beat source: {e}")
@@ -584,7 +589,7 @@ async def lifespan(app: FastAPI):
                                 high_energy = bands.get("high", 0.0) + bands.get("high_mid", 0.0)
 
                                 # Beat, tempo and bar line from the chosen
-                                # source (audio, or the booth's Pro DJ Link);
+                                # source (audio, Pro DJ Link or MIDI clock);
                                 # everything else stays from the audio.
                                 selector = getattr(app.state, "beat_selector", None) or _AUDIO_BEATS
                                 beats = selector.select(beat, time.monotonic())

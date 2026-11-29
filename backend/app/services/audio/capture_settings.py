@@ -89,11 +89,20 @@ def _write(record: dict, data_dir: Optional[Path] = None) -> None:
         logger.warning("Could not save audio capture settings to %s: %s", path, e)
 
 
-_BEAT_KEYS = ("beat_source", "prodjlink_bind")
+_BEAT_KEYS = ("beat_source", "prodjlink_bind", "midi_clock_port")
+
+
+def load_midi_clock_port(data_dir: Optional[Path] = None) -> Optional[str]:
+    """The MIDI input chosen for MIDI clock, or None if none was chosen."""
+    port = _raw(data_dir).get("midi_clock_port")
+    return port.strip() if isinstance(port, str) and port.strip() else None
 
 
 def load_beat_source(data_dir: Optional[Path] = None) -> dict:
-    """{"beat_source": "audio"|"prodjlink"|"auto", "prodjlink_bind": str}."""
+    """{"beat_source": "audio"|"prodjlink"|"midiclock"|"auto", "prodjlink_bind": str}.
+
+    The MIDI port is saved in the same record; read it with
+    `load_midi_clock_port`."""
     from app.services.audio.beat_source import DEFAULT_BIND, normalise_mode
 
     raw = _raw(data_dir)
@@ -105,12 +114,22 @@ def load_beat_source(data_dir: Optional[Path] = None) -> dict:
 
 
 def save_beat_source(
-    beat_source: str, prodjlink_bind: str, data_dir: Optional[Path] = None
+    beat_source: str,
+    prodjlink_bind: str,
+    data_dir: Optional[Path] = None,
+    midi_clock_port: Optional[str] = None,
 ) -> None:
-    """Remember the beat source next to the capture device, keeping that."""
+    """Remember the beat source next to the capture device, keeping that.
+    `midi_clock_port` None keeps the saved port; "" clears it."""
     record = _raw(data_dir)
     record["beat_source"] = beat_source
     record["prodjlink_bind"] = prodjlink_bind
+    if midi_clock_port is not None:
+        port = midi_clock_port.strip()
+        if port:
+            record["midi_clock_port"] = port
+        else:
+            record.pop("midi_clock_port", None)
     _write(record, data_dir)
 
 

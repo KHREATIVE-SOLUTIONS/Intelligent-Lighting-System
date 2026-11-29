@@ -3,17 +3,19 @@ Beat Source Selection
 =====================
 
 Where the engine's beat, BPM and downbeat come from: the audio analyser
-(default), a Pro DJ Link booth network, or Auto (the booth while it is
-sending beats, the audio otherwise). Only the beat fields switch. Energy,
-bands, mood and onsets always come from the audio, because the booth network
-does not carry the sound.
+(default), a Pro DJ Link booth network, MIDI clock from a mixer or DJ
+software, or Auto (Pro DJ Link while a deck is beating, then MIDI clock while
+ticks are flowing, then the audio). Only the beat fields switch. Energy,
+bands, mood and onsets always come from the audio, because neither the booth
+network nor MIDI clock carries the sound.
 
 `BeatSelector.select` is called once per audio analysis block with that
 block's beat result and returns the beat fields `EffectsEngine.update_audio`
-takes. While the booth is in use and its beat grid is locked, that includes
-a `PhaseRef`, and the engine's musical clock phase-locks to the CDJ beat
+takes. While an external source is in use and its beat grid is locked, that
+includes a `PhaseRef`, and the engine's musical clock phase-locks to it
 instead of the audio's onsets. Otherwise (and always on Audio) it is None
-and the clock locks to the audio as before.
+and the clock locks to the audio as before. Both external sources give the
+same `LinkSnapshot`, so they share this one path.
 """
 
 from __future__ import annotations
@@ -22,12 +24,15 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from app.services.audio import midi_clock
+from app.services.audio.midi_clock import MidiClockInput, MidiClockSource
 from app.services.audio.prodjlink import ProDJLinkListener, ProDJLinkSource
 
 AUDIO = "audio"
 PRODJLINK = "prodjlink"
+MIDICLOCK = "midiclock"
 AUTO = "auto"
-MODES = (AUDIO, PRODJLINK, AUTO)
+MODES = (AUDIO, PRODJLINK, MIDICLOCK, AUTO)
 DEFAULT_MODE = AUDIO
 DEFAULT_BIND = "0.0.0.0"
 # About two analysis blocks: a beat this recent is still "this block's" beat.
@@ -47,6 +52,11 @@ def normalise_mode(value) -> str:
 def listener_wanted(mode: str) -> bool:
     """The network is only listened to when the operator asked for it."""
     return normalise_mode(mode) in (PRODJLINK, AUTO)
+
+
+def midi_wanted(mode: str) -> bool:
+    """A MIDI input is only opened when the operator asked for it."""
+    return normalise_mode(mode) in (MIDICLOCK, AUTO)
 
 
 @dataclass(frozen=True)
@@ -71,7 +81,7 @@ class BeatFields:
     beat_number: int
     bpm: float
     tempo_confidence: Optional[float]
-    source: str  # which one actually supplied this block: "audio" or "prodjlink"
+    source: str  # which one actually supplied this block: audio, prodjlink, midiclock
     # Set only while the booth is in use and its grid is locked; None hands
     # the clock's phase to the audio, exactly as with no booth at all.
     phase_ref: Optional[PhaseRef] = None
@@ -80,16 +90,26 @@ class BeatFields:
 class BeatSelector:
     """Turns the chosen source into one block's beat fields.
 
-    A booth beat lands between analysis blocks, so the source keeps a running
-    count and a block reports a beat when the count moved since the last
-    block. The count is the booth's: count % 4 == beat_in_bar - 1, the same
-    convention as the analyser (beat one at residue 0).
+    An external beat lands between analysis blocks, so each source keeps a
+    running count and a block reports a beat when the count moved since the
+    last block. The count is the source's: count % 4 == beat_in_bar - 1, the
+    same convention as the analyser (beat one at residue 0).
+
+    `source` is the Pro DJ Link booth, `midi` the MIDI clock.
     """
 
-    def __init__(self, source: Optional[ProDJLinkSource] = None, mode: str = DEFAULT_MODE):
+    def __init__(
+        self,
+        source: Optional[ProDJLinkSource] = None,
+        mode: str = DEFAULT_MODE,
+        midi: Optional[MidiClockSource] = None,
+    ):
         self.source = source if source is not None else ProDJLinkSource()
+        self.midi = midi if midi is not None else MidiClockSource()
         self.mode = normalise_mode(mode)
-        self._seen_count: Optional[int] = None
+        # Last count seen per source, so a switch between sources is never
+        # read as a beat.
+        self._seen: dict = {}
         self.last_source = AUDIO
         # When a block last handed the engine a phase reference. The status
         # reports "phase locked" from this, not from the network alone: with
@@ -103,7 +123,7 @@ class BeatSelector:
         return self.mode
 
     def phase_locked(self, now: float) -> bool:
-        """The engine's clock is being steered by the booth right now."""
+        """The engine's clock is being steered by an external source now."""
         return (
             self.mode != AUDIO
             and self._phase_ref_t is not None
@@ -120,21 +140,41 @@ class BeatSelector:
             source=AUDIO,
         )
 
+    def _external(self, now: float):
+        """(source name, snapshot) for this block, or (None, None) when Auto
+        has nothing external beating."""
+        if self.mode == PRODJLINK:
+            return PRODJLINK, self.source.snapshot(now)
+        if self.mode == MIDICLOCK:
+            return MIDICLOCK, self.midi.snapshot(now)
+        # Auto: the booth first (it knows the players' downbeat), then the
+        # MIDI clock, then the audio.
+        link = self.source.snapshot(now)
+        if link.active:
+            return PRODJLINK, link
+        clock = self.midi.snapshot(now)
+        if clock.active:
+            return MIDICLOCK, clock
+        return None, None
+
     def select(self, audio_beat: dict, now: float) -> BeatFields:
         if self.mode == AUDIO:
             self.last_source = AUDIO
             return self._from_audio(audio_beat)
 
-        snap = self.source.snapshot(now)
-        if not snap.active:
+        name, snap = self._external(now)
+        if snap is None or not snap.active:
             self._phase_ref_t = None
-            if self.mode == AUTO:
+            if name is None:
                 self.last_source = AUDIO
                 return self._from_audio(audio_beat)
-            # Pro DJ Link chosen but nothing heard: no beats, hold the tempo
-            # the engine already has (update_audio keeps it for a bpm of 0).
-            self.last_source = PRODJLINK
-            return BeatFields(False, max(snap.beat_count, 0), 0.0, None, PRODJLINK)
+            # A source chosen but nothing heard: no beats, hold the tempo the
+            # engine already has (update_audio keeps it for a bpm of 0).
+            self.last_source = name
+            return BeatFields(False, max(snap.beat_count, 0), 0.0, None, name)
+        if self.last_source != name:
+            # Auto moved to this source: start its count afresh.
+            self._seen[name] = None
 
         phase_ref = None
         if snap.phase_locked and snap.phase_position is not None and snap.phase_period:
@@ -145,32 +185,43 @@ class BeatSelector:
         else:
             self._phase_ref_t = None
 
-        if self._seen_count is None:
-            # First block on the booth: only a beat that just landed counts,
-            # never one from before the switch.
+        seen = self._seen.get(name)
+        if seen is None:
+            # First block on this source: only a beat that just landed
+            # counts, never one from before the switch.
             is_beat = snap.last_beat_t is not None and now - snap.last_beat_t < _FRESH_BEAT_S
         else:
-            is_beat = snap.beat_count != self._seen_count
-        self._seen_count = snap.beat_count
-        self.last_source = PRODJLINK
+            is_beat = snap.beat_count != seen
+        self._seen[name] = snap.beat_count
+        self.last_source = name
         return BeatFields(
             is_beat=is_beat,
             beat_number=snap.beat_count,
             bpm=float(snap.bpm) if snap.bpm else 0.0,
-            # The players know their tempo exactly; that is what full
-            # confidence tells the clock (it picks the metrical level from it).
+            # The players (or the clock master) know their tempo exactly;
+            # that is what full confidence tells the clock (it picks the
+            # metrical level from it).
             tempo_confidence=1.0,
-            source=PRODJLINK,
+            source=name,
             phase_ref=phase_ref,
         )
 
 
-async def apply_beat_source(state, mode: str, bind: str = DEFAULT_BIND) -> dict:
+def _clean_port(port) -> str:
+    return port.strip() if isinstance(port, str) else ""
+
+
+async def apply_beat_source(
+    state, mode: str, bind: str = DEFAULT_BIND, midi_port: Optional[str] = None
+) -> dict:
     """Make `state` (the app state) match a beat source choice.
 
-    Keeps one selector on `state.beat_selector` and the listener on
-    `state.prodjlink_listener`. The listener runs only for Pro DJ Link or Auto,
-    and is rebound when the address changes. Returns `beat_source_status`.
+    Keeps one selector on `state.beat_selector`, the Pro DJ Link listener on
+    `state.prodjlink_listener` and the MIDI input on `state.midi_clock_input`.
+    The listener runs only for Pro DJ Link or Auto, and is rebound when the
+    address changes. The MIDI input is opened only for MIDI clock or Auto with
+    a port chosen, and reopened when the port changes. Returns
+    `beat_source_status`.
     """
     selector = getattr(state, "beat_selector", None)
     if selector is None:
@@ -178,6 +229,20 @@ async def apply_beat_source(state, mode: str, bind: str = DEFAULT_BIND) -> dict:
         state.beat_selector = selector
     mode = selector.set_mode(mode)
     bind = (bind or DEFAULT_BIND).strip() or DEFAULT_BIND
+    port = _clean_port(midi_port)
+    state.midi_clock_port = port or None
+
+    midi_in = getattr(state, "midi_clock_input", None)
+    want_midi = midi_wanted(mode) and bool(port)
+    if midi_in is not None and (not want_midi or midi_in.port != port):
+        midi_in.stop()
+        midi_in = None
+        state.midi_clock_input = None
+        selector.midi.reset()  # ticks from the old port mean nothing now
+    if want_midi and midi_in is None:
+        midi_in = MidiClockInput(selector.midi, port)
+        state.midi_clock_input = midi_in
+        midi_in.start()  # never raises; retries on its own thread
 
     listener = getattr(state, "prodjlink_listener", None)
     if listener is not None and (not listener_wanted(mode) or listener.bind != bind):
@@ -212,6 +277,35 @@ def beat_source_status(state, now: Optional[float] = None) -> dict:
         "phase_locked": phase_locked,
         "receive_only": True,
         "link": selector.source.status(now) if selector is not None else None,
+        "midi_clock_port": getattr(state, "midi_clock_port", None),
+        "midi_clock": midi_clock_status(state, now),
+    }
+
+
+def midi_clock_status(state, now: Optional[float] = None) -> dict:
+    """The MIDI clock side of the status: ports, the chosen one, and the clock."""
+    now = time.monotonic() if now is None else now
+    selector = getattr(state, "beat_selector", None)
+    midi_in = getattr(state, "midi_clock_input", None)
+    ports, ports_error = midi_clock.list_input_ports(now)
+    available = midi_clock.mido is not None
+    error = midi_in.error if midi_in is not None else None
+    if not available:
+        error = midi_clock.MIDO_MISSING
+    clock = (
+        selector.midi.status(now)
+        if selector is not None
+        else MidiClockSource().status(now)
+    )
+    return {
+        "available": available,
+        "ports": ports,
+        "ports_error": ports_error,
+        "port": getattr(state, "midi_clock_port", None),
+        "listening": bool(midi_in is not None and midi_in.running),
+        "connected": bool(midi_in is not None and midi_in.connected),
+        "error": error,
+        **clock,
     }
 
 
@@ -220,3 +314,7 @@ def stop_beat_source(state) -> None:
     if listener is not None:
         listener.stop()
         state.prodjlink_listener = None
+    midi_in = getattr(state, "midi_clock_input", None)
+    if midi_in is not None:
+        midi_in.stop()
+        state.midi_clock_input = None

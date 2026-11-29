@@ -438,36 +438,57 @@ async def stop_capture(request: Request):
 
 
 class BeatSourceRequest(BaseModel):
-    beat_source: str = Field(..., description="audio, prodjlink or auto")
+    beat_source: str = Field(..., description="audio, prodjlink, midiclock or auto")
     prodjlink_bind: Optional[str] = Field(
         None, description="Local IPv4 address to listen on; 0.0.0.0 for every interface"
     )
+    midi_clock_port: Optional[str] = Field(
+        None,
+        description="MIDI input port to read clock from; omit to keep the saved one, '' to clear",
+    )
+
+
+def _fill_midi_port(status: dict, port: Optional[str]) -> dict:
+    status["midi_clock_port"] = port
+    if isinstance(status.get("midi_clock"), dict):
+        status["midi_clock"]["port"] = port
+    return status
 
 
 @router.get("/beat-source")
 async def get_beat_source(request: Request):
-    """Which source drives the beat, and what the booth network is sending."""
+    """Which source drives the beat, what the booth network is sending and
+    what the MIDI clock is doing."""
     status = beat_source.beat_source_status(request.app.state)
     if status["prodjlink_bind"] is None:
         status["prodjlink_bind"] = capture_settings.load_beat_source()["prodjlink_bind"]
+    if status.get("midi_clock_port") is None:
+        _fill_midi_port(status, capture_settings.load_midi_clock_port())
     return status
 
 
 @router.post("/beat-source")
 async def set_beat_source(body: BeatSourceRequest, request: Request):
-    """Choose the beat source. Pro DJ Link only ever listens; it sends nothing."""
+    """Choose the beat source. Pro DJ Link and MIDI clock only ever listen;
+    nothing is sent to the booth."""
     mode = str(body.beat_source or "").strip().lower()
     if mode not in beat_source.MODES:
-        raise HTTPException(422, "beat_source must be audio, prodjlink or auto")
+        raise HTTPException(422, "beat_source must be audio, prodjlink, midiclock or auto")
     bind = (body.prodjlink_bind or "").strip() or capture_settings.load_beat_source()["prodjlink_bind"]
     try:
         ipaddress.IPv4Address(bind)
     except ValueError:
         raise HTTPException(422, "prodjlink_bind must be an IPv4 address such as 0.0.0.0")
-    capture_settings.save_beat_source(mode, bind)
-    status = await beat_source.apply_beat_source(request.app.state, mode, bind)
+    if body.midi_clock_port is not None:
+        port = body.midi_clock_port.strip() or None
+        if port is not None and len(port) > 200:
+            raise HTTPException(422, "midi_clock_port is too long")
+    else:
+        port = capture_settings.load_midi_clock_port()
+    capture_settings.save_beat_source(mode, bind, midi_clock_port=port or "")
+    status = await beat_source.apply_beat_source(request.app.state, mode, bind, port)
     status["prodjlink_bind"] = bind
-    return status
+    return _fill_midi_port(status, port)
 
 
 @router.post("/reactive/disable")
