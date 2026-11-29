@@ -15,6 +15,7 @@ import { readinessApi } from '../../services/api';
 import HandoffPackButton from './HandoffPackButton';
 import {
   FIX_AUTO_GROUPS,
+  FIX_IMPORT_PROFILE,
   FIX_LABELS,
   FIX_LOCATE,
   FIX_READDRESS,
@@ -441,6 +442,48 @@ export default function ReadinessDialog({
     );
   };
 
+  /**
+   * The DMX modes check's second fix: a fixture whose profile may lack its mode. The
+   * same links, with Replace ticked, to bring a fuller file in over that profile.
+   */
+  const renderImportFuller = (check: ReadinessCheck) => {
+    const types = check.incomplete_types ?? [];
+    if (check.import_fix !== FIX_IMPORT_PROFILE || types.length === 0) return null;
+    return (
+      <Box data-testid="readiness-import-fuller" sx={{ mt: 0.75, ml: 7.5 }}>
+        {check.import_message && <Typography variant="body2" sx={{ mb: 0.5 }}>{check.import_message}</Typography>}
+        <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+          {types.slice(0, PLAN_SHOWN).map((t) => (
+            <li key={t.type}>
+              <Typography variant="body2" data-testid="readiness-incomplete-type">{missingTypeText(t)}</Typography>
+            </li>
+          ))}
+        </Box>
+        {types.length > PLAN_SHOWN && (
+          <Typography variant="body2">and {types.length - PLAN_SHOWN} more.</Typography>
+        )}
+        <Typography variant="body2" sx={{ mt: 0.5 }}>
+          Tick Replace existing in the import (these links tick it for you), so the file rewrites
+          the profile these fixtures use. Then Set modes and Check again.
+        </Typography>
+        <Box sx={{ display: 'flex', gap: 1, mt: 0.75 }}>
+          <Button
+            size="small" variant="outlined" component="a" href={fixtureImportPath('ofl', true)}
+            target="_blank" rel="noopener" data-testid="readiness-import-fuller-ofl"
+          >
+            Import OFL file
+          </Button>
+          <Button
+            size="small" variant="outlined" component="a" href={fixtureImportPath('gdtf', true)}
+            target="_blank" rel="noopener" data-testid="readiness-import-fuller-gdtf"
+          >
+            Import GDTF file
+          </Button>
+        </Box>
+      </Box>
+    );
+  };
+
   const renderCheck = (check: ReadinessCheck) => {
     const chip = CHIP[check.status];
     const count = fixturesText(check);
@@ -468,6 +511,7 @@ export default function ReadinessDialog({
           </Box>
         )}
         {renderImportProfile(check)}
+        {renderImportFuller(check)}
         {asking === FIX_AUTO_GROUPS && check.fix === FIX_AUTO_GROUPS && renderGroupsAsk()}
         {asking === FIX_READDRESS && check.fix === FIX_READDRESS && renderReaddressPlan()}
         {asking === FIX_SET_MODES && check.fix === FIX_SET_MODES && renderSetModesPlan()}

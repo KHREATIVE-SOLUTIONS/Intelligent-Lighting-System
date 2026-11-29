@@ -21,6 +21,16 @@ export interface ReadinessCheck {
    * profile in the library, with its fixtures. Empty or absent when every fixture has one.
    */
   missing_types?: MissingType[];
+  /**
+   * DMX modes check only: a second fix beside `fix` (Set modes), "import-profile" when
+   * some fixture's profile may be incomplete (no mode, a mode gone, a profile with no
+   * modes, or a footprint none of its modes has). Null otherwise.
+   */
+  import_fix?: string | null;
+  /** DMX modes check only: those fixtures by profile type, to import a fuller file over with Replace. */
+  incomplete_types?: MissingType[];
+  /** DMX modes check only: the sentence for them, null when there are none. */
+  import_message?: string | null;
 }
 
 export interface MissingType {
@@ -147,8 +157,12 @@ export const FIX_LOCATE = 'locate';
 /** Links only: the Fixture Library opens its OFL or GDTF import (FixtureLibrary reads ?import=). */
 export const FIX_IMPORT_PROFILE = 'import-profile';
 
-/** The Fixture Library page with that import dialog open on load. */
-export const fixtureImportPath = (kind: 'ofl' | 'gdtf') => `/fixtures?import=${kind}`;
+/**
+ * The Fixture Library page with that import dialog open on load; with `replace`,
+ * its Replace existing box ticked too (FixtureLibrary reads ?replace=1).
+ */
+export const fixtureImportPath = (kind: 'ofl' | 'gdtf', replace = false) =>
+  `/fixtures?import=${kind}${replace ? '&replace=1' : ''}`;
 
 /** "Robe MegaPointe (2 fixtures)". */
 export function missingTypeText(t: MissingType): string {

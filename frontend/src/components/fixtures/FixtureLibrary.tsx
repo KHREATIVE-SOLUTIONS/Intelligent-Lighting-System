@@ -45,6 +45,8 @@ export default function FixtureLibrary() {
   // /fixtures?import=ofl|gdtf opens that import dialog (the readiness check links here).
   const [searchParams] = useSearchParams();
   const openImport = searchParams.get('import');
+  // &replace=1 ticks Replace existing: the modes check's link for a fuller file over a profile in use.
+  const replaceImport = searchParams.get('replace') === '1';
   const [tab, setTab] = useState(0);
   const [search, setSearch] = useState('');
   const [manufacturer, setManufacturer] = useState('');
@@ -149,10 +151,12 @@ export default function FixtureLibrary() {
         <Stack direction="row" spacing={1}>
           <OflImportButton
             defaultOpen={openImport === 'ofl'}
+            defaultReplace={openImport === 'ofl' && replaceImport}
             onImported={() => { if (tab === 0) fetchLocal(); }}
           />
           <GdtfImportButton
             defaultOpen={openImport === 'gdtf'}
+            defaultReplace={openImport === 'gdtf' && replaceImport}
             onImported={() => { if (tab === 0) fetchLocal(); }}
           />
           <Button

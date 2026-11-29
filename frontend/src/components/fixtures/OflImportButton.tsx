@@ -29,17 +29,19 @@ interface Props {
   onImported?: () => void;
   /** Open the dialog on mount (the readiness check links here for a fixture with no profile). */
   defaultOpen?: boolean;
+  /** Start with Replace existing ticked (/fixtures?replace=1: a fuller file for a profile in use). */
+  defaultReplace?: boolean;
 }
 
 const modeSummary = (modes: Array<{ name: string; channel_count: number }>): string =>
   modes.map((m) => `${m.name} (${m.channel_count} ch)`).join(', ');
 
-export default function OflImportButton({ onImported, defaultOpen = false }: Props) {
+export default function OflImportButton({ onImported, defaultOpen = false, defaultReplace = false }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(defaultOpen);
   const [files, setFiles] = useState<File[]>([]);
   const [manufacturer, setManufacturer] = useState('');
-  const [replace, setReplace] = useState(false);
+  const [replace, setReplace] = useState(defaultReplace);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<OflImportResult | null>(null);
