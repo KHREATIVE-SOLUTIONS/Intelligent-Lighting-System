@@ -249,7 +249,7 @@ export default function LibraryFixturePicker({ open, rigId, onClose, onPatched }
               {!searching && results.length === 0 && (
                 <Box sx={{ p: 2 }}>
                   <Typography variant="body2" color="text.secondary">
-                    Nothing matches. Try fewer words, or import a GDTF file from the fixture library page.
+                    Nothing matches. Try fewer words, or import a GDTF file, or an Open Fixture Library .json file from the fixture library page.
                   </Typography>
                 </Box>
               )}

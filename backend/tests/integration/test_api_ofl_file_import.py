@@ -157,6 +157,28 @@ def test_manufacturer_recovered_from_offline_library_by_file_name():
     assert not any("manufacturer" in w for w in parsed.warnings)
 
 
+def test_a_shared_file_name_with_another_fixture_name_is_not_claimed():
+    snapshot = get_snapshot()
+    if not snapshot.available:
+        pytest.skip("no offline OFL snapshot in this checkout")
+    # Same key as a catalog fixture, different fixture: a generic file name.
+    parsed = parse_ofl_file("intimidator-spot-260.json", _bytes(SPOT), snapshot=snapshot)
+    assert parsed.manufacturer == "Unknown"
+    assert parsed.fixture_data["source_id"] is None
+
+
+def test_manufacturer_key_in_the_file_resolves_through_the_snapshot():
+    snapshot = get_snapshot()
+    if not snapshot.available:
+        pytest.skip("no offline OFL snapshot in this checkout")
+    data = json.loads(_bytes(SPOT))
+    data.update({"manufacturerKey": "chauvet-dj", "fixtureKey": "ofltest-spot-300"})
+    parsed = parse_ofl_file("download.json", json.dumps(data).encode(), manufacturer="Ignored", snapshot=snapshot)
+    assert parsed.manufacturer == snapshot.manufacturer_name("chauvet-dj")
+    assert parsed.fixture_data["source_id"] == "chauvet-dj/ofltest-spot-300"
+    assert parsed.warnings == []
+
+
 @pytest.mark.parametrize("content, reason", [
     (b"{ not json", "invalid JSON"),
     (b"[1, 2]", "a JSON object"),
@@ -222,6 +244,23 @@ async def test_duplicates_are_skipped_unless_replace(client: AsyncClient):
     )
     assert twice.json()["total_created"] == 1
     assert "earlier in this upload" in twice.json()["skipped"][0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_naming_the_manufacturer_later_fixes_the_unknown_profile(client: AsyncClient):
+    first = await client.post(ROUTE, files=_upload(SPOT))
+    created = first.json()["created"][0]
+    assert created["manufacturer"] == "Unknown"
+    assert any("does not name its manufacturer" in w for w in created["warnings"])
+
+    # The recovery the warning gives: import again, naming it, with replace.
+    again = await client.post(ROUTE, files=_upload(SPOT), data={"manufacturer": "Testco", "replace": "true"})
+    fixed = again.json()["created"][0]
+    assert fixed["fixture_id"] == created["fixture_id"] and fixed["replaced"] is True
+    assert fixed["manufacturer"] == "Testco"
+
+    listing = await client.get("/api/fixtures/", params={"search": "OFLTest Spot 300"})
+    assert listing.json()["total"] == 1
 
 
 @pytest.mark.asyncio

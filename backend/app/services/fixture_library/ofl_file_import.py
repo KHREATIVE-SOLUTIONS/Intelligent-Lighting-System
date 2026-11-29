@@ -35,6 +35,8 @@ from app.services.fixture_library.ofl_snapshot import OFLSnapshot
 # The same ceiling the online client puts on one definition.
 MAX_OFL_FILE_BYTES = 4 * 1024 * 1024
 
+UNKNOWN_MANUFACTURER = "Unknown"
+
 _KEY_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 # Profile columns a replace rewrites; the row id and everything else stay.
@@ -122,7 +124,15 @@ def _manufacturer(
         return fallback.strip(), None
 
     if snapshot is not None and fixture_key:
-        owners = snapshot.manufacturers_of(fixture_key)
+        # A generic file name ("led-par-56") may belong to another maker's
+        # fixture; only an owner whose definition carries this file's name is
+        # the same fixture. Claiming the wrong one would also claim its key,
+        # and with replace, overwrite that maker's profile.
+        name = str(data.get("name") or "").strip().lower()
+        owners = [
+            key for key in snapshot.manufacturers_of(fixture_key)
+            if str((snapshot.get(key, fixture_key) or {}).get("name") or "").strip().lower() == name
+        ]
         if len(owners) == 1:
             key = owners[0]
             return snapshot.manufacturer_name(key) or _humanise_key(key), key
@@ -132,13 +142,13 @@ def _manufacturer(
                 f"several in the offline library ({', '.join(owners)}); imported under "
                 "'Unknown'. Enter the manufacturer and import again with replace."
             )
-            return "Unknown", None
+            return UNKNOWN_MANUFACTURER, None
 
     warnings.append(
         "The file does not name its manufacturer; imported under 'Unknown'. Enter the "
         "manufacturer and import again with replace."
     )
-    return "Unknown", None
+    return UNKNOWN_MANUFACTURER, None
 
 
 def parse_ofl_file(
@@ -187,13 +197,25 @@ async def find_duplicate(db: AsyncSession, parsed: ParsedOFLFile) -> Optional[Fi
     source_id = parsed.fixture_data.get("source_id")
     if source_id:
         match = or_(match, Fixture.source_id == source_id)
+    if parsed.manufacturer.lower() != UNKNOWN_MANUFACTURER.lower():
+        # The recovery for a file imported without a manufacturer is to import
+        # it again naming one: that must find the "Unknown" row, not add a twin.
+        match = or_(match, (
+            (func.lower(Fixture.manufacturer) == UNKNOWN_MANUFACTURER.lower())
+            & (func.lower(Fixture.model) == parsed.model.lower())
+            & (Fixture.source == "ofl")
+        ))
     result = await db.execute(
         select(Fixture)
         .where(match)
         # Channels too: a replace cascades their delete, and an async session
         # cannot lazy-load them mid-flush.
         .options(selectinload(Fixture.modes).selectinload(FixtureMode.channels))
-        .order_by(Fixture.id)
+        # A profile under this very manufacturer outranks an "Unknown" one.
+        .order_by(
+            (func.lower(Fixture.manufacturer) == parsed.manufacturer.lower()).desc(),
+            Fixture.id,
+        )
         .limit(1)
     )
     return result.scalars().first()
