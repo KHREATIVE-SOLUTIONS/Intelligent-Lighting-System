@@ -167,6 +167,41 @@ that failed for the patch as it is now, and suggests checking that the DMX mode 
 unit matches the mode in the patch, then walking it again. With nothing walked, or nothing
 failed, it is OK. A walk is optional, so this check never fails the rig.
 
+## Check DMX mode
+
+A failed step most often means the unit is set to a different DMX mode than the patch. As
+soon as a light has a failed step (during the walk, step by step or one light at a time, and
+on the summary) the panel offers **Check DMX mode** for it. Nothing is changed until you
+confirm.
+
+1. **The list.** The light's profile's other modes, most likely first. Each one gets one
+   plain reason, with **Likely**, **Possible** or **Unlikely**. The evidence, strongest first:
+   - the failed function's channel sits elsewhere in that mode ("Colour failed, and in this
+     mode the red channel is channel 3, not 2");
+   - the patched footprint runs into the next fixture and this mode's fits;
+   - the mode has no channel for the failed function at all;
+   - its channel count fills the gap to the next fixture exactly;
+   - its channel count differs, so every later channel shifts.
+
+   A mode whose footprint would overlap another fixture or run past channel 512 is listed
+   last and marked **Would collide**, whatever else it explains. A profile with only one mode
+   says so: the mode is not the cause, so check the address and the DMX line. With no failure
+   on record for the patch as it is now, the modes are ranked by footprint only.
+2. **Review change** answers a dry run: the mode now and after, each footprint
+   ("1.001-007" to "1.001-008"), and every address collision the new footprint would make. A
+   change that would collide is refused, with the reason, and **Change mode** stays off.
+   Re-address first, or pick another mode.
+3. **Change mode** writes `mode_id` only, through the same write as readiness **Set modes**
+   (`write_modes`), and keeps one step of undo with a token. A running walk that includes the
+   light is stopped first (the box refuses the change while that walk runs). No DMX is sent:
+   only the patch changes, so set the same mode on the unit itself.
+4. **Undo** puts back exactly the mode the change replaced. It is refused, with nothing put
+   back, if the light has been re-patched since (universe, address or mode) or another fix
+   has replaced the undo. Readiness **Undo** takes it back too, as it does for Set modes.
+5. The light's earlier walk no longer counts (its patch changed; the existing rule), so
+   readiness stops warning about it and **Retry failed** leaves it out. **Re-walk this
+   fixture** walks it again in full. Undo makes the earlier walk count again.
+
 ## API
 
 All routes are under `/api` and need an operator token.
@@ -181,11 +216,17 @@ All routes are under `/api` and need an operator token.
 | GET | `/rigs/{rig}/function-walk/results` | each fixture's last saved walk, and whether it still counts |
 | GET | `/rigs/{rig}/function-walk/summary` | every fixture in patch order, per step, with notes |
 | GET | `/rigs/{rig}/function-walk/summary.csv` | the same as CSV, one row per fixture per step |
+| GET | `/rigs/{rig}/function-walk/mode-check/{fixture}` | Check DMX mode: `current`, `failed`, `next_fixture`, `candidates` (each `name`, `channel_count`, `likelihood`, `reason`, `evidence`, `collides`, `collisions`, `footprint`), `message`; reads only |
+| POST | `/rigs/{rig}/function-walk/mode-check/{fixture}/apply?dry_run=` | `{mode_id}`: `before`, `after` (mode and footprint), `collisions`, `refused`, `walk_goes_stale`, `undo: {token}`. Dry run writes nothing; otherwise 409 on a collision or a running walk with the light, 422 for a mode not of its profile or the current one |
+| POST | `/rigs/{rig}/function-walk/mode-check/undo` | `{undo_token}`: puts the mode back; 409 with nothing changed if the token is no longer the rig's undo or the light was re-patched since |
 | WS | `/ws/function-walk/{rig}?walk_id=&token=` | liveness: closing it stops the walk |
 
 Code: `backend/app/services/fixture_test/function_walk.py` (steps, runner, release),
 `backend/app/services/fixture_test/walk_report.py` (the summary, CSV and handoff words),
+`backend/app/services/fixture_test/walk_mode_fix.py` (Check DMX mode ranking and plan),
+`frontend/src/components/rig/ModeCheckDialog.tsx`,
 `backend/app/api/endpoints/function_walk.py`, `backend/app/services/rig/readiness.py`
 (`check_function_walk`), `frontend/src/components/rig/FunctionWalkPanel.tsx`.
 Tests: `backend/tests/integration/test_function_walk.py`,
+`backend/tests/integration/test_walk_mode_fix.py`,
 `frontend/src/__tests__/functionWalkPanel.test.tsx`.
