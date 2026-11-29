@@ -4,7 +4,10 @@
  * a card; its buttons open what already exists:
  *
  * - Identify: the fixture test's identify, the same bounded flash (3 s of
- *   white, then the light is zeroed) the fixture test panel sends.
+ *   white, then the light is zeroed) the fixture test panel sends. The box
+ *   refuses it as it refuses the walk (blackout, the watchdog's fade, another
+ *   test path holding the output) and the card shows its reason. While the
+ *   view's own feed already says blackout, the button is off and says why.
  * - Walk this fixture: the function walk panel, on that light.
  * - Find address, Check DMX mode: the walk's own dialogs, on that light.
  *
@@ -15,6 +18,7 @@ import type { RefObject } from 'react';
 import { functionWalkApi, rigsApi } from '../../services/api';
 import type { Rig, RigFixture } from '../../types';
 import type { WalkSummary } from '../../utils/functionWalk';
+import { boxErrorText } from '../../utils/boxErrorText';
 import FixtureCard3d from './FixtureCard3d';
 import FunctionWalkPanel, { type FunctionWalkTarget } from './FunctionWalkPanel';
 import AddressFindDialog, { type AddressFindTarget } from './AddressFindDialog';
@@ -38,10 +42,10 @@ function fixtureKind(fixture: RigFixture): string {
   return model ? `${model} (${type})` : type;
 }
 
-const errorText = (err: unknown, fallback: string): string => {
-  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === 'string' && detail ? detail : fallback;
-};
+const errorText = boxErrorText;
+
+/** What the card says, and does, while the view already shows a blackout. */
+export const IDENTIFY_BLACKOUT_TEXT = 'Blackout is on, so Identify is off. Release the blackout to identify a light.';
 
 export interface FixtureActions3dProps {
   rig: Rig;
@@ -58,10 +62,15 @@ export interface FixtureActions3dProps {
   onRefreshWalk: () => void;
   /** Something was walked, re-addressed or re-moded: read the rig and the walk again. */
   onChanged: () => void;
+  /**
+   * The view's feed says the blackout is latched (FeedReadout's existing read,
+   * no polling of its own). Identify is off meanwhile; the box refuses it anyway.
+   */
+  blackout?: boolean;
 }
 
 export default function FixtureActions3d({
-  rig, stored, summary, statuses, walkFailed = false, viewRef, onRefreshWalk, onChanged,
+  rig, stored, summary, statuses, walkFailed = false, viewRef, onRefreshWalk, onChanged, blackout = false,
 }: FixtureActions3dProps) {
   const pick = useFixtureCardStore((state) => state.pick);
   const close = useFixtureCardStore((state) => state.close);
@@ -136,7 +145,8 @@ export default function FixtureActions3d({
         statusText={statusText}
         canAct={stored}
         identifying={identifying}
-        message={message}
+        identifyBlocked={blackout}
+        message={message ?? (blackout ? IDENTIFY_BLACKOUT_TEXT : null)}
         escapeCloses={!dialogOpen}
         left={left}
         top={top}

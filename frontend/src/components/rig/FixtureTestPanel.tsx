@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
 import {
+  Alert,
   Box,
   Typography,
   Button,
@@ -20,6 +21,7 @@ import {
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
 import { rigsApi } from '../../services/api';
+import { boxErrorText } from '../../utils/boxErrorText';
 import type { RigFixture, FixtureChannel } from '../../types';
 
 interface FixtureTestPanelProps {
@@ -39,15 +41,22 @@ export default function FixtureTestPanel({
 }: FixtureTestPanelProps) {
   const [testing, setTesting] = useState(false);
   const [testType, setTestType] = useState('');
+  // Why the box refused the last test: blackout, the watchdog's fade, or a
+  // walk / Find address / setup check holding the output.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
   const handleTest = async (type: string) => {
     setTesting(true);
     setTestType(type);
+    setRefusal(null);
     try {
       await rigsApi.testFixture(rigId, fixture.id, type);
     } catch (err) {
-      console.error('Test failed:', err);
+      // Nothing is running: say why, and leave the buttons usable.
+      setTesting(false);
+      setTestType('');
+      setRefusal(boxErrorText(err, 'The test could not start. Check the connection to the box.'));
     }
   };
 
@@ -137,6 +146,12 @@ export default function FixtureTestPanel({
           </Button>
         )}
       </Stack>
+
+      {refusal && (
+        <Alert severity="warning" sx={{ mb: 2, py: 0 }} data-testid="fixture-test-refusal">
+          {refusal}
+        </Alert>
+      )}
 
       {channels.length > 0 && (
         <Accordion>

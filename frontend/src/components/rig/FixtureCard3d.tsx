@@ -26,6 +26,8 @@ export interface FixtureCard3dProps {
   canAct: boolean;
   /** The identify flash is running, or its request is on its way. */
   identifying?: boolean;
+  /** Identify would be refused (the view shows a blackout): the button is off. */
+  identifyBlocked?: boolean;
   /** A line under the buttons: what Identify did, or why it could not. */
   message?: string | null;
   /** Escape closes the card; off while a dialog opened from it is on top. */
@@ -49,6 +51,7 @@ export default function FixtureCard3d({
   statusText = 'not available for this rig',
   canAct,
   identifying = false,
+  identifyBlocked = false,
   message = null,
   escapeCloses = true,
   left,
@@ -122,7 +125,7 @@ export default function FixtureCard3d({
 
       {canAct ? (
         <Stack direction="row" flexWrap="wrap" gap={0.75} sx={{ mt: 1 }}>
-          <Button size="small" variant="outlined" disabled={identifying} onClick={onIdentify}>
+          <Button size="small" variant="outlined" disabled={identifying || identifyBlocked} onClick={onIdentify}>
             {identifying ? 'Identifying…' : 'Identify'}
           </Button>
           <Button size="small" variant="outlined" onClick={onWalk}>Walk this fixture</Button>

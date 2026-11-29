@@ -239,6 +239,58 @@ describe('FixtureActions3d', () => {
     expect(screen.getByText('Identify')).toBeTruthy();
   });
 
+  it('shows the box refusing Identify during a blackout or while a walk holds the output', async () => {
+    renderActions('passed');
+    act(() => useFixtureCardStore.getState().open({ fixtureId: 3, x: 0, y: 0 }));
+    for (const detail of [
+      'Blackout is on, so a test light would stay dark. Release the blackout, then try again.',
+      'A function walk has the output. Stop the walk first, then try again.',
+    ]) {
+      api.testFixture.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Identify'));
+      });
+      expect(screen.getByTestId('fixture-card-message').textContent).toBe(detail);
+      expect((screen.getByText('Identify').closest('button') as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
+  it('switches Identify off, and says why, while the view already shows a blackout', () => {
+    const { rerender } = render(
+      <FixtureActions3d
+        rig={RIG}
+        stored
+        summary={SUMMARY}
+        statuses={statuses('passed')}
+        viewRef={createRef<HTMLElement>()}
+        onRefreshWalk={vi.fn()}
+        onChanged={vi.fn()}
+        blackout
+      />,
+    );
+    act(() => useFixtureCardStore.getState().open({ fixtureId: 3, x: 0, y: 0 }));
+    const button = () => screen.getByText('Identify').closest('button') as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    expect(screen.getByTestId('fixture-card-message').textContent).toMatch(/Blackout is on/);
+    fireEvent.click(button());
+    expect(api.testFixture).not.toHaveBeenCalled();
+    // Released: on again, with nothing said.
+    rerender(
+      <FixtureActions3d
+        rig={RIG}
+        stored
+        summary={SUMMARY}
+        statuses={statuses('passed')}
+        viewRef={createRef<HTMLElement>()}
+        onRefreshWalk={vi.fn()}
+        onChanged={vi.fn()}
+        blackout={false}
+      />,
+    );
+    expect(button().disabled).toBe(false);
+    expect(screen.queryByTestId('fixture-card-message')).toBeNull();
+  });
+
   it('does not claim "not walked" before the walk is read, or when it cannot be', () => {
     renderActions('failed', true, null);
     act(() => useFixtureCardStore.getState().open({ fixtureId: 3, x: 0, y: 0 }));

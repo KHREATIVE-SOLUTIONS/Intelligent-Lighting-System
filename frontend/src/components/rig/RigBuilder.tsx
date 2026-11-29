@@ -3,6 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Button, Checkbox, FormControlLabel, Typography, Paper, Snackbar, Alert } from '@mui/material';
 import axios from 'axios';
 import { rigsApi, fixturesApi, roomScanApi, setupChecksApi } from '../../services/api';
+import { boxErrorText } from '../../utils/boxErrorText';
 import FixtureSetupChecks from './FixtureSetupChecks';
 import FunctionWalkPanel, { type FunctionWalkTarget } from './FunctionWalkPanel';
 import type { SetupCheckFixture, SetupCheckListing } from '../../utils/fixtureSetupChecks';
@@ -262,7 +263,12 @@ export default function RigBuilder() {
 
   const handleTestAll = async () => {
     if (!rigRef.current) return;
-    await rigsApi.testAll(rigRef.current.id);
+    try {
+      await rigsApi.testAll(rigRef.current.id);
+    } catch (err) {
+      // Refused as the walk is: blackout, the watchdog's fade, or another test holding the output.
+      setNotice({ severity: 'error', text: boxErrorText(err, 'Could not test the lights. Check the connection to the box.') });
+    }
   };
 
   const handleIdentify = async () => {

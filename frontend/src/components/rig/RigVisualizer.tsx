@@ -1232,9 +1232,18 @@ function Scene({
 
 // What the picture is drawn from, in a line: on the wire, preview only,
 // blackout, or nothing arriving. Polls the feed twice a second and re-renders
-// only when the line changes.
-function FeedReadout({ feed, guessCount }: { feed: MutableRefObject<OutputFeed>; guessCount: number }) {
+// only when the line changes. `onBlackout` hears the same read, so the fixture
+// card can switch Identify off without a timer of its own.
+function FeedReadout({ feed, guessCount, onBlackout }: {
+  feed: MutableRefObject<OutputFeed>;
+  guessCount: number;
+  onBlackout?: (blackout: boolean) => void;
+}) {
   const [summary, setSummary] = useState<FeedSummary>(() => summariseFeed(feed.current, performance.now()));
+  const blackout = summary.kind === 'blackout';
+  useEffect(() => {
+    onBlackout?.(blackout);
+  }, [blackout, onBlackout]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       const next = summariseFeed(feed.current, performance.now());
@@ -1416,6 +1425,8 @@ export default function RigVisualizer() {
   // The frames the engine outputs, as they arrive. A ref for the same reason;
   // the fixtures read it in the frame loop. Read-only: nothing here sends DMX.
   const outputFeed = useRef<OutputFeed>(createOutputFeed());
+  // What FeedReadout last read off the feed: changes only when the blackout does.
+  const [feedBlackout, setFeedBlackout] = useState(false);
   // The beam debug table. Off, no fixture writes a row for it.
   const [showDebug, setShowDebug] = useState(false);
   const isDemo = !id; // No rig ID = demo mode
@@ -1907,6 +1918,7 @@ export default function RigVisualizer() {
         <FeedReadout
           feed={outputFeed}
           guessCount={(rig.fixtures || []).filter(isPositionUnconfirmed).length}
+          onBlackout={setFeedBlackout}
         />
         <SectionReadout />
       </Box>
@@ -1975,6 +1987,7 @@ export default function RigVisualizer() {
           viewRef={canvasBoxRef}
           onRefreshWalk={refreshWalk}
           onChanged={fixtureChanged}
+          blackout={feedBlackout}
         />
       </Box>
 
