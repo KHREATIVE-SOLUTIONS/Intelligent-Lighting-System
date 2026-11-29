@@ -337,9 +337,11 @@ A second Identify on the same light replaces the first and restarts its 3 s, as 
 replaces the first. However the hold ends, the light is zeroed: done, `/test/stop`, an error,
 or a blackout pressed during it. The hold checks again every 0.1 s, so blackout does not just
 darken the wire (the latch does that at once). It ends the Identify, and releasing the
-blackout inside the 3 s does not bring the white back. The fixture test panel shows the
-refusal. The card shows it too. While the 3D view already reads a blackout from its own
-output feed, the card also switches Identify off and says why (no extra polling).
+blackout inside the 3 s does not bring the white back. The fixture test panel and the card
+both show the refusal. Where the UI already knows the blackout, the button is off and says
+why, with no extra polling. The panel reads it from the Blackout control's own poll
+(`dmxStore.isBlackout`). The card reads the 3D view's output feed. The box still refuses on
+its own for what the UI cannot see (the watchdog, another test holding the output).
 
 A stale walk offers only Walk this fixture: its old answer no longer counts, so walk it again
 before fixing anything. After any of these closes, the rig and the walk are read again, so
