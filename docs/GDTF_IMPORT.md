@@ -86,6 +86,10 @@ patched in, that file is skipped and the reason is shown. If the file's GDTF id
 already belongs to a different profile, the replaced profile is written without the
 id, and a warning says which profile owns it.
 
+The readiness check's DMX modes row links here with **Replace existing profiles...** already
+ticked (`/fixtures?import=gdtf&replace=1`) for a fixture whose profile may lack its mode.
+Import the fuller file of the same make and model, then Set modes (docs/READINESS.md).
+
 ## Re-match
 
 It works as in the OFL import (docs/OFL_IMPORT.md, "Re-match"). After the import, rig

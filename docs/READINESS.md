@@ -37,7 +37,7 @@ printed page in a new tab. See [HANDOFF_PACK.md](HANDOFF_PACK.md).
 | Positions | never | a fixture stands where a layout guessed and nobody confirmed it (`position_unconfirmed`), or has no position at all and sits at 0,0,0 (`unplaced`). Offers **Locate these** |
 | DMX addresses | two fixtures with known footprints share a channel, or a fixture runs past channel 512 | the only clashes involve a fixture with no DMX mode (see below). Either way, offers **Re-address** |
 | Fixture profiles | a fixture matched no profile, or has the import's placeholder profile. Names each venue fixture type and offers **Import OFL file** and **Import GDTF file** | never |
-| DMX modes | a matched fixture's mode is not one of its own profile's modes (another profile's, or one that no longer exists) | a matched fixture has no DMX mode, so its footprint is guessed as 16 channels. Either way, offers **Set modes** |
+| DMX modes | a matched fixture's mode is not one of its own profile's modes (another profile's, or one that no longer exists) | a matched fixture has no DMX mode, so its footprint is guessed as 16 channels. Either way, offers **Set modes**, and Replace import links when the profile may be incomplete |
 | Inside the room | never | a placed fixture is more than 0.25 m outside the scanned room's walls, floor or ceiling, or outside its outline (an L or a notch) |
 | Groups | never | a fixture is in no group, so a console would put it in "Ungrouped". Offers **Make groups** |
 | Room scan edits | never | hand edits to the last room were not kept when the room was scanned again |
@@ -73,6 +73,20 @@ does not disagree with the rest of the system:
   profile gives the wrong channel count and layout, so it fails; no mode warns,
   because the addresses check is then guessing. **Set modes** sets the ones
   only one mode can be; pick the rest in the patch editor and check again.
+  The profile itself may be incomplete when a fixture has no mode, has a mode
+  id that no longer exists, has a profile with no modes, or is set to a mode
+  whose channel count is that of none of its profile's modes. Those fixtures
+  are listed by profile type in `incomplete_types` (grouped ignoring case,
+  with fixture ids and count, at most 20 types), with `import_fix`
+  (`import-profile`) and `import_message`; `fix` stays Set modes. The panel
+  shows them on the modes row with **Import OFL file** and **Import GDTF
+  file** links to `/fixtures?import=ofl&replace=1` and
+  `/fixtures?import=gdtf&replace=1`, which open the import with **Replace
+  existing** already ticked. Import a fuller file of the same make and model:
+  Replace rewrites the profile in place and keeps its id, so the fixtures stay
+  on it. A fixture with no mode still has none afterwards: run Set modes (or
+  pick the mode), then Check again. A fixture with no mode is listed even when
+  its profile has modes and Set modes alone could fix it.
 - **Inside the room**: the stored room's box (width, depth, height) and its
   outline, as positioning reads them. Fixtures with no position are left to
   the Positions check.

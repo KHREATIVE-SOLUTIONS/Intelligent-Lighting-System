@@ -120,6 +120,10 @@ with the same name. If the new file no longer has a mode that some rig fixture i
 patched in, that file is skipped and the reason is shown, so no patch is left
 pointing at a mode that is gone.
 
+The readiness check's DMX modes row links here with **Replace existing** already ticked
+(`/fixtures?import=ofl&replace=1`) for a fixture whose profile may lack its mode. Import
+the fuller file of the same make and model, then Set modes (docs/READINESS.md).
+
 ## Re-match
 
 A venue import (MVR, GDTF, MA2, CSV) puts a fixture whose type it cannot match on a
