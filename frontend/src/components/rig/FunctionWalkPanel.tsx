@@ -28,6 +28,7 @@ import {
   Download as DownloadIcon,
   ErrorOutline as FailIcon,
   ManageSearch as FindIcon,
+  PowerOff as NoResponseIcon,
   Replay as RetryIcon,
   SettingsSuggest as ModeIcon,
   SkipNext as SkipIcon,
@@ -40,6 +41,7 @@ import {
   failedFixtures,
   failedFunctions,
   isStepWalk,
+  noResponseFixtures,
   progressLabel,
   progressPercent,
   releasedMessage,
@@ -96,10 +98,11 @@ interface ModeChange {
   token: string | null;
 }
 
-const RESULT_COLOR: Record<WalkResult, 'success' | 'error' | 'default'> = {
+const RESULT_COLOR: Record<WalkResult, 'success' | 'error' | 'warning' | 'default'> = {
   pass: 'success',
   fail: 'error',
   skip: 'default',
+  no_response: 'warning',
 };
 
 const targetKey = (t: FunctionWalkTarget | null) =>
@@ -124,6 +127,8 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const [order, setOrder] = useState<WalkOrder>('fixture');
   const [others, setOthers] = useState<WalkOthers>('dark');
   const [failedIds, setFailedIds] = useState<Set<number>>(new Set());
+  // Step by step: the lights marked as not responding at all in this step.
+  const [silentIds, setSilentIds] = useState<Set<number>>(new Set());
   // Check DMX mode: the light being checked, and the lights whose mode was changed
   // (their walk no longer counts, so Retry failed leaves them to a full re-walk).
   const [modeTarget, setModeTarget] = useState<ModeCheckTarget | null>(null);
@@ -158,6 +163,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const stageMark = `${walk?.walk_id ?? ''}:${walk?.stage?.index ?? -1}:${walk?.status ?? ''}`;
   useEffect(() => {
     setFailedIds(new Set());
+    setSilentIds(new Set());
   }, [stageMark]);
 
   const apply = useCallback((payload: WalkPayload) => {
@@ -277,35 +283,33 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     if (ok) answered();
   };
 
-  /** Step by step: Pass for every light lit, Fail for the ticked ones (the note goes with them). */
+  /**
+   * Step by step: Pass for every light lit, Fail for the ticked ones, No response for the ones marked so
+   * (the note goes with the lights named).
+   */
   const markStage = async (result: WalkResult) => {
     if (!walk) return;
     const text = note.trim();
-    const ticked = [...failedIds];
+    const named = [
+      ...[...failedIds].filter((id) => !silentIds.has(id)).map((id) => ({ fixture_id: id, result: 'fail' as const })),
+      ...[...silentIds].map((id) => ({ fixture_id: id, result: 'no_response' as const })),
+    ].map((a) => ({ ...a, note: text || null }));
     const ok =
-      result === 'pass' && ticked.length
-        ? await run(
-            () =>
-              functionWalkApi.mark(
-                rigId,
-                walk.walk_id,
-                'pass',
-                '',
-                ticked.map((id) => ({ fixture_id: id, result: 'fail' as const, note: text || null }))
-              ),
-            'Could not save that answer.'
-          )
+      result === 'pass' && named.length
+        ? await run(() => functionWalkApi.mark(rigId, walk.walk_id, 'pass', '', named), 'Could not save that answer.')
         : await run(() => functionWalkApi.mark(rigId, walk.walk_id, result, text), 'Could not save that answer.');
     if (ok) answered();
   };
 
-  const toggleFailed = (id: number) =>
-    setFailedIds((s) => {
+  const toggleIn = (set: typeof setFailedIds, id: number) =>
+    set((s) => {
       const next = new Set(s);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  const toggleFailed = (id: number) => toggleIn(setFailedIds, id);
+  const toggleSilent = (id: number) => toggleIn(setSilentIds, id);
 
   const back = () => walk && run(() => functionWalkApi.back(rigId, walk.walk_id), 'Could not go back.');
 
@@ -406,7 +410,11 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   // A light whose mode was changed is left to Re-walk: its failure no longer counts, so a retry has nothing to retry.
   const anyFailed = walk
     ? walk.results.some(
-        (f) => !(f.fixture_id in changes) && !(f.fixture_id in moved) && f.steps.some((s) => s.result === 'fail')
+        (f) =>
+          !(f.fixture_id in changes) &&
+          !(f.fixture_id in moved) &&
+          !f.no_response &&
+          f.steps.some((s) => s.result === 'fail')
       )
     : false;
 
@@ -465,10 +473,73 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     );
   };
 
-  /** Check DMX mode, for each light with a failed step so far. Never changes anything by itself. */
-  const renderModeChecks = (w: WalkState) => {
+  /**
+   * A light that did not respond: Find address first (most often it sits at another address), then
+   * Check DMX mode, and once the walk has ended Re-walk this fixture (its first answer replaces the record).
+   */
+  const renderNoResponseActions = (f: { fixture_id: number; label: string }, named: boolean, ended: boolean) => (
+    <Stack
+      key={`silent-${f.fixture_id}`}
+      direction="row"
+      spacing={1}
+      flexWrap="wrap"
+      useFlexGap
+      data-testid={`function-walk-no-response-actions-${f.fixture_id}`}
+    >
+      <Button
+        size="small"
+        variant="contained"
+        color="warning"
+        startIcon={<FindIcon />}
+        disabled={busy}
+        onClick={() => setAddressTarget({ fixtureId: f.fixture_id, label: f.label })}
+        data-testid={`function-walk-address-find-${f.fixture_id}`}
+      >
+        {named ? `Find address: ${f.label}` : 'Find address'}
+      </Button>
+      <Button
+        size="small"
+        variant="outlined"
+        color="warning"
+        startIcon={<ModeIcon />}
+        disabled={busy}
+        onClick={() => setModeTarget({ fixtureId: f.fixture_id, label: f.label })}
+        data-testid={`function-walk-mode-check-${f.fixture_id}`}
+      >
+        Check DMX mode
+      </Button>
+      {ended && (
+        <Button
+          size="small"
+          startIcon={<RetryIcon />}
+          disabled={busy}
+          onClick={() => rewalk(f.fixture_id)}
+          data-testid={`function-walk-rewalk-${f.fixture_id}`}
+        >
+          Re-walk this fixture
+        </Button>
+      )}
+    </Stack>
+  );
+
+  /**
+   * Check DMX mode and Find address, for each light with a failed step so far; Find address first for a
+   * light that did not respond (in the summary table those sit in its row). Never changes anything by itself.
+   */
+  const renderModeChecks = (w: WalkState, inTable = false) => {
     const failed = failedFixtures(w);
-    if (!failed.length) return null;
+    const silent = inTable ? [] : noResponseFixtures(w);
+    if (!failed.length && !silent.length) return null;
+    const isEnded = !(w.status === 'running' && w.holding);
+    return (
+      <Stack spacing={1}>
+        {silent.map((f) => renderNoResponseActions(f, silent.length > 1 || w.fixture_count > 1, isEnded))}
+        {failed.length > 0 && renderFailedChecks(w, failed)}
+      </Stack>
+    );
+  };
+
+  const renderFailedChecks = (w: WalkState, failed: ReturnType<typeof failedFixtures>) => {
     return (
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap data-testid="function-walk-mode-checks">
         {failed.map((f) => (
@@ -659,6 +730,18 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             Fail
           </Button>
           <Button
+            variant="contained"
+            color="warning"
+            startIcon={<NoResponseIcon />}
+            disabled={busy}
+            onClick={() => void mark('no_response')}
+            sx={{ flex: 1, minHeight: 44 }}
+            title="The light does not respond at all: its other steps are skipped and the walk moves on"
+            data-testid="function-walk-no-response"
+          >
+            No response
+          </Button>
+          <Button
             variant="outlined"
             startIcon={<SkipIcon />}
             disabled={busy}
@@ -677,7 +760,12 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const renderStage = (w: WalkState) => {
     const stage = w.stage;
     if (!stage) return null;
-    const ticked = failedIds.size;
+    const silent = silentIds.size;
+    const ticked = [...failedIds].filter((id) => !silentIds.has(id)).length;
+    const named = ticked + silent;
+    const saveLabel = named
+      ? `Save: ${[ticked ? `${ticked} failed` : '', silent ? `${silent} no response` : ''].filter(Boolean).join(', ')}, the rest passed`
+      : 'Pass all';
     return (
       <Stack spacing={1.5} data-testid="function-walk-stage">
         {renderProgress(w)}
@@ -692,45 +780,60 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
         </Alert>
         <Box>
           <Typography variant="caption" color="text.secondary" display="block">
-            Tick each light that did not do it.
+            Tick each light that did not do it. A light that does not respond at all: No response (the rest of its
+            steps are skipped).
           </Typography>
           <Stack data-testid="function-walk-stage-fixtures" sx={{ maxHeight: 260, overflowY: 'auto' }}>
             {stage.fixtures.map((f) => (
-              <FormControlLabel
-                key={f.fixture_id}
-                sx={{ minHeight: 36 }}
-                control={
-                  <Checkbox
-                    size="small"
-                    checked={failedIds.has(f.fixture_id)}
-                    onChange={() => toggleFailed(f.fixture_id)}
-                    data-testid={`function-walk-fail-${f.fixture_id}`}
-                  />
-                }
-                label={
-                  <span>
-                    {f.label}{' '}
-                    <Typography component="span" variant="caption" color="text.secondary">
-                      U{f.universe} @ {f.dmx_address}
-                      {f.result ? `, was ${RESULT_LABEL[f.result]}` : ''}
-                    </Typography>
-                  </span>
-                }
-              />
+              <Stack key={f.fixture_id} direction="row" alignItems="center" spacing={1}>
+                <FormControlLabel
+                  sx={{ minHeight: 36, flex: 1 }}
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={failedIds.has(f.fixture_id) && !silentIds.has(f.fixture_id)}
+                      disabled={silentIds.has(f.fixture_id)}
+                      onChange={() => toggleFailed(f.fixture_id)}
+                      data-testid={`function-walk-fail-${f.fixture_id}`}
+                    />
+                  }
+                  label={
+                    <span>
+                      {f.label}{' '}
+                      <Typography component="span" variant="caption" color="text.secondary">
+                        U{f.universe} @ {f.dmx_address}
+                        {f.result ? `, was ${RESULT_LABEL[f.result]}` : ''}
+                      </Typography>
+                    </span>
+                  }
+                />
+                <Button
+                  size="small"
+                  color="warning"
+                  variant={silentIds.has(f.fixture_id) ? 'contained' : 'outlined'}
+                  aria-pressed={silentIds.has(f.fixture_id)}
+                  onClick={() => toggleSilent(f.fixture_id)}
+                  data-testid={`function-walk-no-response-${f.fixture_id}`}
+                  sx={{ textTransform: 'none', flexShrink: 0 }}
+                >
+                  No response
+                </Button>
+              </Stack>
             ))}
           </Stack>
         </Box>
-        {renderNote(ticked ? 'Note for the ticked lights (optional)' : 'Note (optional)')}
+        {renderNote(named ? 'Note for the ticked lights (optional)' : 'Note (optional)')}
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
-            color={ticked ? 'warning' : 'success'}
-            startIcon={ticked ? <FailIcon /> : <PassIcon />}
+            color={named ? 'warning' : 'success'}
+            startIcon={named ? <FailIcon /> : <PassIcon />}
             disabled={busy}
             onClick={() => void markStage('pass')}
             sx={{ flex: 2, minHeight: 44 }}
+            data-testid="function-walk-save-stage"
           >
-            {ticked ? `Save: ${ticked} failed, the rest passed` : 'Pass all'}
+            {saveLabel}
           </Button>
           <Button
             variant="outlined"
@@ -770,8 +873,17 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             </TableCell>
             <TableCell align="right">{r.skip}</TableCell>
             <TableCell>
-              {r.failed.join('; ')}
-              {r.unanswered ? `${r.failed.length ? '; ' : ''}${r.unanswered} not answered` : ''}
+              {r.noResponse ? (
+                <Stack spacing={0.5} alignItems="flex-start">
+                  <Chip size="small" color="warning" label={r.noResponse} data-testid={`function-walk-row-no-response-${r.fixture_id}`} />
+                  {renderNoResponseActions(r, false, true)}
+                </Stack>
+              ) : (
+                <>
+                  {r.failed.join('; ')}
+                  {r.unanswered ? `${r.failed.length ? '; ' : ''}${r.unanswered} not answered` : ''}
+                </>
+              )}
             </TableCell>
           </TableRow>
         ))}
@@ -781,6 +893,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
 
   const renderSummary = (w: WalkState) => {
     const failed = failedFunctions(w);
+    const silent = noResponseFixtures(w);
     return (
       <Stack spacing={1.5} data-testid="function-walk-summary">
         <Typography variant="subtitle1" fontWeight={700}>
@@ -795,9 +908,15 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             the unit matches the mode in the patch, then walk it again.
           </Alert>
         ) : (
-          w.counts.pass > 0 && (
-            <Alert severity="success">Every function that was answered passed.</Alert>
-          )
+          w.counts.pass > 0 &&
+          silent.length === 0 && <Alert severity="success">Every function that was answered passed.</Alert>
+        )}
+        {silent.length > 0 && (
+          <Alert severity="warning" data-testid="function-walk-no-response-alert">
+            No response: {silent.map((f) => (f.note ? `${f.label} (${f.note})` : f.label)).join(', ')}. The light did
+            not respond at all: find its address first, check its DMX cable and power, then its DMX mode, then walk it
+            again.
+          </Alert>
         )}
         {w.results.length > 1
           ? renderTable(w)
@@ -810,7 +929,9 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
                       size="small"
                       variant={s.result ? 'filled' : 'outlined'}
                       color={s.result ? RESULT_COLOR[s.result] : 'default'}
-                      label={`${s.title}: ${s.result ? RESULT_LABEL[s.result] : 'not answered'}`}
+                      label={`${s.title}: ${
+                        s.result ? RESULT_LABEL[s.result] : f.no_response ? 'not asked (no response)' : 'not answered'
+                      }`}
                       title={s.note ?? undefined}
                     />
                   ))}
@@ -830,7 +951,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
               </Typography>
             ))
           )}
-        {renderModeChecks(w)}
+        {renderModeChecks(w, w.results.length > 1)}
         {renderChanges()}
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           {anyFailed && (

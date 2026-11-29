@@ -64,9 +64,13 @@ describe('the function walk line (backlog #38)', () => {
     const failed = light(2, { walked: true, current: true, outcome: 'fail', failed: ['Colour: Red'] });
     const stale = light(3, { walked: true, current: false, outcome: 'pass' });
     expect(walkSummaryLine(summaryOf([light(1)]))).toBe(NO_WALK_LINE);
-    expect(walkSummaryLine(summaryOf([passed, light(4)]))).toBe('Walked 1 of 2, 0 failed, 1 not walked.');
+    expect(walkSummaryLine(summaryOf([passed, light(4)]))).toBe('Walked 1 of 2, 0 failed, 0 no response, 1 not walked.');
     expect(walkSummaryLine(summaryOf([passed, failed, stale, light(4)]))).toBe(
-      'Walked 2 of 4, 1 failed, 1 not walked, 1 stale (re-patched since the walk, walk again).');
+      'Walked 2 of 4, 1 failed, 0 no response, 1 not walked, 1 stale (re-patched since the walk, walk again).');
+    // A light that did not respond is counted on its own, never as a fail, and needs a look.
+    const silent = light(5, { walked: true, current: true, outcome: 'no response' });
+    expect(walkSummaryLine(summaryOf([passed, failed, silent]))).toBe('Walked 3 of 3, 1 failed, 1 no response, 0 not walked.');
+    expect(walkNeedsAttention(summaryOf([passed, silent]))).toBe(true);
     expect(walkSummaryLine(summaryOf([passed], 'From the backend.'))).toBe('From the backend.');
     expect(walkNeedsAttention(summaryOf([passed, light(4)]))).toBe(false);
     expect(walkNeedsAttention(summaryOf([passed, failed]))).toBe(true);
@@ -88,12 +92,12 @@ describe('the function walk line (backlog #38)', () => {
   it('shows the summary line and opens the walk with the callback when one is given', async () => {
     walkApi.summary.mockResolvedValue(summaryOf(
       [light(1, { walked: true, current: true, outcome: 'fail', failed: ['Tilt'] }), light(2)],
-      'Walked 1 of 2, 1 failed, 1 not walked.'));
+      'Walked 1 of 2, 1 failed, 0 no response, 1 not walked.'));
     const onOpenWalk = vi.fn();
     render(<HandoffPackButton rigId={7} onOpenWalk={onOpenWalk} />);
     await flush();
 
-    expect(screen.getByTestId('handoff-walk-summary').textContent).toContain('Walked 1 of 2, 1 failed, 1 not walked.');
+    expect(screen.getByTestId('handoff-walk-summary').textContent).toContain('Walked 1 of 2, 1 failed, 0 no response, 1 not walked.');
     expect(screen.queryByRole('link', { name: /open function walk/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /open function walk/i }));
     expect(onOpenWalk).toHaveBeenCalledTimes(1);

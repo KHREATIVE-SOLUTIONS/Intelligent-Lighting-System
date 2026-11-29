@@ -707,3 +707,101 @@ describe('Check DMX mode from a failed step', () => {
     expect(api.stop.mock.invocationCallOrder[0]).toBeLessThan(api.changeMode.mock.invocationCallOrder[1]);
   });
 });
+
+describe('No response (backlog #43)', () => {
+  const rigTarget = { label: 'whole rig', scope: 'rig' as const };
+  const GONE = { key: 'intensity_full', title: 'Intensity: full', note: 'no DMX light' };
+
+  /** The step walk at its end: Wash 2 did not respond, Wash 1 and the par passed. */
+  const silentDone = () => {
+    const base = stepWalkAt(2, { status: 'complete', holding: false }, { 7: ['pass', 'pass'], 8: ['no_response'], 9: ['pass'] });
+    return {
+      ...base,
+      total_steps: 4,
+      counts: { pass: 3, fail: 0, skip: 0, no_response: 1 },
+      no_response_fixtures: [8],
+      results: base.results.map((r) => (r.fixture_id === 8 ? { ...r, no_response: GONE } : { ...r, no_response: null })),
+    };
+  };
+
+  it('sums a no response light up apart, and its other steps are not "not answered"', () => {
+    const done = silentDone();
+    expect(summaryLine(done)).toBe('3 passed, 0 failed, 1 light no response');
+    const rows = summaryRows(done);
+    expect(rows[1]).toMatchObject({ label: 'Wash 2', fail: 0, unanswered: 0, noResponse: 'No response (no DMX light)' });
+    expect(rows[0].noResponse).toBeNull();
+    expect(failedFunctions(done)).toEqual([]);
+  });
+
+  it('No response sits next to Fail and answers the step for the light', async () => {
+    api.start.mockResolvedValue(payload(walkAt(0)));
+    api.mark.mockResolvedValueOnce(payload(walkAt(3, { status: 'complete', holding: false }, ['no_response', null, null])));
+    render(<FunctionWalkPanel rigId={3} target={target} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+
+    const buttons = within(screen.getByTestId('function-walk-step')).getAllByRole('button').map((b) => b.textContent);
+    expect(buttons.indexOf('No response')).toBe(buttons.indexOf('Fail') + 1);
+    fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'no DMX light' } });
+    fireEvent.click(screen.getByTestId('function-walk-no-response'));
+    await flush();
+    expect(api.mark).toHaveBeenLastCalledWith(3, 'w1', 'no_response', 'no DMX light');
+  });
+
+  it('in a step walk, marks a light no response alongside the ticked failures', async () => {
+    api.start.mockResolvedValue(payload(stepWalkAt(0)));
+    api.mark.mockResolvedValueOnce(payload(stepWalkAt(1)));
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+
+    fireEvent.click(screen.getByLabelText(/^Par/));
+    fireEvent.click(screen.getByTestId('function-walk-no-response-8'));
+    expect(screen.getByTestId('function-walk-no-response-8').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Save: 1 failed, 1 no response, the rest passed' }));
+    await flush();
+    expect(api.mark).toHaveBeenLastCalledWith(3, 'w2', 'pass', '', [
+      { fixture_id: 9, result: 'fail', note: null },
+      { fixture_id: 8, result: 'no_response', note: null },
+    ]);
+  });
+
+  it('the summary row offers Find address first, then Check DMX mode, and Re-walk this fixture', async () => {
+    api.start.mockResolvedValueOnce(payload(stepWalkAt(1)));
+    api.stop.mockResolvedValue(payload(null, { stopped: true, summary: silentDone() }));
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await flush();
+
+    const row = screen.getByTestId('function-walk-row-8');
+    expect(within(row).getByTestId('function-walk-row-no-response-8').textContent).toBe('No response (no DMX light)');
+    const actions = within(row).getAllByRole('button').map((b) => b.textContent);
+    expect(actions).toEqual(['Find address', 'Check DMX mode', 'Re-walk this fixture']);
+    expect(screen.getByTestId('function-walk-no-response-alert').textContent).toContain('Wash 2 (no DMX light)');
+    // Not a failure: no Retry failed, and the other rows offer nothing.
+    expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull();
+    expect(within(screen.getByTestId('function-walk-row-7')).queryAllByRole('button')).toHaveLength(0);
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Find address' }));
+    await flush();
+    expect(screen.getByText('Find address: Wash 2')).toBeTruthy();
+    expect(api.startAddressFind).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it('Re-walk this fixture walks just that light again, in full', async () => {
+    api.start.mockResolvedValueOnce(payload(stepWalkAt(1)));
+    api.stop.mockResolvedValue(payload(null, { stopped: true, summary: silentDone() }));
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await flush();
+    api.start.mockResolvedValueOnce(payload(walkAt(0)));
+    fireEvent.click(screen.getByTestId('function-walk-rewalk-8'));
+    await flush();
+    expect(api.start).toHaveBeenLastCalledWith(3, { fixtureId: 8 }, 'dark');
+  });
+});
