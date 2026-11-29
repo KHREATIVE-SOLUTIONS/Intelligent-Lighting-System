@@ -421,17 +421,22 @@ class MidiBuskingMapper:
             self._learn = None
 
     def _try_learn(self, msg: Message, now: float) -> bool:
-        """True when the message was taken by learn (and must not act)."""
+        """True when the message was taken by learn (and must not act).
+
+        A message that cannot bind goes on to do what it normally does: a
+        release while a learn waits must still let go of a held flash, and a
+        blackout pad must still work while the grand master learn waits.
+        """
         self._expire_learn(now)
         learn = self._learn
         if learn is None:
             return False
         if msg.type == NOTE and not msg.on:
-            return True  # the release of something: wait for a press
+            return False  # the release of something: wait for a press
         if learn["action"] in FADER_ACTIONS and msg.type != CC:
-            return True  # a pad cannot be a fader: wait for one
+            return False  # a pad cannot be a fader: wait for one
         if msg.type == CC and learn["action"] not in FADER_ACTIONS and not msg.on:
-            return True  # a CC button's release, or a fader at the bottom
+            return False  # a CC button's release, or a fader at the bottom
         mapping = Mapping(msg.channel, msg.type, msg.number, learn["action"], dict(learn["params"]))
         self.bind(mapping)
         self._learn = None
@@ -595,7 +600,9 @@ class MidiBuskingMapper:
         if latch and engine is not None:
             self.dispatch(engine.busked_states)
         if gm_to_save is not None and self._save_gm is not None:
-            self._save_gm(gm_to_save)
+            # On the event loop, as the panel's saves: one writer of busking.json.
+            save, level = self._save_gm, gm_to_save
+            self.dispatch(lambda: save(level))
         if save_mappings and self._on_mappings_changed is not None:
             self._on_mappings_changed()
         return BUSY_WAIT_S if busy else IDLE_WAIT_S
@@ -724,10 +731,12 @@ class MidiBuskingInput:
     def _on_message(self, msg, now: Optional[float] = None) -> None:
         now = self._clock() if now is None else now
         try:
-            self.mapper.feed(msg.bytes(), now)
+            taken = self.mapper.feed(msg.bytes(), now)
         except Exception:  # a bad message must never stop the input
             logger.debug("Ignoring a MIDI busking message that failed", exc_info=True)
-        self._wake.set()
+            return
+        if taken:  # not for every clock tick on a shared port
+            self._wake.set()
 
     def _tap(self, msg, now: float) -> None:
         self._on_message(msg, now)

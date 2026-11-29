@@ -243,6 +243,25 @@ def test_grand_master_learn_waits_for_a_fader(engine):
     assert mapper.mappings == [Mapping(1, "cc", 48, "grandmaster", {})]
 
 
+def test_a_release_during_learn_still_lets_go_and_other_pads_still_work(engine):
+    mapper = mapper_for(engine, m("flash", 56), m("strobe", 41, "cc"), m("freeze", 60))
+    mapper.feed(note_on(56), T0)
+    mapper.feed(cc(41, 127), T0)
+    mapper.start_learn("blackout", None, T0 + 0.1)
+    mapper.feed(note_off(56), T0 + 0.2)
+    mapper.feed(cc(41, 0), T0 + 0.2)
+    assert not engine.busking.flash_held, "a flash stuck on through a learn"
+    assert not engine.busking.strobe_held, "a CC button's release was swallowed"
+    assert not mapper.holding
+    assert mapper.learn_status(T0 + 0.2)["learning"], "a release must not bind"
+
+    # A pad cannot bind to the grand master, so it does its own job.
+    mapper.start_learn("grandmaster", None, T0 + 0.3)
+    mapper.feed(note_on(60), T0 + 0.3)
+    assert engine.busking.frozen
+    assert mapper.learn_status(T0 + 0.3)["learning"]
+
+
 def test_learn_replaces_a_control_cancels_and_times_out(engine):
     mapper = mapper_for(engine, m("blackout", 64))
     mapper.start_learn("freeze", None, T0)
