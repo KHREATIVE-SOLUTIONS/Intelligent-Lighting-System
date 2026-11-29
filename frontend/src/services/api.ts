@@ -59,7 +59,15 @@ import type {
   SetupCheckName,
   SetupCheckState,
 } from '../utils/fixtureSetupChecks';
-import type { WalkOthers, WalkPayload, WalkResult, WalkTarget } from '../utils/functionWalk';
+import type {
+  WalkFixtureAnswer,
+  WalkOthers,
+  WalkPayload,
+  WalkResult,
+  WalkStartOptions,
+  WalkSummary,
+  WalkTarget,
+} from '../utils/functionWalk';
 
 const API_BASE_URL = '/api';
 
@@ -755,10 +763,49 @@ export const setupChecksApi = {
 const walkPath = (rigId: number) => `/rigs/${rigId}/function-walk`;
 
 export const functionWalkApi = {
-  start: async (rigId: number, target: WalkTarget, others: WalkOthers): Promise<WalkPayload> => {
-    const body = 'fixtureId' in target ? { fixture_id: target.fixtureId, others } : { group: target.group, others };
+  start: async (
+    rigId: number,
+    target: WalkTarget,
+    others: WalkOthers,
+    options: WalkStartOptions = {}
+  ): Promise<WalkPayload> => {
+    const which =
+      'fixtureId' in target
+        ? { fixture_id: target.fixtureId }
+        : 'fixtureIds' in target
+          ? { fixture_ids: target.fixtureIds }
+          : 'group' in target
+            ? { group: target.group }
+            : { whole_rig: true };
+    const body = {
+      ...which,
+      others,
+      ...(options.order ? { order: options.order } : {}),
+      ...(options.retryFailed ? { retry_failed: true } : {}),
+    };
     const response = await api.post(`${walkPath(rigId)}/start`, body);
     return response.data;
+  },
+
+  /** Every light in the rig, per step, with notes: what the venue gets handed. */
+  summary: async (rigId: number): Promise<WalkSummary> => {
+    const response = await api.get(`${walkPath(rigId)}/summary`);
+    return response.data;
+  },
+
+  /** The summary as a CSV file. Fetched with the operator's token, then saved by the browser. */
+  downloadSummaryCsv: async (rigId: number): Promise<void> => {
+    const response = await api.get(`${walkPath(rigId)}/summary.csv`, { responseType: 'blob' });
+    const disposition = String(response.headers?.['content-disposition'] ?? '');
+    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `function-walk-rig-${rigId}.csv`;
+    const url = URL.createObjectURL(response.data as Blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
   /** Reading the step does not keep the walk alive; only answers do. */
@@ -767,8 +814,20 @@ export const functionWalkApi = {
     return response.data;
   },
 
-  mark: async (rigId: number, walkId: string, result: WalkResult, note?: string): Promise<WalkPayload> => {
-    const response = await api.post(`${walkPath(rigId)}/mark`, { walk_id: walkId, result, note: note || null });
+  /** `result` for every light in the step, except those in `fixtures` (step-by-step walks). */
+  mark: async (
+    rigId: number,
+    walkId: string,
+    result: WalkResult,
+    note?: string,
+    fixtures?: WalkFixtureAnswer[]
+  ): Promise<WalkPayload> => {
+    const response = await api.post(`${walkPath(rigId)}/mark`, {
+      walk_id: walkId,
+      result,
+      note: note || null,
+      ...(fixtures && fixtures.length ? { fixtures } : {}),
+    });
     return response.data;
   },
 

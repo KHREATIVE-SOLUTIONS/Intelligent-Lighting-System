@@ -10,7 +10,9 @@ import {
   progressPercent,
   releasedMessage,
   summaryLine,
+  summaryRows,
   type WalkPayload,
+  type WalkResult,
   type WalkState,
 } from '../utils/functionWalk';
 
@@ -24,6 +26,8 @@ vi.mock('../services/api', () => ({
     stop: vi.fn(),
     stopOnUnload: vi.fn(),
     socketUrl: vi.fn(() => 'ws://test/ws/function-walk/3'),
+    summary: vi.fn(),
+    downloadSummaryCsv: vi.fn(),
   },
 }));
 
@@ -234,6 +238,231 @@ describe('FunctionWalkPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
     await flush();
     expect(screen.getByText(/Blackout is on/)).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group and whole rig, step by step
+// ---------------------------------------------------------------------------
+
+const WASH_A = { fixture_id: 7, label: 'Wash 1', universe: 0, dmx_address: 1, channel_count: 7 };
+const WASH_B = { fixture_id: 8, label: 'Wash 2', universe: 0, dmx_address: 21, channel_count: 7 };
+const PAR = { fixture_id: 9, label: 'Par', universe: 0, dmx_address: 41, channel_count: 1 };
+
+/** Stages: intensity on all three, then red on the two washes. */
+const STAGES = [
+  { step: STEPS[0], fixtures: [WASH_A, WASH_B, PAR] },
+  { step: STEPS[1], fixtures: [WASH_A, WASH_B] },
+];
+
+type Answers = Record<number, Array<WalkResult | null>>;
+
+const stepWalkAt = (index: number, over: Partial<WalkState> = {}, answers: Answers = {}): WalkState => {
+  const stage = STAGES[index];
+  const resultsFor = (id: number) => answers[id] ?? [null, null];
+  const all = [WASH_A, WASH_B, PAR];
+  const flat = all.flatMap((f) => resultsFor(f.fixture_id).slice(0, f === PAR ? 1 : 2));
+  return {
+    walk_id: 'w2',
+    rig_id: 3,
+    others: 'dark',
+    order: 'step',
+    retry: false,
+    status: 'running',
+    released_reason: null,
+    holding: true,
+    fixture_index: 0,
+    fixture_count: 3,
+    fixture: null,
+    step: stage ? { ...stage.step, index, count: STAGES.length, result: null } : null,
+    stage: stage
+      ? {
+          ...stage.step,
+          index,
+          count: STAGES.length,
+          fixtures: stage.fixtures.map((f) => ({ ...f, title: stage.step.title, expect: stage.step.expect, result: null, note: null })),
+        }
+      : null,
+    stage_count: STAGES.length,
+    position: STAGES.slice(0, index).reduce((n, s) => n + s.fixtures.length, 0),
+    total_steps: 5,
+    counts: {
+      pass: flat.filter((r) => r === 'pass').length,
+      fail: flat.filter((r) => r === 'fail').length,
+      skip: flat.filter((r) => r === 'skip').length,
+    },
+    results: all.map((f) => ({
+      ...f,
+      steps: (f === PAR ? STEPS.slice(0, 1) : STEPS.slice(0, 2)).map((s, i) => ({
+        ...s,
+        result: resultsFor(f.fixture_id)[i] ?? null,
+        note: f === WASH_B && i === 1 && resultsFor(f.fixture_id)[i] === 'fail' ? 'came up green' : null,
+      })),
+      left_out: [],
+    })),
+    idle_timeout_s: 120,
+    idle_seconds_left: 120,
+    ...over,
+  };
+};
+
+const DONE: Answers = { 7: ['pass', 'pass'], 8: ['pass', 'fail'], 9: ['pass'] };
+
+describe('step-by-step wording', () => {
+  it('counts the step and the lights lit, and sums up each light', () => {
+    expect(progressLabel(stepWalkAt(0))).toBe('Step 1 of 2, 3 lights lit');
+    expect(progressLabel(stepWalkAt(1))).toBe('Step 2 of 2, 2 lights lit');
+    expect(progressPercent(stepWalkAt(1))).toBe(60);
+    const done = stepWalkAt(2, { status: 'complete', holding: false }, DONE);
+    expect(summaryLine(done)).toBe('4 passed, 1 failed');
+    const rows = summaryRows(done);
+    expect(rows.map((r) => [r.label, r.pass, r.fail])).toEqual([
+      ['Wash 1', 2, 0],
+      ['Wash 2', 1, 1],
+      ['Par', 1, 0],
+    ]);
+    expect(rows[1].failed).toEqual(['Colour: Red (came up green)']);
+  });
+});
+
+describe('FunctionWalkPanel, group and whole rig', () => {
+  const rigTarget = { label: 'whole rig', scope: 'rig' as const };
+
+  it('starts the whole rig step by step, or one light at a time if chosen', async () => {
+    api.start.mockResolvedValue(payload(stepWalkAt(0)));
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    expect(screen.getByRole('button', { name: 'All together, step by step' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    expect(api.start).toHaveBeenCalledWith(3, { wholeRig: true }, 'dark', { order: 'step' });
+    expect(screen.getByTestId('function-walk-stage')).toBeTruthy();
+    cleanup();
+
+    api.start.mockClear();
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'One light at a time' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    expect(api.start).toHaveBeenCalledWith(3, { wholeRig: true }, 'dark');
+  });
+
+  it('lets the operator pick the group to walk', async () => {
+    api.start.mockResolvedValue(payload(stepWalkAt(0)));
+    render(
+      <FunctionWalkPanel
+        rigId={3}
+        target={{ label: 'a group', scope: 'group', groupName: 'Front', groups: ['Front', 'Back'] }}
+        onClose={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    expect(api.start).toHaveBeenCalledWith(3, { group: 'Back' }, 'dark', { order: 'step' });
+  });
+
+  it('shows the step with every light lit; ticked lights fail, the rest pass', async () => {
+    api.start.mockResolvedValue(payload(stepWalkAt(0)));
+    api.mark.mockResolvedValueOnce(payload(stepWalkAt(1, {}, { 7: ['pass'], 8: ['pass'], 9: ['fail'] })));
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+
+    expect(screen.getByRole('heading', { name: 'Intensity: full' })).toBeTruthy();
+    expect(screen.getByTestId('function-walk-progress').textContent).toBe('Step 1 of 2, 3 lights lit');
+    const list = screen.getByTestId('function-walk-stage-fixtures');
+    expect(list.textContent).toContain('Wash 1');
+    expect(list.textContent).toContain('Wash 2');
+    expect(list.textContent).toContain('Par');
+    expect(screen.getByRole('button', { name: 'Pass all' })).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText(/^Par/));
+    fireEvent.change(screen.getByLabelText('Note for the ticked lights (optional)'), { target: { value: 'stays dark' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save: 1 failed, the rest passed' }));
+    await flush();
+    expect(api.mark).toHaveBeenLastCalledWith(3, 'w2', 'pass', '', [
+      { fixture_id: 9, result: 'fail', note: 'stays dark' },
+    ]);
+
+    // The next step: two lights, nothing ticked, the note cleared.
+    expect(screen.getByRole('heading', { name: 'Colour: Red' })).toBeTruthy();
+    expect(screen.getByTestId('function-walk-stage-fixtures').textContent).not.toContain('Par');
+    expect(screen.getByRole('button', { name: 'Pass all' })).toBeTruthy();
+    expect((screen.getByLabelText('Note (optional)') as HTMLInputElement).value).toBe('');
+
+    api.mark.mockResolvedValueOnce(payload(stepWalkAt(1)));
+    fireEvent.click(screen.getByRole('button', { name: 'Pass all' }));
+    await flush();
+    expect(api.mark).toHaveBeenLastCalledWith(3, 'w2', 'pass', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Skip step' }));
+    await flush();
+    expect(api.mark).toHaveBeenLastCalledWith(3, 'w2', 'skip', '');
+  });
+
+  it('ends with a table per light, Retry failed and Download CSV', async () => {
+    api.start.mockResolvedValueOnce(payload(stepWalkAt(1, {}, { 7: ['pass'], 8: ['pass'], 9: ['pass'] })));
+    api.mark.mockResolvedValueOnce(
+      payload(stepWalkAt(2, { status: 'complete', holding: false }, DONE))
+    );
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    fireEvent.click(screen.getByLabelText(/^Wash 2/));
+    fireEvent.click(screen.getByRole('button', { name: 'Save: 1 failed, the rest passed' }));
+    await flush();
+
+    expect(screen.getByTestId('function-walk-summary-table')).toBeTruthy();
+    expect(screen.getByTestId('function-walk-row-8').textContent).toContain('Colour: Red (came up green)');
+    expect(screen.getByTestId('function-walk-row-7').textContent).not.toContain('Colour');
+    expect(screen.getByTestId('function-walk-failed').textContent).toContain('Wash 2: Colour: Red');
+
+    api.start.mockResolvedValueOnce(payload(stepWalkAt(1, { retry: true })));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry failed' }));
+    await flush();
+    expect(api.start).toHaveBeenLastCalledWith(3, { fixtureIds: [7, 8, 9] }, 'dark', { order: 'step', retryFailed: true });
+    expect(screen.getByText('Walking again only what failed')).toBeTruthy();
+  });
+
+  it('downloads the CSV, and offers no retry when nothing failed', async () => {
+    api.start.mockResolvedValue(payload(stepWalkAt(1)));
+    api.stop.mockResolvedValue(
+      payload(null, { stopped: true, summary: stepWalkAt(1, { status: 'released', holding: false }, { 7: ['pass'], 8: ['pass'], 9: ['pass'] }) })
+    );
+    api.downloadSummaryCsv.mockResolvedValue(undefined);
+    render(<FunctionWalkPanel rigId={3} target={rigTarget} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start walk' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await flush();
+    expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }));
+    await flush();
+    expect(api.downloadSummaryCsv).toHaveBeenCalledWith(3);
+  });
+});
+
+describe('PatchTable walk toolbar', () => {
+  const fixtures = [
+    { id: 2, name: 'Back 1', universe: 0, dmx_address: 41, group_name: 'Back', mode_id: null, fixture: null },
+    { id: 1, name: 'Front 1', universe: 0, dmx_address: 1, group_name: 'Front', mode_id: null, fixture: null },
+    { id: 3, name: 'Front 2', universe: 0, dmx_address: 21, group_name: 'front', mode_id: null, fixture: null },
+  ] as unknown as RigFixture[];
+
+  it('walks a group (groups in patch order) or the whole rig', () => {
+    const onWalkGroup = vi.fn();
+    const onWalkRig = vi.fn();
+    render(<PatchTable fixtures={fixtures} onWalkGroup={onWalkGroup} onWalkRig={onWalkRig} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Walk group' }));
+    expect(onWalkGroup).toHaveBeenCalledWith(['Front', 'Back']);
+    fireEvent.click(screen.getByRole('button', { name: 'Walk whole rig' }));
+    expect(onWalkRig).toHaveBeenCalled();
+  });
+
+  it('cannot walk a group in a rig with no groups', () => {
+    const plain = fixtures.map((f) => ({ ...f, group_name: null })) as unknown as RigFixture[];
+    render(<PatchTable fixtures={plain} onWalkGroup={() => {}} onWalkRig={() => {}} />);
+    expect((screen.getByTestId('patch-walk-group') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('patch-walk-rig') as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

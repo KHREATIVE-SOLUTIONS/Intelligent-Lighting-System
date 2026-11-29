@@ -14,7 +14,7 @@ export interface SetupStep {
   // Where to go to fix it; absent when the fix is on this page or off-screen.
   link?: { to: string; label: string };
   // An optional next check, shown whatever the state. Never gates "ready".
-  extra?: { to: string; label: string; hint: string };
+  extra?: { to: string; label: string; hint: string; actions?: Array<{ key: string; to: string; label: string }> };
 }
 
 export interface ActiveRigSummary {
@@ -96,7 +96,11 @@ function rigStep(
           extra: {
             to: `/rigs/${rigId}/builder`,
             label: 'Function walk',
-            hint: 'New venue? Walk each light through its functions to catch a DMX mode that does not match the unit (Walk in the patch table).',
+            hint: 'New venue? Walk the lights through their functions to catch a DMX mode that does not match the unit. A group or the whole rig goes step by step, all lights at once.',
+            actions: [
+              { key: 'walk-group', to: `/rigs/${rigId}/builder?walk=group`, label: 'Walk group' },
+              { key: 'walk-rig', to: `/rigs/${rigId}/builder?walk=rig`, label: 'Walk whole rig' },
+            ],
           },
         }
       : {}),

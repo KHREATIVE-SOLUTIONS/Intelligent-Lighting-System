@@ -13,6 +13,7 @@ import {
   Tab,
   IconButton,
   Tooltip,
+  Button,
 } from '@mui/material';
 import {
   Warning as WarningIcon,
@@ -42,6 +43,22 @@ interface PatchTableProps {
   onCheckFixture?: (fixtureId: number) => void;
   /** Start a function walk on one fixture. The button is hidden without it. */
   onWalkFixture?: (fixtureId: number) => void;
+  /** Walk a group: called with the rig's groups, in patch order. Hidden without it. */
+  onWalkGroup?: (groups: string[]) => void;
+  /** Walk every light in the rig. Hidden without it. */
+  onWalkRig?: () => void;
+}
+
+/** The rig's group names, in patch order, each once. */
+export function patchGroups(fixtures: RigFixture[]): string[] {
+  const seen = new Map<string, string>();
+  [...fixtures]
+    .sort((a, b) => a.universe - b.universe || a.dmx_address - b.dmx_address)
+    .forEach((f) => {
+      const name = (f.group_name ?? '').trim();
+      if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+    });
+  return [...seen.values()];
 }
 
 const CHECK_ICONS: Record<CheckSummaryState, JSX.Element> = {
@@ -60,7 +77,10 @@ export default function PatchTable({
   setupChecks,
   onCheckFixture,
   onWalkFixture,
+  onWalkGroup,
+  onWalkRig,
 }: PatchTableProps) {
+  const groups = useMemo(() => patchGroups(fixtures), [fixtures]);
   const checksById = useMemo(
     () => new Map((setupChecks ?? []).map((f) => [f.fixture_id, f])),
     [setupChecks]
@@ -112,9 +132,43 @@ export default function PatchTable({
 
   return (
     <Box sx={{ height: '100%', overflow: 'auto' }}>
-      <Typography variant="subtitle2" sx={{ px: 1, pt: 1 }}>
-        DMX Patch
-      </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, pt: 1, flexWrap: 'wrap' }}>
+        <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+          DMX Patch
+        </Typography>
+        {onWalkGroup && (
+          <Tooltip title={groups.length ? 'Function walk every light in a group, step by step' : 'No groups in this rig yet'}>
+            <span>
+              <Button
+                size="small"
+                startIcon={<WalkIcon fontSize="small" />}
+                disabled={groups.length === 0 || fixtures.length === 0}
+                onClick={() => onWalkGroup(groups)}
+                data-testid="patch-walk-group"
+                sx={{ textTransform: 'none' }}
+              >
+                Walk group
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+        {onWalkRig && (
+          <Tooltip title="Function walk every light in the rig, step by step">
+            <span>
+              <Button
+                size="small"
+                startIcon={<WalkIcon fontSize="small" />}
+                disabled={fixtures.length === 0}
+                onClick={() => onWalkRig()}
+                data-testid="patch-walk-rig"
+                sx={{ textTransform: 'none' }}
+              >
+                Walk whole rig
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+      </Box>
 
       {universes.length > 1 && (
         <Tabs

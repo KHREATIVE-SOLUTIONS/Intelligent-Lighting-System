@@ -3,13 +3,20 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   LinearProgress,
   Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
@@ -18,42 +25,56 @@ import {
 import {
   ArrowBack as BackIcon,
   CheckCircle as PassIcon,
+  Download as DownloadIcon,
   ErrorOutline as FailIcon,
+  Replay as RetryIcon,
   SkipNext as SkipIcon,
   Stop as StopIcon,
 } from '@mui/icons-material';
 import { functionWalkApi } from '../../services/api';
 import {
   failedFunctions,
+  isStepWalk,
   progressLabel,
   progressPercent,
   releasedMessage,
   RESULT_LABEL,
   summaryLine,
+  summaryRows,
+  type WalkOrder,
   type WalkOthers,
   type WalkPayload,
   type WalkResult,
+  type WalkStartOptions,
   type WalkState,
+  type WalkTarget,
 } from '../../utils/functionWalk';
 
 /** How often the panel looks at the box while a walk runs. Reading does not keep it alive. */
 const POLL_MS = 5000;
 
 export interface FunctionWalkTarget {
-  fixtureId: number;
+  /** The fixture the walk was opened for. Absent for a group or whole-rig walk. */
+  fixtureId?: number;
   label: string;
-  /** The fixture's group, offered as "walk every light in it". */
+  /** The fixture's group (offered as "walk every light in it"), or the group to walk. */
   groupName?: string | null;
+  /** Open on a group or the whole rig rather than one light. */
+  scope?: 'group' | 'rig';
+  /** For a group walk opened without a group: the groups to choose from. */
+  groups?: string[];
 }
 
 interface FunctionWalkPanelProps {
   rigId: number;
-  /** The fixture the walk was opened for; the panel is open while this is set. */
+  /** What the walk was opened for; the panel is open while this is set. */
   target: FunctionWalkTarget | null;
   onClose: () => void;
   /** After a walk saved answers, so the caller can refresh readiness or checks. */
   onFinished?: () => void;
 }
+
+type Scope = 'fixture' | 'group' | 'rig';
 
 const errorText = (err: unknown, fallback: string): string => {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
@@ -66,11 +87,15 @@ const RESULT_COLOR: Record<WalkResult, 'success' | 'error' | 'default'> = {
   skip: 'default',
 };
 
+const targetKey = (t: FunctionWalkTarget | null) =>
+  t ? `${t.scope ?? 'fixture'}:${t.fixtureId ?? ''}:${t.groupName ?? ''}` : '';
+
 /**
- * The fixture function walk: one step at a time, a clear look held on one
- * fixture until the operator says Pass, Fail or Skip. Stop, closing the
- * panel, leaving the page or losing the connection all give the light back
- * to the show.
+ * The fixture function walk. One light: one step at a time, a clear look held
+ * until the operator says Pass, Fail or Skip. A group or the whole rig, step by
+ * step: each step on every light that has it at once, and the operator ticks the
+ * ones that did not do it. Stop, closing the panel, leaving the page or losing
+ * the connection all give the lights back to the show.
  */
 export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }: FunctionWalkPanelProps) {
   const [walk, setWalk] = useState<WalkState | null>(null);
@@ -79,13 +104,16 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
-  const [scope, setScope] = useState<'fixture' | 'group'>('fixture');
+  const [scope, setScope] = useState<Scope>('fixture');
+  const [group, setGroup] = useState<string | null>(null);
+  const [order, setOrder] = useState<WalkOrder>('fixture');
   const [others, setOthers] = useState<WalkOthers>('dark');
+  const [failedIds, setFailedIds] = useState<Set<number>>(new Set());
   const answeredRef = useRef(false);
   const holdingRef = useRef(false);
   holdingRef.current = walk?.holding ?? false;
 
-  const fixtureId = target?.fixtureId ?? null;
+  const key = targetKey(target);
 
   useEffect(() => {
     setWalk(null);
@@ -93,9 +121,20 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     setNotice(null);
     setBlocked(null);
     setNote('');
-    setScope('fixture');
+    setScope(target?.scope ?? 'fixture');
+    setGroup(target?.groupName ?? target?.groups?.[0] ?? null);
+    // A group or the rig opened as such is walked step by step; a light's own
+    // walk keeps one light at a time unless the operator chooses otherwise.
+    setOrder(target?.scope ? 'step' : 'fixture');
     answeredRef.current = false;
-  }, [fixtureId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  // A new step: nothing ticked.
+  const stageMark = `${walk?.walk_id ?? ''}:${walk?.stage?.index ?? -1}:${walk?.status ?? ''}`;
+  useEffect(() => {
+    setFailedIds(new Set());
+  }, [stageMark]);
 
   const apply = useCallback((payload: WalkPayload) => {
     setWalk(payload.walk);
@@ -165,15 +204,26 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     }
   };
 
-  const start = async () => {
+  const start = async (retry = false) => {
     if (!target) return;
     setNotice(null);
-    const scoped =
-      scope === 'group' && target.groupName ? { group: target.groupName } : { fixtureId: target.fixtureId };
+    let which: WalkTarget;
+    if (retry && walk) which = { fixtureIds: walk.results.map((f) => f.fixture_id) };
+    else if (scope === 'rig') which = { wholeRig: true };
+    else if (scope === 'group' && group) which = { group };
+    else if (target.fixtureId != null) which = { fixtureId: target.fixtureId };
+    else return;
+    const walkOrder: WalkOrder = retry && walk ? (walk.order ?? 'fixture') : scope === 'fixture' ? 'fixture' : order;
+    const options: WalkStartOptions = {
+      ...(walkOrder === 'step' ? { order: 'step' as const } : {}),
+      ...(retry ? { retryFailed: true } : {}),
+    };
     setBusy(true);
     setError(null);
     try {
-      const payload = await functionWalkApi.start(rigId, scoped, others);
+      const payload = Object.keys(options).length
+        ? await functionWalkApi.start(rigId, which, others, options)
+        : await functionWalkApi.start(rigId, which, others);
       apply(payload);
       const passed = payload.passed_over ?? [];
       if (passed.length) {
@@ -186,14 +236,46 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     }
   };
 
+  const answered = () => {
+    answeredRef.current = true;
+    setNote('');
+  };
+
   const mark = async (result: WalkResult) => {
     if (!walk) return;
     const ok = await run(() => functionWalkApi.mark(rigId, walk.walk_id, result, note.trim()), 'Could not save that answer.');
-    if (ok) {
-      answeredRef.current = true;
-      setNote('');
-    }
+    if (ok) answered();
   };
+
+  /** Step by step: Pass for every light lit, Fail for the ticked ones (the note goes with them). */
+  const markStage = async (result: WalkResult) => {
+    if (!walk) return;
+    const text = note.trim();
+    const ticked = [...failedIds];
+    const ok =
+      result === 'pass' && ticked.length
+        ? await run(
+            () =>
+              functionWalkApi.mark(
+                rigId,
+                walk.walk_id,
+                'pass',
+                '',
+                ticked.map((id) => ({ fixture_id: id, result: 'fail' as const, note: text || null }))
+              ),
+            'Could not save that answer.'
+          )
+        : await run(() => functionWalkApi.mark(rigId, walk.walk_id, result, text), 'Could not save that answer.');
+    if (ok) answered();
+  };
+
+  const toggleFailed = (id: number) =>
+    setFailedIds((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const back = () => walk && run(() => functionWalkApi.back(rigId, walk.walk_id), 'Could not go back.');
 
@@ -209,6 +291,15 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     }
   };
 
+  const downloadCsv = async () => {
+    setError(null);
+    try {
+      await functionWalkApi.downloadSummaryCsv(rigId);
+    } catch (err) {
+      setError(errorText(err, 'Could not download the results.'));
+    }
+  };
+
   const handleClose = () => {
     if (holdingRef.current) void functionWalkApi.stop(rigId).catch(() => undefined);
     if (answeredRef.current) onFinished?.();
@@ -218,20 +309,24 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
   const running = walk?.status === 'running' && walk.holding;
   const ended = walk !== null && !running;
   const released = releasedMessage(walk);
+  const groups = target?.groups ?? (target?.groupName ? [target.groupName] : []);
+  const many = (walk?.fixture_count ?? 0) > 1 || (walk === null && scope !== 'fixture');
+  const anyFailed = walk ? walk.results.some((f) => f.steps.some((s) => s.result === 'fail')) : false;
 
   const renderSetup = () => (
     <Stack spacing={1.5}>
       <Typography variant="body2" color="text.secondary">
-        The walk steps through every function this light&apos;s DMX mode has, one at a time, and you say
-        whether the light did what it should. A failure usually means the unit is set to a different DMX
-        mode than the patch.
+        {scope === 'fixture'
+          ? 'The walk steps through every function this light’s DMX mode has, one at a time, and you say whether the light did what it should.'
+          : 'The walk steps through every function the lights’ DMX modes have, and you say which lights did not do what they should.'}{' '}
+        A failure usually means the unit is set to a different DMX mode than the patch.
       </Typography>
-      {target?.groupName && (
+      {target?.fixtureId != null && target.groupName && (
         <ToggleButtonGroup
           size="small"
           exclusive
           value={scope}
-          onChange={(_, v: 'fixture' | 'group' | null) => v && setScope(v)}
+          onChange={(_, v: Scope | null) => v && setScope(v)}
           aria-label="Which lights"
         >
           <ToggleButton value="fixture" sx={{ textTransform: 'none' }}>
@@ -241,6 +336,48 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             Every light in {target.groupName}
           </ToggleButton>
         </ToggleButtonGroup>
+      )}
+      {target?.fixtureId == null && scope === 'group' && groups.length > 1 && (
+        <Box>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+            Group
+          </Typography>
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={group}
+            onChange={(_, v: string | null) => v && setGroup(v)}
+            aria-label="Group"
+            sx={{ flexWrap: 'wrap' }}
+          >
+            {groups.map((g) => (
+              <ToggleButton key={g} value={g} sx={{ textTransform: 'none' }}>
+                {g}
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+        </Box>
+      )}
+      {scope !== 'fixture' && (
+        <Box>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+            How to walk them
+          </Typography>
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={order}
+            onChange={(_, v: WalkOrder | null) => v && setOrder(v)}
+            aria-label="How to walk them"
+          >
+            <ToggleButton value="step" sx={{ textTransform: 'none' }}>
+              All together, step by step
+            </ToggleButton>
+            <ToggleButton value="fixture" sx={{ textTransform: 'none' }}>
+              One light at a time
+            </ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
       )}
       <Box>
         <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
@@ -264,18 +401,32 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     </Stack>
   );
 
+  const renderProgress = (w: WalkState, suffix = '') => (
+    <Box>
+      <Typography variant="caption" color="text.secondary" data-testid="function-walk-progress">
+        {progressLabel(w)}
+        {suffix}
+      </Typography>
+      <LinearProgress variant="determinate" value={progressPercent(w)} sx={{ mt: 0.5 }} />
+    </Box>
+  );
+
+  const renderNote = (label = 'Note (optional)') => (
+    <TextField
+      size="small"
+      label={label}
+      value={note}
+      onChange={(e) => setNote(e.target.value)}
+      inputProps={{ maxLength: 500 }}
+    />
+  );
+
   const renderStep = (w: WalkState) => {
     const step = w.step;
     if (!step || !w.fixture) return null;
     return (
       <Stack spacing={1.5} data-testid="function-walk-step">
-        <Box>
-          <Typography variant="caption" color="text.secondary" data-testid="function-walk-progress">
-            {progressLabel(w)}
-            {w.fixture_count > 1 ? ` (${w.fixture.label})` : ''}
-          </Typography>
-          <LinearProgress variant="determinate" value={progressPercent(w)} sx={{ mt: 0.5 }} />
-        </Box>
+        {renderProgress(w, w.fixture_count > 1 ? ` (${w.fixture.label})` : '')}
         <Stack direction="row" alignItems="center" spacing={1}>
           <Typography variant="h6" component="h3">
             {step.title}
@@ -290,13 +441,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
           </Typography>
           {step.expect}
         </Alert>
-        <TextField
-          size="small"
-          label="Note (optional)"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          inputProps={{ maxLength: 500 }}
-        />
+        {renderNote()}
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
@@ -332,6 +477,111 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
     );
   };
 
+  /** Step by step: one step lit on several lights; tick the ones that did not do it. */
+  const renderStage = (w: WalkState) => {
+    const stage = w.stage;
+    if (!stage) return null;
+    const ticked = failedIds.size;
+    return (
+      <Stack spacing={1.5} data-testid="function-walk-stage">
+        {renderProgress(w)}
+        <Typography variant="h6" component="h3">
+          {stage.title}
+        </Typography>
+        <Alert severity="info" icon={false} data-testid="function-walk-expect">
+          <Typography variant="body2" fontWeight={600}>
+            Every light below should
+          </Typography>
+          {stage.expect}
+        </Alert>
+        <Box>
+          <Typography variant="caption" color="text.secondary" display="block">
+            Tick each light that did not do it.
+          </Typography>
+          <Stack data-testid="function-walk-stage-fixtures" sx={{ maxHeight: 260, overflowY: 'auto' }}>
+            {stage.fixtures.map((f) => (
+              <FormControlLabel
+                key={f.fixture_id}
+                sx={{ minHeight: 36 }}
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={failedIds.has(f.fixture_id)}
+                    onChange={() => toggleFailed(f.fixture_id)}
+                    data-testid={`function-walk-fail-${f.fixture_id}`}
+                  />
+                }
+                label={
+                  <span>
+                    {f.label}{' '}
+                    <Typography component="span" variant="caption" color="text.secondary">
+                      U{f.universe} @ {f.dmx_address}
+                      {f.result ? `, was ${RESULT_LABEL[f.result]}` : ''}
+                    </Typography>
+                  </span>
+                }
+              />
+            ))}
+          </Stack>
+        </Box>
+        {renderNote(ticked ? 'Note for the ticked lights (optional)' : 'Note (optional)')}
+        <Stack direction="row" spacing={1}>
+          <Button
+            variant="contained"
+            color={ticked ? 'warning' : 'success'}
+            startIcon={ticked ? <FailIcon /> : <PassIcon />}
+            disabled={busy}
+            onClick={() => void markStage('pass')}
+            sx={{ flex: 2, minHeight: 44 }}
+          >
+            {ticked ? `Save: ${ticked} failed, the rest passed` : 'Pass all'}
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<SkipIcon />}
+            disabled={busy}
+            onClick={() => void markStage('skip')}
+            sx={{ flex: 1, minHeight: 44 }}
+          >
+            Skip step
+          </Button>
+        </Stack>
+      </Stack>
+    );
+  };
+
+  const renderTable = (w: WalkState) => (
+    <Table size="small" data-testid="function-walk-summary-table">
+      <TableHead>
+        <TableRow>
+          <TableCell>Light</TableCell>
+          <TableCell>Address</TableCell>
+          <TableCell align="right">Pass</TableCell>
+          <TableCell align="right">Fail</TableCell>
+          <TableCell align="right">Skip</TableCell>
+          <TableCell>What failed</TableCell>
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {summaryRows(w).map((r) => (
+          <TableRow key={r.fixture_id} data-testid={`function-walk-row-${r.fixture_id}`}>
+            <TableCell>{r.label}</TableCell>
+            <TableCell>{r.address}</TableCell>
+            <TableCell align="right">{r.pass}</TableCell>
+            <TableCell align="right" sx={{ color: r.fail ? 'error.main' : undefined, fontWeight: r.fail ? 700 : undefined }}>
+              {r.fail}
+            </TableCell>
+            <TableCell align="right">{r.skip}</TableCell>
+            <TableCell>
+              {r.failed.join('; ')}
+              {r.unanswered ? `${r.failed.length ? '; ' : ''}${r.unanswered} not answered` : ''}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+
   const renderSummary = (w: WalkState) => {
     const failed = failedFunctions(w);
     return (
@@ -352,46 +602,68 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             <Alert severity="success">Every function that was answered passed.</Alert>
           )
         )}
-        {w.results.map((f) => (
-          <Box key={f.fixture_id}>
-            {w.results.length > 1 && (
-              <Typography variant="caption" color="text.secondary">
-                {f.label}
-              </Typography>
-            )}
-            <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>
-              {f.steps.map((s) => (
-                <Chip
-                  key={s.key}
-                  size="small"
-                  variant={s.result ? 'filled' : 'outlined'}
-                  color={s.result ? RESULT_COLOR[s.result] : 'default'}
-                  label={`${s.title}: ${s.result ? RESULT_LABEL[s.result] : 'not answered'}`}
-                  title={s.note ?? undefined}
-                />
-              ))}
-            </Stack>
-            {f.left_out.map((l) => (
-              <Typography key={l.function + l.reason} variant="caption" color="text.secondary" display="block">
-                {l.reason}
-              </Typography>
+        {w.results.length > 1
+          ? renderTable(w)
+          : w.results.map((f) => (
+              <Box key={f.fixture_id}>
+                <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5}>
+                  {f.steps.map((s) => (
+                    <Chip
+                      key={s.key}
+                      size="small"
+                      variant={s.result ? 'filled' : 'outlined'}
+                      color={s.result ? RESULT_COLOR[s.result] : 'default'}
+                      label={`${s.title}: ${s.result ? RESULT_LABEL[s.result] : 'not answered'}`}
+                      title={s.note ?? undefined}
+                    />
+                  ))}
+                </Stack>
+                {f.left_out.map((l) => (
+                  <Typography key={l.function + l.reason} variant="caption" color="text.secondary" display="block">
+                    {l.reason}
+                  </Typography>
+                ))}
+              </Box>
             ))}
-          </Box>
-        ))}
+        {w.results.length > 1 &&
+          w.results.flatMap((f) =>
+            f.left_out.map((l) => (
+              <Typography key={`${f.fixture_id}-${l.function}`} variant="caption" color="text.secondary" display="block">
+                {f.label}: {l.reason}
+              </Typography>
+            ))
+          )}
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          {anyFailed && (
+            <Button variant="contained" color="warning" startIcon={<RetryIcon />} disabled={busy} onClick={() => void start(true)}>
+              Retry failed
+            </Button>
+          )}
+          <Button variant="outlined" startIcon={<DownloadIcon />} onClick={() => void downloadCsv()}>
+            Download CSV
+          </Button>
+        </Stack>
       </Stack>
     );
   };
 
+  const title = walk?.fixture?.label ?? (walk && walk.fixture_count > 1 ? target?.label : null) ?? target?.label;
+
   return (
-    <Dialog open={target !== null} onClose={handleClose} maxWidth="xs" fullWidth>
+    <Dialog open={target !== null} onClose={handleClose} maxWidth={many ? 'sm' : 'xs'} fullWidth>
       {target && (
         <>
           <DialogTitle sx={{ pb: 0.5 }}>
-            Function walk: {walk?.fixture?.label ?? target.label}
+            Function walk: {title}
             {walk?.fixture && (
               <Typography variant="caption" color="text.secondary" display="block">
                 Universe {walk.fixture.universe}, address {walk.fixture.dmx_address}, {walk.fixture.channel_count}{' '}
                 channels
+              </Typography>
+            )}
+            {walk?.retry && (
+              <Typography variant="caption" color="text.secondary" display="block">
+                Walking again only what failed
               </Typography>
             )}
           </DialogTitle>
@@ -417,7 +689,7 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
               </Alert>
             )}
             {!walk && renderSetup()}
-            {walk && running && renderStep(walk)}
+            {walk && running && (isStepWalk(walk) ? renderStage(walk) : renderStep(walk))}
             {walk && ended && renderSummary(walk)}
           </DialogContent>
           <DialogActions>
@@ -438,7 +710,11 @@ export default function FunctionWalkPanel({ rigId, target, onClose, onFinished }
             )}
             <Box sx={{ flexGrow: 1 }} />
             {!walk && (
-              <Button variant="contained" disabled={busy} onClick={() => void start()}>
+              <Button
+                variant="contained"
+                disabled={busy || (scope === 'group' && !group)}
+                onClick={() => void start()}
+              >
                 Start walk
               </Button>
             )}

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Button, Checkbox, FormControlLabel, Typography, Paper, Snackbar, Alert } from '@mui/material';
 import axios from 'axios';
 import { rigsApi, fixturesApi, roomScanApi, setupChecksApi } from '../../services/api';
@@ -21,7 +21,7 @@ import {
   DEFAULT_LAY_CHOICE, evenMoves, evenNoticeText, layRowSpaced, mirrorMoves, mirrorNoticeText, spacedLayNoticeText,
 } from './rowSpace2d';
 import type { LayChoice } from './rowSpace2d';
-import PatchTable from './PatchTable';
+import PatchTable, { patchGroups } from './PatchTable';
 import FixtureProperties from './FixtureProperties';
 import IdentifyWalkthrough from './IdentifyWalkthrough';
 import RoomScanDialog from './RoomScanDialog';
@@ -54,6 +54,7 @@ const ICON_CLEARANCE_M = 0.6;
 export default function RigBuilder() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [rig, setRig] = useState<Rig | null>(null);
   const [conflicts, setConflicts] = useState<PatchConflict[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +100,22 @@ export default function RigBuilder() {
   const [setupChecks, setSetupChecks] = useState<SetupCheckListing | null>(null);
   const [checkFixtureId, setCheckFixtureId] = useState<number | null>(null);
   const [walkTarget, setWalkTarget] = useState<FunctionWalkTarget | null>(null);
+
+  const walkGroups = (groups: string[]) =>
+    setWalkTarget({ label: groups.length === 1 ? groups[0] : 'a group', scope: 'group', groupName: groups[0] ?? null, groups });
+  const walkRig = () => setWalkTarget({ label: 'whole rig', scope: 'rig' });
+
+  // The setup checklist links here with ?walk=group or ?walk=rig: open that walk once the rig is in.
+  const walkParam = searchParams.get('walk');
+  useEffect(() => {
+    if (!rig || (walkParam !== 'group' && walkParam !== 'rig')) return;
+    if (walkParam === 'rig') walkRig();
+    else walkGroups(patchGroups(rig.fixtures));
+    const next = new URLSearchParams(searchParams);
+    next.delete('walk');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rig, walkParam]);
 
   const {
     viewMode, snapMode, gridSize, selectedFixtureIds,
@@ -1121,6 +1138,8 @@ export default function RigBuilder() {
                 groupName: f.group_name ?? null,
               });
             }}
+            onWalkGroup={walkGroups}
+            onWalkRig={walkRig}
           />
         </Paper>
       </Box>

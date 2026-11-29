@@ -33,10 +33,33 @@ export interface WalkFixtureResults extends WalkFixtureInfo {
   left_out: Array<{ function: string; reason: string }>;
 }
 
+/** "fixture": each light's steps in turn. "step": each step on every light that has it, at once. */
+export type WalkOrder = 'fixture' | 'step';
+
+/** One light in the step being shown. */
+export interface WalkStageFixture extends WalkFixtureInfo {
+  title: string;
+  expect: string;
+  result: WalkResult | null;
+  note: string | null;
+}
+
+/** What is lit, and answered, at once. */
+export interface WalkStage extends WalkStepInfo {
+  index: number;
+  count: number;
+  fixtures: WalkStageFixture[];
+}
+
 export interface WalkState {
   walk_id: string;
   rig_id: number;
   others: WalkOthers;
+  /** Absent from older boxes: read as "fixture". */
+  order?: WalkOrder;
+  retry?: boolean;
+  stage?: WalkStage | null;
+  stage_count?: number;
   status: WalkStatus;
   released_reason: string | null;
   holding: boolean;
@@ -62,7 +85,77 @@ export interface WalkPayload {
   summary?: WalkState | null;
 }
 
-export type WalkTarget = { fixtureId: number } | { group: string };
+export type WalkTarget =
+  | { fixtureId: number }
+  | { fixtureIds: number[] }
+  | { group: string }
+  | { wholeRig: true };
+
+export interface WalkStartOptions {
+  order?: WalkOrder;
+  /** Only the steps that failed last time, on the lights that have a failure. */
+  retryFailed?: boolean;
+}
+
+/** An answer for one named light in a step-by-step walk, overriding the step's answer. */
+export interface WalkFixtureAnswer {
+  fixture_id: number;
+  result: WalkResult;
+  note?: string | null;
+}
+
+/** GET /function-walk/summary: every light in the rig, from the saved walks. */
+export interface WalkSummary {
+  rig_id: number;
+  rig_name: string;
+  counts: Record<WalkResult, number>;
+  walked: number;
+  with_failures: number[];
+  fixtures: Array<{
+    fixture_id: number;
+    label: string;
+    universe: number;
+    dmx_address: number;
+    mode: string | null;
+    group: string | null;
+    walked: boolean;
+    walked_at: string | null;
+    /** False once the light was re-addressed or its mode changed since the walk. */
+    current: boolean;
+    steps: Array<{ key: string; function: string | null; title: string; result: WalkResult | null; note: string | null }>;
+    counts: Record<WalkResult, number>;
+    failed: string[];
+  }>;
+}
+
+/** True when the walk shows one step on several lights at once. */
+export const isStepWalk = (walk: WalkState | null): boolean => walk?.order === 'step';
+
+/** The light rows of the end-of-walk table: counts and what failed, with notes. */
+export function summaryRows(walk: WalkState): Array<{
+  fixture_id: number;
+  label: string;
+  address: string;
+  pass: number;
+  fail: number;
+  skip: number;
+  unanswered: number;
+  failed: string[];
+}> {
+  return walk.results.map((f) => {
+    const count = (r: WalkResult) => f.steps.filter((s) => s.result === r).length;
+    return {
+      fixture_id: f.fixture_id,
+      label: f.label,
+      address: `${f.universe}.${f.dmx_address}`,
+      pass: count('pass'),
+      fail: count('fail'),
+      skip: count('skip'),
+      unanswered: f.steps.filter((s) => !s.result).length,
+      failed: f.steps.filter((s) => s.result === 'fail').map((s) => (s.note ? `${s.title} (${s.note})` : s.title)),
+    };
+  });
+}
 
 export const RESULT_LABEL: Record<WalkResult, string> = {
   pass: 'Pass',
@@ -73,6 +166,10 @@ export const RESULT_LABEL: Record<WalkResult, string> = {
 /** "Step 3 of 8" for the fixture, plus the fixture count in a group walk. */
 export function progressLabel(walk: WalkState): string {
   if (walk.status === 'complete') return `All ${walk.total_steps} steps done`;
+  if (isStepWalk(walk) && walk.stage) {
+    const lights = walk.stage.fixtures.length;
+    return `Step ${walk.stage.index + 1} of ${walk.stage.count}, ${lights} light${lights === 1 ? '' : 's'} lit`;
+  }
   const step = walk.step;
   const parts: string[] = [];
   if (step) parts.push(`Step ${step.index + 1} of ${step.count}`);

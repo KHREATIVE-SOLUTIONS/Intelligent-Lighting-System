@@ -32,6 +32,17 @@ describe('buildSetupSteps', () => {
     expect(stepFor('rig', steps).detail).toBe('Main room, 24 fixtures.');
   });
 
+  it('offers Walk group and Walk whole rig on the rig step, without gating ready', () => {
+    const steps = buildSetupSteps({ effects: effects(), activeRig: { id: 3, name: 'Main room' }, dmx: ok, audio: ok });
+    const extra = stepFor('rig', steps).extra!;
+    expect(extra.label).toBe('Function walk');
+    expect(extra.actions).toEqual([
+      { key: 'walk-group', to: '/rigs/3/builder?walk=group', label: 'Walk group' },
+      { key: 'walk-rig', to: '/rigs/3/builder?walk=rig', label: 'Walk whole rig' },
+    ]);
+    expect(isReadyForShow(steps)).toBe(true);
+  });
+
   it('sends a fresh install to the rig wizard while the demo rig runs', () => {
     const steps = buildSetupSteps({ effects: effects({ live_rig_demo: true }), activeRig: null, dmx: ok, audio: ok });
     const rig = stepFor('rig', steps);

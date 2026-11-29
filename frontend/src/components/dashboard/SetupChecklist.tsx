@@ -106,6 +106,17 @@ export default function SetupChecklist() {
                     {step.extra.label}
                   </Button>
                 )}
+                {step.extra?.actions?.map((action) => (
+                  <Button
+                    key={action.key}
+                    variant="text"
+                    onClick={() => navigate(action.to)}
+                    sx={{ minHeight: 44 }}
+                    data-testid={`setup-step-${step.key}-${action.key}`}
+                  >
+                    {action.label}
+                  </Button>
+                ))}
                 {step.link && step.state !== 'done' && (
                   <Button variant="outlined" onClick={() => navigate(step.link!.to)} sx={{ minHeight: 44 }}>
                     {step.link.label}
