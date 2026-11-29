@@ -357,6 +357,7 @@ Never the test's white. Everything that parks the show stops the fixture tests f
 Find address and Identify Lights. So none of them parks the room with an Identify's white in
 it and puts that white back when it finishes. A walk started during or right after an
 Identify hands back the show, not white.
+Tests cover the setup check, Find address and Identify Lights too, with the Identify on the same light or another (`test_fixture_test_park_order.py`, backlog #47).
 
 A stale walk offers only Walk this fixture: its old answer no longer counts, so walk it again
 before fixing anything. After any of these closes, the rig and the walk are read again, so
