@@ -417,6 +417,24 @@ def _build_fixture(
     # Channels the fixture occupies on the wire, which can be more than it has
     # named channels for. The overlap check before a rig goes live reads it.
     fixture.channel_span = max(1, int(span))
+    # Named for the DMX monitor, which says which mode a fixture was patched in.
+    fixture.mode_name = getattr(mode, "name", None) if mode is not None else None
+    # The profile's own name for each slot ("Shutter/Strobe", "Macro"), by
+    # 0-based offset; the engine's names come from the channel type only.
+    labels = {}
+    for channel in (getattr(mode, "channels", None) or []) if mode is not None else []:
+        label = getattr(channel, "name", None)
+        try:
+            offset = int(getattr(channel, "channel_number", 0)) - 1
+        except (TypeError, ValueError):
+            continue
+        if label and offset >= 0 and offset not in labels:
+            labels[offset] = str(label)
+    fixture.channel_labels = labels
+    fixture.profile_name = " ".join(
+        str(part) for part in (getattr(profile, "manufacturer", None), getattr(profile, "model", None))
+        if part
+    ) or None
     # What the light points at, or None when the rig declares nothing. Every
     # fixture carries the attribute so a consumer never has to tell "no zone"
     # apart from "built by a path that predates zones".

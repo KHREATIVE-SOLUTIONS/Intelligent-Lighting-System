@@ -1184,6 +1184,16 @@ async def dmx_websocket(websocket: WebSocket, request: Request = None):
         # Start update sender
         update_task = asyncio.create_task(send_updates())
 
+        # The DMX monitor: frames of one universe, only while this client has
+        # asked for them, throttled. Nobody subscribed, nothing runs.
+        monitor_task = None
+
+        def stop_monitor():
+            nonlocal monitor_task
+            if monitor_task is not None:
+                monitor_task.cancel()
+                monitor_task = None
+
         try:
             while True:
                 raw = await _receive_or_disconnect(websocket)
@@ -1218,12 +1228,30 @@ async def dmx_websocket(websocket: WebSocket, request: Request = None):
                     elif msg_type == "blackout":
                         if dmx_controller:
                             await dmx_controller.blackout()
+
+                    elif msg_type == "monitor_subscribe":
+                        from app.services.dmx.dmx_controller import DMXController
+                        from app.services.dmx.monitor import push_monitor_frames
+                        universe = DMXController._universe_number(data.get("universe", 0))
+                        stop_monitor()
+                        monitor_task = asyncio.create_task(push_monitor_frames(
+                            websocket.send_json,
+                            getattr(dmx_controller, "wire_capture", None),
+                            universe,
+                        ))
+                        await websocket.send_json(
+                            {"type": "monitor_subscribed", "universe": universe})
+
+                    elif msg_type == "monitor_unsubscribe":
+                        stop_monitor()
+                        await websocket.send_json({"type": "monitor_unsubscribed"})
                 except WebSocketDisconnect:
                     raise
                 except Exception as e:
                     await _report_bad_message(websocket, e)
 
         finally:
+            stop_monitor()
             update_task.cancel()
             if dmx_controller:
                 dmx_controller.unsubscribe(update_queue)

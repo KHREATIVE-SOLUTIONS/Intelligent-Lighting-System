@@ -126,6 +126,85 @@ async def get_output_frames(request: Request):
     return {"frames": serialize_dmx_frames(collect_output_frames(engine)), **status}
 
 
+def _monitor_fixtures(app_state) -> list:
+    """The fixtures the engine has loaded, for the monitor's channel map."""
+    engine = getattr(app_state, "effects_engine", None)
+    manager = getattr(engine, "fixtures", None) if engine is not None else None
+    fixtures = getattr(manager, "fixtures", None)
+    if isinstance(fixtures, dict):
+        return list(fixtures.values())
+    return []
+
+
+def _monitor_rig_held(app_state) -> bool:
+    """Whether the loaded rig is rendered but kept off the wire (the unpatched demo)."""
+    engine = getattr(app_state, "effects_engine", None)
+    return bool(getattr(app_state, "dmx_output_held", False)
+                or getattr(engine, "_output_held", False))
+
+
+@router.get("/monitor/universes")
+async def get_monitor_universes(request: Request):
+    """Universes the DMX monitor can show: patched by the rig, sent on the wire, or both.
+
+    Read-only: it never creates a universe, so asking cannot put one on the wire.
+    """
+    from app.services.dmx.monitor import patched_universes
+
+    controller = getattr(request.app.state, "dmx_controller", None)
+    capture = getattr(controller, "wire_capture", None)
+    patched = patched_universes(_monitor_fixtures(request.app.state))
+    sent = set(capture.universes()) if capture is not None else set()
+    driven = set(getattr(controller, "universes", {}) or {}) if controller is not None else set()
+
+    rows = []
+    for universe in sorted(set(patched) | sent | driven):
+        snap = capture.snapshot(universe) if capture is not None and universe in sent else None
+        rows.append({
+            "universe": universe,
+            "patched": universe in patched,
+            "fixtures": patched.get(universe, 0),
+            "sent": snap is not None,
+            "live": bool(snap and snap["live"]),
+            "fps": snap["fps"] if snap else 0.0,
+            "last_send_time": snap["last_send_time"] if snap else None,
+            "driven": universe in driven,
+        })
+    return {
+        "universes": rows,
+        "connected": bool(getattr(controller, "is_connected", False)),
+        "rig_held_off_wire": _monitor_rig_held(request.app.state),
+    }
+
+
+@router.get("/monitor")
+async def get_monitor(
+    request: Request,
+    universe: int = Query(0, ge=0, le=32767),
+):
+    """The 512 values last sent on a universe, its rate, and who owns each channel.
+
+    The values are read from the packets that actually left (after grand master,
+    blackout, strobe switch and flash limiting), never from the writers' buffers.
+    Read-only: it never creates a universe or changes a value.
+    """
+    from app.services.dmx.monitor import build_channel_map, monitor_message
+
+    controller = getattr(request.app.state, "dmx_controller", None)
+    capture = getattr(controller, "wire_capture", None)
+    snapshot = capture.snapshot(universe) if capture is not None else None
+    data = monitor_message(universe, snapshot)["data"]
+    stage = getattr(controller, "output_stage", None)
+    return {
+        **data,
+        "connected": bool(getattr(controller, "is_connected", False)),
+        "grand_master": getattr(stage, "master", None),
+        "blackout": bool(getattr(stage, "blackout_active", False)),
+        "rig_held_off_wire": _monitor_rig_held(request.app.state),
+        "patch": build_channel_map(_monitor_fixtures(request.app.state), universe),
+    }
+
+
 @router.get("/universe/{universe}", response_model=DMXUniverse)
 async def get_universe(
     universe: int,

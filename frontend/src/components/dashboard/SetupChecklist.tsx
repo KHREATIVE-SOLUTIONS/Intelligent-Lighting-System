@@ -91,7 +91,7 @@ export default function SetupChecklist() {
                     {step.detail}
                   </Typography>
                 </Box>
-                {step.link && step.state !== 'done' && (
+                {step.link && (step.state !== 'done' || step.linkWhenDone) && (
                   <Button variant="outlined" onClick={() => navigate(step.link!.to)} sx={{ minHeight: 44 }}>
                     {step.link.label}
                   </Button>

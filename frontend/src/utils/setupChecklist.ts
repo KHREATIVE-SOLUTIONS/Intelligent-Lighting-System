@@ -13,6 +13,8 @@ export interface SetupStep {
   detail: string;
   // Where to go to fix it; absent when the fix is on this page or off-screen.
   link?: { to: string; label: string };
+  // Show the link even once the step is done (a tool, not only a fix).
+  linkWhenDone?: boolean;
 }
 
 export interface ActiveRigSummary {
@@ -97,6 +99,9 @@ function dmxStep(dmx: HealthReading): SetupStep {
     title: 'Light output',
     state: dmx.level === 'ok' ? 'done' : dmx.level === 'warn' ? 'warn' : 'todo',
     detail: dmx.detail,
+    // What is on each universe and who owns each channel, while patching a venue.
+    link: { to: '/dmx-monitor', label: 'DMX monitor' },
+    linkWhenDone: true,
   };
 }
 
