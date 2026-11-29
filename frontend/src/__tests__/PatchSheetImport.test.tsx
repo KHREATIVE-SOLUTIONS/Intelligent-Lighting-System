@@ -117,6 +117,29 @@ describe('PatchSheetImport', () => {
     expect(button.disabled).toBe(false);
   });
 
+  it('previews a scanned PDF like a photo and imports its corrected table as CSV', async () => {
+    api.previewPatchSheet.mockResolvedValue({
+      ...PHOTO_PREVIEW,
+      format: 'pdf',
+      source_file: 'scan.pdf',
+      ocr: { ...PHOTO_PREVIEW.ocr!, source: 'pdf', pages: [1, 2] },
+    });
+    render(<PatchSheetImport />);
+    const pdf = new File(['%PDF-1.7'], 'scan.pdf', { type: 'application/pdf' });
+
+    fireEvent.change(screen.getByTestId('patch-sheet-file'), { target: { files: [pdf] } });
+    await flush();
+    expect(screen.getByText(/Read off a scanned PDF/)).toBeTruthy();
+    expect(screen.queryByText(/Read off a photo/)).toBeNull();
+    expect((screen.getByLabelText('Row 2 Address') as HTMLInputElement).value).toBe('I5');
+
+    fireEvent.click(screen.getByRole('button', { name: /Import corrected table/ }));
+    await flush();
+    const [sent, options] = api.applyPatchSheet.mock.calls[0];
+    expect(options).toEqual({ fromPhoto: true });
+    expect(sent.name).toBe('scan.csv');
+  });
+
   it('sends a CSV sheet back as it is, with no OCR table', async () => {
     api.previewPatchSheet.mockResolvedValue({ ...PHOTO_PREVIEW, format: 'csv', ocr: null });
     render(<PatchSheetImport />);

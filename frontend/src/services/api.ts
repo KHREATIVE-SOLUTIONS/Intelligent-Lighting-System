@@ -1471,9 +1471,13 @@ export interface OcrDoubtfulCell {
   reason: string;
 }
 
-/** The table read off a photo: header first, then the data rows. */
+/** The table read off a photo or a scanned PDF: header first, then the data rows. */
 export interface PatchSheetOcr {
   engine: string;
+  /** What was read by OCR: a photo, or the scanned pages of a PDF (joined under one header). */
+  source?: 'photo' | 'pdf';
+  /** For a PDF: the page numbers (from 1) that were read by OCR. */
+  pages?: number[];
   threshold: number;
   header_index: number;
   rows: OcrCell[][];

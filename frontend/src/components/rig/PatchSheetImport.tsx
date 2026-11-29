@@ -175,7 +175,8 @@ export default function PatchSheetImport({ onImported }: PatchSheetImportProps) 
           {preview.ocr && (
             <Box sx={{ mb: 2 }}>
               <Alert severity="warning" sx={{ mb: 1 }}>
-                Read off a photo. Check every row against the sheet; highlighted cells were hard to read.
+                {preview.ocr.source === 'pdf' ? 'Read off a scanned PDF.' : 'Read off a photo.'} Check every
+                row against the sheet; highlighted cells were hard to read.
                 {doubtful.size > 0 && ` ${doubtful.size} to check.`}
                 {edited > 0 && ` ${edited} corrected.`}
               </Alert>
