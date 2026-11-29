@@ -445,8 +445,41 @@ def check_exports(export: ExportRig) -> List[Dict[str, Any]]:
     return [ma2, mvr]
 
 
-def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
-    """Every check for one rig. `rows` need `fixture` and `mode` (with channels) loaded."""
+def routing_universes(rows: Sequence[Any]) -> Dict[int, int]:
+    """universe -> fixtures, for the fixtures the engine would drive (switched-off ones are skipped)."""
+    from app.services.dmx.universe_check import patched_counts
+
+    return patched_counts(rf.universe for rf in rows if rf.is_active is not False)
+
+
+def check_universe_routing(result: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A warning when the output target node does not output a universe the rig is patched on.
+
+    `result` is the universe check (services/dmx/universe_check.py) for this
+    rig's universes, from the last Art-Net scan. Only a mismatch is a check:
+    a broadcast target, no scan, or a node that did not answer is unknown,
+    and unknown never warns or fails. Universe numbers here are the app's
+    (counted from 0), as the universe check and Discover nodes show them.
+    """
+    if not result or result.get("status") != "mismatch":
+        return None
+    message = result.get("reason") or "The Art-Net node does not output every universe the rig is patched on."
+    hint = result.get("off_by_one")
+    if hint and hint.get("message"):
+        message += " " + hint["message"]
+    message += (
+        " (Universe numbers here are this app's, counted from 0 as Discover nodes shows them.)"
+        " See the Universe check on the setup checklist's Light output step."
+    )
+    return _check("universes", "Art-Net universes", WARN, message)
+
+
+def readiness(rig: Any, rows: Sequence[Any], universe_check: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Every check for one rig. `rows` need `fixture` and `mode` (with channels) loaded.
+
+    `universe_check`, when given, is the universe routing check for this rig
+    against the Art-Net output target; it adds a warning only on a mismatch.
+    """
     rows = sorted(rows, key=lambda rf: (int(rf.universe or 0), int(rf.dmx_address or 0), int(rf.id or 0)))
     data = fixture_rows(rows)
     export = from_rig(rig, rows)
@@ -461,6 +494,9 @@ def readiness(rig: Any, rows: Sequence[Any]) -> Dict[str, Any]:
         check_carry_over(rig),
         *check_exports(export),
     ]
+    routing = check_universe_routing(universe_check)
+    if routing is not None:
+        checks.append(routing)
     status = max((c["status"] for c in checks), key=_RANK.__getitem__)
     counts = {s: sum(1 for c in checks if c["status"] == s) for s in (OK, WARN, FAIL)}
     return {

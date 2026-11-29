@@ -23,27 +23,36 @@ docs/READINESS.md, services/rig/readiness.py and readiness_undo.py.
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.endpoints.dmx import universe_check_for
 from app.api.endpoints.rig_patching import _get_rig_fixtures_with_channels
 from app.db.database import get_db
 from app.models.fixture import FixtureMode
 from app.services.rig import readiness_undo
 from app.services.rig.handoff_pack import build_handoff_pack
 from app.services.rig.patch_sheet import build_patch_sheet
-from app.services.rig.readiness import plan_auto_groups, plan_readdress, plan_set_modes, readiness
+from app.services.rig.readiness import (
+    plan_auto_groups, plan_readdress, plan_set_modes, readiness, routing_universes,
+)
 
 router = APIRouter()
 
 
 @router.get("/rigs/{rig_id}/readiness")
-async def read_readiness(rig_id: int, db: AsyncSession = Depends(get_db)):
-    """Whether this rig is ready to program, check by check. Writes nothing."""
+async def read_readiness(rig_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """Whether this rig is ready to program, check by check. Writes nothing.
+
+    Adds an "Art-Net universes" warning when the output target node, as the
+    last Art-Net scan heard it, does not output a universe this rig is
+    patched on. Never scans and never sends anything.
+    """
     rig, rows, _ = await _get_rig_fixtures_with_channels(rig_id, db)
-    return readiness(rig, rows)
+    check = universe_check_for(request.app.state, routing_universes(rows))
+    return readiness(rig, rows, universe_check=check)
 
 
 @router.get("/rigs/{rig_id}/handoff-pack")
