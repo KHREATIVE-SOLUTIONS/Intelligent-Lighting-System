@@ -10,6 +10,7 @@ import { rigsApi } from '../../services/api';
 import { useHealthStore } from '../../stores/healthStore';
 import { readAudioHealth, readDmxHealth } from '../../utils/showHealth';
 import ArtNetDiscoveryDialog from './ArtNetDiscoveryDialog';
+import UniverseCheckTable from './UniverseCheckTable';
 import {
   buildSetupSteps,
   isReadyForShow,
@@ -33,6 +34,7 @@ export default function SetupChecklist() {
   const [expanded, setExpanded] = useState(false);
   // Finding the venue's Art-Net node: the one place the output target is picked.
   const [discoverOpen, setDiscoverOpen] = useState(false);
+  const [checkKey, setCheckKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,9 +80,9 @@ export default function SetupChecklist() {
         <Collapse in={open}>
           <Box component="div" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, mt: 2 }}>
             {steps.map((step) => (
+              <Box component="div" key={step.key}>
               <Box
                 component="div"
-                key={step.key}
                 data-testid={`setup-step-${step.key}`}
                 data-state={step.state}
                 sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 48 }}
@@ -110,12 +112,22 @@ export default function SetupChecklist() {
                   </Button>
                 )}
               </Box>
+              {step.key === 'dmx' && (
+                <Box component="div" sx={{ pl: 4.5 }}>
+                  <UniverseCheckTable refreshKey={checkKey} />
+                </Box>
+              )}
+              </Box>
             ))}
           </Box>
         </Collapse>
         <ArtNetDiscoveryDialog
           open={discoverOpen}
-          onClose={() => setDiscoverOpen(false)}
+          onClose={() => {
+            setDiscoverOpen(false);
+            // The dialog may have scanned or changed the target: check again from that.
+            setCheckKey((k) => k + 1);
+          }}
           currentTarget={dmx?.target_ip ?? null}
         />
       </CardContent>

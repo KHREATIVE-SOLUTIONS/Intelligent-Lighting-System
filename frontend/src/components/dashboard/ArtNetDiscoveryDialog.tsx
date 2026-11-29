@@ -22,6 +22,7 @@ import {
   type ArtNetNode,
   type ArtNetTargetInfo,
 } from '../../services/api';
+import UniverseCheckTable from './UniverseCheckTable';
 
 interface Props {
   open: boolean;
@@ -79,6 +80,8 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
   const [notice, setNotice] = useState<string | null>(null);
   const [targetInfo, setTargetInfo] = useState<ArtNetTargetInfo | null>(null);
   const [forgetting, setForgetting] = useState(false);
+  // 0 until a node is chosen here; then each change of target checks the universes again.
+  const [checkKey, setCheckKey] = useState(0);
 
   useEffect(() => {
     setTarget(currentTarget ?? null);
@@ -125,6 +128,7 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
         setError(applied.remember_error ?? 'The choice could not be saved: a restart goes back to the config.');
       }
       onTargetChanged?.(applied.target);
+      setCheckKey((k) => k + 1);
     } catch (e) {
       setError(errorText(e, `Could not send Art-Net to ${node.ip}.`));
     } finally {
@@ -145,6 +149,7 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
       }
       const where = after.source === 'env' ? 'ARTNET_IP from the config' : 'the default broadcast';
       setNotice(`Saved target forgotten. Art-Net now goes to ${after.target ?? 'unknown'} (${where}).`);
+      setCheckKey((k) => (k > 0 ? k + 1 : k));
     } catch (e) {
       setError(errorText(e, 'Could not forget the saved target.'));
     } finally {
@@ -283,6 +288,12 @@ export default function ArtNetDiscoveryDialog({ open, onClose, currentTarget, on
               })}
             </TableBody>
           </Table>
+        )}
+
+        {checkKey > 0 && (
+          <Box component="div" sx={{ mt: 2 }} data-testid="artnet-universe-check">
+            <UniverseCheckTable refreshKey={checkKey} />
+          </Box>
         )}
       </DialogContent>
       <DialogActions>

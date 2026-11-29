@@ -13,6 +13,7 @@ vi.mock('../services/api', () => ({
     discoverArtNetNodes: vi.fn(),
     useArtNetNode: vi.fn(),
     forgetSavedArtNetTarget: vi.fn(),
+    universeCheck: vi.fn(),
   },
 }));
 
@@ -75,6 +76,13 @@ const found = (nodes: ArtNetNode[], extra: Partial<ArtNetDiscoveryResult> = {}):
 describe('ArtNetDiscoveryDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    api.universeCheck.mockResolvedValue({
+      status: 'ok', reason: 'Every patched universe (0) goes out of MA NODE4.', target: '2.0.0.50',
+      target_mode: 'unicast', node: null, patched_universes: [0], node_universes: [0, 1, 2, 3],
+      missing: [], node_only: [1, 2, 3], off_by_one: null, engine_net: 0, engine_subnet: 1,
+      numbering: '', scanned_at: 1,
+      universes: [{ universe: 0, fixtures: 4, node_outputs: true, status: 'ok', art_net: '0:1:0' }],
+    });
   });
   afterEach(cleanup);
 
@@ -130,6 +138,27 @@ describe('ArtNetDiscoveryDialog', () => {
     expect(screen.getByTestId('artnet-current-target').textContent).toBe('2.0.0.50');
     expect(screen.getByText('Art-Net now goes to 2.0.0.50.')).toBeTruthy();
     expect(onTargetChanged).toHaveBeenCalledWith('2.0.0.50');
+  });
+
+  it('checks the universes against the node once one is chosen, from the scan it just did', async () => {
+    api.discoverArtNetNodes.mockResolvedValue(found([MA, ODE]));
+    api.useArtNetNode.mockResolvedValue({
+      status: 'configured', target: '2.0.0.50', port: 6454, connected: true, output_held: false,
+    });
+
+    render(<ArtNetDiscoveryDialog open onClose={() => {}} currentTarget="255.255.255.255" />);
+
+    const row = await screen.findByTestId('artnet-node-2.0.0.50');
+    expect(screen.queryByTestId('artnet-universe-check')).toBeNull();
+    expect(api.universeCheck).not.toHaveBeenCalled();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Use this node' }));
+
+    expect(await screen.findByTestId('universe-row-0')).toBeTruthy();
+    expect(screen.getByTestId('artnet-universe-check')).toBeTruthy();
+    // No second ArtPoll: the dialog's own scan is what the check reads.
+    expect(api.universeCheck).toHaveBeenCalledWith(false);
+    expect(api.discoverArtNetNodes).toHaveBeenCalledTimes(1);
   });
 
   it('explains what to check when no node answers', async () => {

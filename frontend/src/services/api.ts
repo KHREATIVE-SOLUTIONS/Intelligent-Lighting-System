@@ -1075,7 +1075,57 @@ export const dmxApi = {
     const response = await api.delete('/dmx/artnet/saved-target');
     return response.data;
   },
+
+  // The live patch's universes against what the output target node outputs.
+  // scan=false uses the last discovery scan and sends nothing; scan=true
+  // ArtPolls first (the backend clamps the listening time to 0.5-2 s).
+  universeCheck: async (scan = false, timeout = 1): Promise<UniverseCheckResult> => {
+    const response = await api.get('/dmx/universe-check', {
+      params: scan ? { scan: true, timeout } : {},
+      timeout: (timeout + 10) * 1000,
+    });
+    return response.data;
+  },
 };
+
+export type UniverseCheckStatus = 'ok' | 'mismatch' | 'unknown' | 'no_patch';
+export type UniverseRowStatus = 'ok' | 'not_output_by_node' | 'node_only' | 'unknown';
+
+export interface UniverseCheckRow {
+  universe: number; // this app's number, counted from 0
+  fixtures: number;
+  node_outputs: boolean | null; // null = not known
+  status: UniverseRowStatus;
+  art_net: string; // Net:Sub-Net:Universe it goes out as
+}
+
+export interface UniverseCheckResult {
+  status: UniverseCheckStatus;
+  reason: string;
+  target: string | null;
+  target_mode: 'unicast' | 'broadcast' | null;
+  node: {
+    ip: string;
+    short_name: string;
+    long_name: string;
+    replies: number;
+    universes_out: number[];
+    unreachable_ports: string[];
+  } | null;
+  universes: UniverseCheckRow[];
+  patched_universes: number[];
+  node_universes: number[];
+  missing: number[];
+  node_only: number[];
+  off_by_one: { shift: number; both_ways: boolean; suggested_universes: number[]; message: string } | null;
+  engine_net: number;
+  engine_subnet: number;
+  numbering: string;
+  scanned_at: number | null;
+  rig?: { id: number | null; name: string | null; demo: boolean };
+  scanned?: boolean;
+  scan_warnings?: string[];
+}
 
 export interface ArtNetNodePort {
   index: number;
