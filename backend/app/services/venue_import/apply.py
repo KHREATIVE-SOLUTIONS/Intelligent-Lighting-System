@@ -24,6 +24,8 @@ What each rig fixture carries in its tags, since the patch has no column for it:
     unplaced                           it has none; it sits at 0,0,0 until placed
     unmatched_type                      no profile matched; switched off
     address_clash                       shares channels with another; switched off
+    patch_unconfirmed                   type and address were read off a photo by
+                                        OCR; nobody has checked them against the sheet
     group:<name>                        a group beyond the one in group_name
     fixture_id:<id>                     the file's own id, when it is not a number
     hang_position:<name>, layer:<name>  where the file says it hangs
@@ -52,6 +54,7 @@ TAG_UNPLACED = "unplaced"
 TAG_UNCONFIRMED = "position_unconfirmed"
 TAG_UNMATCHED = "unmatched_type"
 TAG_CLASH = "address_clash"
+TAG_PATCH_UNCONFIRMED = "patch_unconfirmed"
 
 POSITION_SOURCE_PREFIX = "position_source:"
 SOURCE_TEMPLATE = "template"
@@ -129,6 +132,8 @@ def fixture_tags(plan: PlannedFixture) -> List[str]:
         tags.append(TAG_UNMATCHED)
     if plan.clashes:
         tags.append(TAG_CLASH)
+    if not fixture.patch_confirmed:
+        tags.append(TAG_PATCH_UNCONFIRMED)
     tags.extend(f"group:{name}" for name in fixture.groups)
     if fixture.fixture_id and fixture.fixture_number is None:
         tags.append(f"fixture_id:{fixture.fixture_id}")

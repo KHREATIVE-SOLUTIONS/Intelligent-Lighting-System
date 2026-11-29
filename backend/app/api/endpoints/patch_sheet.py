@@ -34,6 +34,7 @@ from app.db.database import get_db
 from app.services.demo import patch_sheet_samples
 from app.services.patch_sheet import read_patch_sheet
 from app.services.patch_sheet.extract import ocr_available, pdf_reader_available
+from app.services.patch_sheet.reader import mark_read_by_ocr
 from app.services.patch_sheet.layout import generate_layout, pick_template
 from app.services.patch_sheet.templates import TEMPLATES, build_template
 from app.services.venue_import import VenueImportError
@@ -97,6 +98,11 @@ async def import_patch_sheet(
         description="What a separate Universe column calls the first universe",
     ),
     up_axis: str = Query("y", pattern="^(y|z)$", description="Which of X/Y/Z is height, where the sheet has them"),
+    from_photo: bool = Query(
+        False,
+        description="The file is a table first read off a photo (the preview's corrected OCR table): "
+        "keep every fixture marked unconfirmed",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Preview a patch sheet with a generated layout, or with apply=true create a new rig from it."""
@@ -113,6 +119,8 @@ async def import_patch_sheet(
         parsed = await asyncio.to_thread(read_patch_sheet, filename, content, universe_base, up_axis)
     except VenueImportError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if from_photo:
+        mark_read_by_ocr(parsed)
 
     library = await load_library(db)
     plans, clashes, plan_warnings = await asyncio.to_thread(plan_import, parsed, library)
@@ -134,6 +142,7 @@ async def import_patch_sheet(
 
     preview = render_preview(parsed, library, plans, clashes, plan_warnings)
     preview["layout"] = report
+    preview["ocr"] = parsed.ocr
     preview["applied"] = None
 
     if not apply:

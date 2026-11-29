@@ -361,6 +361,7 @@ def _fixture_row(plan: PlannedFixture) -> Dict[str, Any]:
         "position_source": plan.position_source,
         "unplaced": plan.position is None,
         "position_confirmed": plan.position_confirmed,
+        "patch_confirmed": fixture.patch_confirmed,
         "position_label": fixture.position_label,
         "group_name": fixture.group_name,
         "groups": list(fixture.groups),

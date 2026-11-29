@@ -331,6 +331,28 @@ class TestPatchSheetApply:
             assert fixtures[name].group_name == f"US Truss {UNKNOWN_TYPE}"
 
     @pytest.mark.asyncio
+    async def test_a_corrected_photo_table_stays_unconfirmed_through_apply(
+        self, client: AsyncClient, db_session,
+    ):
+        # The preview's OCR table, corrected by hand, comes back as CSV with from_photo.
+        preview = await client.post(URL, params={"from_photo": "true"}, files=upload("photo.csv", MIXED_CSV))
+        assert preview.status_code == 200, preview.text
+        body = preview.json()
+        assert body["ocr"] is None
+        assert all(row["patch_confirmed"] is False for row in body["fixtures"])
+        assert any("read off a photo by OCR" in w for w in body["warnings"])
+
+        response = await client.post(
+            URL, params={"apply": "true", "from_photo": "true"}, files=upload("photo.csv", MIXED_CSV),
+        )
+        assert response.status_code == 200, response.text
+        fixtures = await rig_fixtures(db_session, response.json()["applied"]["rig_id"])
+        assert fixtures and all("patch_unconfirmed" in f.tags for f in fixtures.values())
+
+        plain = await client.post(URL, files=upload("mixed.csv", MIXED_CSV))
+        assert all(row["patch_confirmed"] is True for row in plain.json()["fixtures"])
+
+    @pytest.mark.asyncio
     async def test_apply_without_layout_leaves_fixtures_unplaced(self, client: AsyncClient, db_session):
         response = await client.post(
             URL, params={"apply": "true", "layout": "false"}, files=upload("mixed.csv", MIXED_CSV),
