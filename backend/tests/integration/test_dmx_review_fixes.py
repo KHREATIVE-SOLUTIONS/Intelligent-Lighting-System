@@ -10,6 +10,8 @@ and a blackout with an infinite fade never happened at all.
 """
 
 import asyncio
+import heapq
+import itertools
 import math
 from types import SimpleNamespace
 
@@ -18,7 +20,9 @@ from pydantic import ValidationError
 
 from app.api.endpoints import dmx as dmx_api
 from app.schemas.dmx import ArtNetConfig, DMXBlackoutCommand
+from app.services.dmx import dmx_controller as dmx_controller_module
 from app.services.dmx.dmx_controller import DMXController
+from tests.unit.test_output_stage import worst_flashes_per_second
 
 
 @pytest.fixture
@@ -85,20 +89,115 @@ async def test_rainbow_pattern_runs_without_falling_over(controller):
     await controller.stop_test_pattern()
 
 
-async def test_strobe_test_pattern_stays_under_the_show_flash_limit(controller):
-    on_edges = 0
-    await controller.run_test_pattern(0, "strobe")
-    last = 0
-    loop = asyncio.get_running_loop()
-    end = loop.time() + 1.0
-    while loop.time() < end:
-        value = controller.get_universe(0).data[0]
+class VirtualClock:
+    """Stands in for asyncio.sleep inside the DMX controller, on a clock the test steps.
+
+    `early` wakes every sleeper that much before it asked. asyncio does exactly
+    that for real: a timer due within one clock tick counts as due, and on
+    Windows a tick is 15.6 ms, so the strobe pattern's chained sleeps all come
+    back early and its 0.34 s period shrinks to about 0.31 s.
+    """
+
+    def __init__(self, early: float = 0.0):
+        self.now = 0.0
+        self.early = early
+        self._sleepers = []
+        self._seq = itertools.count()
+
+    async def sleep(self, delay, result=None):
+        future = asyncio.get_running_loop().create_future()
+        wake = self.now + max(0.0, delay - self.early)
+        heapq.heappush(self._sleepers, (wake, next(self._seq), future))
+        await future
+        return result
+
+    async def advance_to(self, t, on_wake=None):
+        """Wake, in order, everything due by `t`, letting each run to its next sleep."""
+        while self._sleepers and self._sleepers[0][0] <= t:
+            wake, _, future = heapq.heappop(self._sleepers)
+            self.now = wake
+            if not future.done():
+                future.set_result(None)
+            await _let_tasks_run()
+            if on_wake is not None:
+                on_wake(wake)
+        self.now = t
+
+
+async def _let_tasks_run():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+def worst_onsets_in_a_second(onsets):
+    """Most rising edges inside any one-second window, starting at any edge."""
+    return max((sum(1 for e in onsets if s <= e < s + 1.0 - 1e-9) for s in onsets), default=0)
+
+
+def _stalled_frames(seconds):
+    """40 fps with the sender stalling and catching up: gaps, then frames bunched together."""
+    t, times = 0.0, []
+    while t < seconds:
+        times.append(t)
+        n = len(times)
+        t += 0.2 if n % 17 == 0 else (0.002 if n % 17 < 4 else 0.025)
+    return times
+
+
+@pytest.mark.parametrize("early", [0.0, 0.015625], ids=["on-time", "one-tick-early"])
+@pytest.mark.parametrize("frames", ["steady", "stalled"])
+async def test_strobe_test_pattern_stays_under_the_show_flash_limit(controller, monkeypatch, early, frames):
+    """What reaches the wire from the strobe pattern is at most three flashes a second.
+
+    This used to count on-edges in the request buffer over one wall-clock second,
+    with real sleeps. The pattern flashes every 0.34 s, only 7 ms a flash inside
+    the limit, and asyncio wakes sleepers up to a clock tick early, so a fourth
+    edge landed inside the second whenever the loop was woken often enough. The
+    buffer is also not what the room sees: the output stage is. So time is
+    virtual here, the timings that broke it are played on purpose, and the
+    flashes are counted on what the stage lets out.
+    """
+    clock = VirtualClock(early)
+    proxy = SimpleNamespace(**{name: getattr(asyncio, name) for name in dir(asyncio)
+                               if not name.startswith("__")})
+    proxy.sleep = clock.sleep
+    monkeypatch.setattr(dmx_controller_module, "asyncio", proxy)
+    controller.output_stage.set_flash_policy(True, 3.0)
+
+    asked_onsets, last = [], 0
+
+    def note_request(t):
+        nonlocal last
+        value = controller.universes[0].data[0]
         if value and not last:
-            on_edges += 1
+            asked_onsets.append(t)
         last = value
-        await asyncio.sleep(0.01)
-    await controller.stop_test_pattern()
-    assert on_edges <= 3
+
+    await controller.run_test_pattern(0, "strobe")
+    await _let_tasks_run()
+    note_request(0.0)
+
+    seconds = 6.0
+    times = [n / 40.0 for n in range(int(seconds * 40))] if frames == "steady" else _stalled_frames(seconds)
+    sent = []
+    try:
+        for t in times:
+            await clock.advance_to(t, note_request)
+            requested = {number: entry.data for number, entry in list(controller.universes.items())}
+            staged = controller.output_stage.process(requested, t)
+            sent.append(staged[0][0] / 255.0)
+    finally:
+        await controller.stop_test_pattern()
+        # The borrowed universe is handed back after a (virtual) delay.
+        await clock.advance_to(clock.now + 1.0)
+
+    assert 0 not in controller.universes
+    assert max(sent) == 1.0, "the pattern never lit the rig"
+    assert len(asked_onsets) >= 15, "the pattern is not strobing"
+    assert worst_flashes_per_second(times, sent) <= 3
+    if early == 0.0:
+        # Played as written, the pattern itself asks for no more than the limit.
+        assert worst_onsets_in_a_second(asked_onsets) <= 3
 
 
 async def test_a_string_universe_is_stored_as_an_int(controller):
