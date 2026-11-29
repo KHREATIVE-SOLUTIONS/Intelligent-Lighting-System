@@ -18,7 +18,8 @@ from sqlalchemy import select
 from app.models.fixture import Fixture, FixtureMode, FixtureType
 from app.models.rig import Rig, RigFixture
 from app.services.rig import readiness as readiness_service
-from app.services.venue_import.apply import TAG_UNCONFIRMED, TAG_UNMATCHED, TAG_UNPLACED
+from app.services.venue_import.apply import PLACEHOLDER_MANUFACTURER, TAG_UNCONFIRMED, TAG_UNMATCHED, TAG_UNPLACED
+from app.services.venue_import.matching import PLACEHOLDER_SOURCE
 
 SAMPLES = Path(__file__).resolve().parent.parent / "fixtures" / "import"
 CHECK_IDS = [
@@ -249,6 +250,39 @@ class TestEachCheck:
         assert checks2["profiles"]["status"] == "fail"
         assert checks2["profiles"]["fixture_ids"] == [rows2[0].id]
         assert checks2["modes"]["status"] == "ok", "an unmatched fixture is left to the profiles check"
+
+    @pytest.mark.asyncio
+    async def test_a_missing_profile_names_the_venue_type_and_offers_import(self, client: AsyncClient, db_session):
+        # The import's stand-in profile keeps the venue file's type label as its model.
+        stand_in = Fixture(
+            manufacturer=PLACEHOLDER_MANUFACTURER, model="Robe MegaPointe", fixture_type=FixtureType.OTHER,
+            source=PLACEHOLDER_SOURCE,
+        )
+        db_session.add(stand_in)
+        await db_session.flush()
+        unmatched = ["position_source:mvr", TAG_UNMATCHED]
+        rig, rows = await make_rig(db_session, [
+            {"profile": (stand_in, None), "tags": unmatched, "name": "Mega 1"},
+            {"profile": (stand_in, None), "tags": unmatched, "name": "Mega 2"},
+            {"tags": unmatched, "name": "Odd one"},
+            {},
+        ])
+
+        _, checks = await get(client, rig.id)
+
+        profiles = checks["profiles"]
+        assert profiles["status"] == "fail"
+        assert profiles["fix"] == "import-profile"
+        assert "OFL or GDTF" in profiles["message"]
+        assert profiles["missing_types"] == [
+            {"type": "Robe MegaPointe", "fixture_ids": [rows[0].id, rows[1].id], "fixture_count": 2},
+            {"type": "Readiness Test Test spot", "fixture_ids": [rows[2].id], "fixture_count": 1},
+        ]
+
+        clean, _ = await make_rig(db_session, [{}])
+        _, ok = await get(client, clean.id)
+        assert ok["profiles"]["status"] == "ok"
+        assert ok["profiles"]["fix"] is None and ok["profiles"]["missing_types"] == []
 
     @pytest.mark.asyncio
     async def test_a_fixture_outside_the_scanned_room_warns(self, client: AsyncClient, db_session):

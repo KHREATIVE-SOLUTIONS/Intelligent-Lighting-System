@@ -28,7 +28,10 @@ for each position and kind of fixture, for the fixtures that have none),
 `plan_readdress` (a free address for each fixture that clashes) and
 `plan_set_modes` (the DMX mode, where only one is possible). The fourth,
 Locate, is the flash-and-tap walkthrough started with the fixtures the
-Positions check names; it has no planner.
+Positions check names; it has no planner. The fifth, Import profile, is
+only links: the profiles check lists each venue fixture type with no
+profile (`missing_types`), and the panel opens the Fixture Library's OFL or
+GDTF import (/fixtures?import=ofl|gdtf) to bring one in.
 """
 
 import math
@@ -60,6 +63,10 @@ FIX_AUTO_GROUPS = "auto-groups"
 FIX_READDRESS = "readdress"
 FIX_SET_MODES = "set-modes"
 FIX_LOCATE = "locate"
+# Not a write: the panel links to the Fixture Library's OFL and GDTF import.
+FIX_IMPORT_PROFILE = "import-profile"
+# The profiles check names at most this many distinct venue fixture types.
+MISSING_TYPES_MAX = 20
 HANG_POSITION_PREFIX = "hang_position:"
 GROUP_NAME_MAX = 100  # RigFixture.group_name is String(100)
 
@@ -266,16 +273,55 @@ def check_addresses(rows: Sequence[Any], data: Sequence[Dict[str, Any]]) -> Dict
     )
 
 
+def missing_type(rf: Any) -> str:
+    """The fixture type the venue patch named, for a fixture with no matched profile.
+
+    The import's placeholder profile keeps the file's type label as its model
+    (venue_import/apply.py _placeholder). With no profile at all, the
+    fixture's own name is all there is; with a real profile tagged unmatched,
+    its manufacturer and model.
+    """
+    profile = getattr(rf, "fixture", None)
+    if profile is None:
+        return _label(rf)
+    model = (getattr(profile, "model", "") or "").strip()
+    if getattr(profile, "source", None) == PLACEHOLDER_SOURCE or (
+        (getattr(profile, "manufacturer", "") or "").strip() == PLACEHOLDER_MANUFACTURER
+    ):
+        return model or _label(rf)
+    maker = (getattr(profile, "manufacturer", "") or "").strip()
+    return " ".join(p for p in (maker, model) if p) or _label(rf)
+
+
+def missing_types(rows: Sequence[Any]) -> List[Dict[str, Any]]:
+    """Each distinct type the unmatched fixtures were patched as, first seen first, with its count."""
+    types: Dict[str, Dict[str, Any]] = {}
+    for rf in rows:
+        name = missing_type(rf)
+        entry = types.setdefault(name.lower(), {"type": name, "fixture_ids": [], "fixture_count": 0})
+        entry["fixture_count"] += 1
+        if len(entry["fixture_ids"]) < FIXTURE_IDS_MAX:
+            entry["fixture_ids"].append(int(rf.id))
+    return list(types.values())[:MISSING_TYPES_MAX]
+
+
 def check_profiles(rows: Sequence[Any]) -> Dict[str, Any]:
     unmatched = [rf for rf in rows if is_unmatched(rf)]
     if unmatched:
-        return _check(
+        types = missing_types(unmatched)
+        check = _check(
             "profiles", "Fixture profiles", FAIL,
             f"{_fixtures(len(unmatched))} have no fixture profile that matched ({_named(unmatched)}). "
-            "They are switched off and a console cannot patch them: choose a profile for each.",
+            "They are switched off and a console cannot patch them: choose a profile for each, "
+            "or import one into the Fixture Library from an OFL or GDTF file.",
             (rf.id for rf in unmatched),
+            fix=FIX_IMPORT_PROFILE,
         )
-    return _check("profiles", "Fixture profiles", OK, "Every fixture has a matched profile.")
+        check["missing_types"] = types
+        return check
+    check = _check("profiles", "Fixture profiles", OK, "Every fixture has a matched profile.")
+    check["missing_types"] = []
+    return check
 
 
 def mode_problem(rf: Any) -> Optional[str]:
