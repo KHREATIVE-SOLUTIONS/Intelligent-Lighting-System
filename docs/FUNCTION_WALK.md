@@ -319,10 +319,27 @@ The card's buttons open what already exists. Nothing new is sent:
 
 | Button | Shown when | Opens |
 |---|---|---|
-| **Identify** | always | The fixture test's identify (`POST /rigs/{id}/fixtures/{fid}/test`, `test_type=identify`), the same request the fixture test panel sends. It gives 3 s of white on that light and then zeroes it, through the same DMX controller and output stage as the flash-and-tap flash, and well inside that flash's 90 s limit. If the box refuses (no mode assigned, for example), its reason is shown on the card. |
+| **Identify** | always | The fixture test's identify (`POST /rigs/{id}/fixtures/{fid}/test`, `test_type=identify`), the same request the fixture test panel sends. It gives 3 s of white on that light and then zeroes it, through the same DMX controller and output stage as the flash-and-tap flash, and well inside that flash's 90 s limit. It follows the walk's safety rules (below). If the box refuses, its reason is shown on the card. |
 | **Walk this fixture** | always | This walk panel, on that light. Press Start to light it. |
 | **Find address** | failed or no response | The Find address dialog on that light. |
 | **Check DMX mode** | failed | The Check DMX mode dialog on that light. |
+
+**Identify follows the walk's output-safety rules.** This covers the card's Identify, the
+fixture test panel's tests (Identify, Colors, Movement, Full) and Test all. The box refuses
+them (409, in plain words) for the same reasons it refuses a walk, through the same check
+(`setup_check.output_block_reason`): blackout is on, the grand master is at zero, the watchdog
+has faded the rig to black (that check now covers the walk, Find address and the setup checks
+too), or the light is a strobe held off. It also refuses while another test path holds the
+output: a walk, Find address, a setup check or Identify Lights (`output_holder_reason`). Those
+take the wire from each other. Identify does not, because it is a quick look and must not end a
+setup step someone is in the middle of. Check DMX mode holds no output, so it does not block.
+A second Identify on the same light replaces the first and restarts its 3 s, as a second walk
+replaces the first. However the hold ends, the light is zeroed: done, `/test/stop`, an error,
+or a blackout pressed during it. The hold checks again every 0.1 s, so blackout does not just
+darken the wire (the latch does that at once). It ends the Identify, and releasing the
+blackout inside the 3 s does not bring the white back. The fixture test panel shows the
+refusal. The card shows it too. While the 3D view already reads a blackout from its own
+output feed, the card also switches Identify off and says why (no extra polling).
 
 A stale walk offers only Walk this fixture: its old answer no longer counts, so walk it again
 before fixing anything. After any of these closes, the rig and the walk are read again, so

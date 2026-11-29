@@ -627,7 +627,7 @@ None. Fixture testing is a transient operation that sends DMX commands via the e
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/rigs/{rig_id}/fixtures/{fixture_id}/test` | Run a named test pattern on a single fixture |
+| `POST` | `/api/rigs/{rig_id}/fixtures/{fixture_id}/test` | Run a named test pattern on a single fixture. Refused (409) as the function walk is: blackout, grand master at zero, watchdog fade, or a walk / Find address / setup check / Identify Lights holding the output; zeroed however it ends (docs/FUNCTION_WALK.md, From the 3D view). The same applies to `test-all` |
 | `POST` | `/api/rigs/{rig_id}/fixtures/{fixture_id}/test/stop` | Stop current test on a fixture |
 | `POST` | `/api/rigs/{rig_id}/fixtures/{fixture_id}/set-channels` | Set individual channel values for live fader control |
 | `POST` | `/api/rigs/{rig_id}/test-all` | Sequential identify test across all fixtures |
