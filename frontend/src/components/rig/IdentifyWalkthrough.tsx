@@ -661,6 +661,11 @@ export default function IdentifyWalkthrough({
           {step.label} - universe {step.universe}, address {step.dmx_address}
         </Typography>
 
+        {/* Slice 47: the last tap fell inside a pillar and was stored beside it. */}
+        {session?.pillar_note && (
+          <Alert severity="info" data-testid="identify-pillar-note">{session.pillar_note}</Alert>
+        )}
+
         {error && <Alert severity="error">{error}</Alert>}
 
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
@@ -724,6 +729,8 @@ export default function IdentifyWalkthrough({
           {session.placed} tapped, {session.confirmed} agreed as drawn, {session.fitted} spaced along
           a row and checked.
         </Typography>
+
+        {session.pillar_note && <Alert severity="info">{session.pillar_note}</Alert>}
 
         {session.still_unconfirmed > 0 && (
           <Alert severity="info">

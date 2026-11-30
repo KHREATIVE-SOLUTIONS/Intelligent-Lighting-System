@@ -559,6 +559,8 @@ export interface IdentifySession {
   not_located_count: number;
   mirror_offer: { fixtures: number } | null;
   mirrored: boolean;
+  /** Slice 47: the last tap fell inside a pillar and was stored beside it (or could not be). */
+  pillar_note?: string | null;
 }
 
 const identifyPath = (rigId: number, sessionId?: string) =>
