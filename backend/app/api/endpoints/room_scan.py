@@ -111,7 +111,7 @@ from app.db.database import get_db
 from app.models.rig import Rig, RigFixture
 from app.models.room_mesh import RigRoomMesh
 from app.services.room_scan import (
-    RoomScanError, ScanOptions, extract_room, read_scan_file, suggest_positions,
+    RoomScanError, ScanOptions, extract_room, read_scan_files, suggest_positions,
 )
 from app.services.room_scan.carry import (
     apply_areas, apply_moves, areas_report, carried_area_moves, carried_areas, carried_moves, carried_words,
@@ -144,14 +144,20 @@ router = APIRouter()
 DOC ="docs/ROOM_SCAN.md"
 
 
-def _read_and_extract(filename: str, content: bytes, options: ScanOptions, display: bool = False):
+def _read_and_extract(sent: List[Tuple[str, bytes]], options: ScanOptions, display: bool = False):
     """Parse and extract in one call, so both run off the event loop together.
+
+    `sent` is (name, bytes) for each file uploaded: one is read as it always was,
+    several as the files of one scan (slice 41). Gives the room read, its display
+    copy, and the name the scan goes by: the file's own, or for several files the
+    model that was read among them.
 
     With `display` (an apply), also the display copy of the scan in the room's frame
     (display_mesh.py): a mesh, or points for a point cloud (slice 39). A display copy
     that cannot be made never stops the room being stored.
     """
-    mesh = read_scan_file(filename, content)
+    mesh = read_scan_files(sent)
+    filename = sent[0][0] if len(sent) == 1 else mesh.source_file
     found = extract_room(mesh, options)
     copy = None
     if display:
@@ -159,7 +165,27 @@ def _read_and_extract(filename: str, content: bytes, options: ScanOptions, displ
             copy = build_display_mesh(mesh, found.frame)
         except Exception:  # noqa: BLE001 - scenery only: the room is stored without it
             logger.exception("Room scan: the display copy of %s could not be made", filename)
-    return found, copy
+    return found, copy, filename
+
+
+async def _read_uploads(uploads: List[UploadFile]) -> List[Tuple[str, bytes]]:
+    """Each upload's name and bytes, refused with a 413 once they come to more than MAX_UPLOAD_BYTES together."""
+    sent: List[Tuple[str, bytes]] = []
+    left = MAX_UPLOAD_BYTES
+    for upload in uploads:
+        content = await upload.read(left + 1)
+        if len(content) > left:
+            limit = MAX_UPLOAD_BYTES // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"The file is larger than {limit} MB. Export the scan at a lower detail." if len(uploads) == 1
+                    else f"The files sent are larger than {limit} MB together. Export the scan at a lower detail."
+                ),
+            )
+        left -= len(content)
+        sent.append((upload.filename or "", content))
+    return sent
 
 
 LOCATE_RUNNING = "A locate walkthrough is running on this rig. Finish or end it, then {then}."
@@ -188,9 +214,13 @@ async def _rig_with_fixtures(db: AsyncSession, rig_id: int) -> Rig:
 @router.post("/rigs/{rig_id}/room-scan")
 async def import_room_scan(
     rig_id: int,
-    file: UploadFile = File(..., description=(
+    file: Optional[UploadFile] = File(None, description=(
         "A scan export: .obj, .ply, .glb, .gltf, .usdz, .usda, .usdc or RoomPlan .json, "
         "or a .zip of one with its .bin, .mtl and textures"
+    )),
+    files: Optional[List[UploadFile]] = File(None, description=(
+        "Slice 41: the files of one scan sent together, not zipped (an .obj, its .mtl and its texture "
+        "image). Read as a zip of them would be. One file here is read as `file` is."
     )),
     apply: bool = Query(False, description="Store the suggested shell on the rig and move its unconfirmed fixtures"),
     units: str = Query("auto", pattern="^(auto|m|cm|mm)$", description="The scan's units, when the guess is wrong"),
@@ -202,20 +232,17 @@ async def import_room_scan(
     """Preview a room scan against a rig, or with apply=true store it."""
     if rotate not in (0, 90, 180, 270):
         raise HTTPException(status_code=400, detail="rotate must be 0, 90, 180 or 270.")
+    uploads = ([file] if file is not None else []) + list(files or [])
+    if not uploads:
+        raise HTTPException(status_code=422, detail="Send a scan file (`file`), or the files of one scan (`files`).")
     rig = await _rig_with_fixtures(db, rig_id)
 
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"The file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. Export the scan at a lower detail.",
-        )
-    filename = file.filename or ""
+    sent = await _read_uploads(uploads)
 
     # Parsing a mesh is CPU work; keep it off the loop the show runs on.
     try:
-        found, display = await asyncio.to_thread(
-            _read_and_extract, filename, content, ScanOptions(units=units, up_axis=up_axis, rotate=rotate), apply
+        found, display, filename = await asyncio.to_thread(
+            _read_and_extract, sent, ScanOptions(units=units, up_axis=up_axis, rotate=rotate), apply
         )
     except RoomScanError as e:
         raise HTTPException(status_code=400, detail=str(e))
