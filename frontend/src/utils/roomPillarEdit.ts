@@ -63,7 +63,7 @@ export function readNewPillar(draft: PillarDraft): { body: PillarAdd | null; pro
     if (problem) return refuse(problem);
     body.radius = radius!;
   } else {
-    for (const [key, label] of [['width', 'Width'], ['depth', 'Depth']] as const) {
+    for (const [key, label] of [['width', 'Width'], ['depth', 'Thickness']] as const) {
       const value = typed(draft[key]);
       const problem = inRange(label, value, PILLAR_LIMITS.sideMin, PILLAR_LIMITS.sideMax);
       if (problem) return refuse(problem);

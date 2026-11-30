@@ -49,6 +49,9 @@ import {
 } from '@mui/material';
 import axios from 'axios';
 import { roomScanApi } from '../../services/api';
+import type { PillarChanged } from '../../services/api';
+import { newPillarDraft, pillarRowText, readNewPillar } from '../../utils/roomPillarEdit';
+import type { PillarDraft } from '../../utils/roomPillarEdit';
 import type { RoomShell } from '../../types';
 import {
   AREA_HEADING_LABEL,
@@ -143,7 +146,7 @@ const planFields = (item: ShellItem): ShellSizeField[] =>
 
 const unitOf = (field: ShellSizeField) => (field === 'heading_deg' ? 'deg' : 'm');
 
-type Busy = { key: string; what: 'save' | 'delete' | 'add' | 'undo' | 'walls' };
+type Busy = { key: string; what: 'save' | 'delete' | 'add' | 'undo' | 'walls' | 'pillar' };
 
 export default function RoomShellEditDialog({
   open,
@@ -180,6 +183,8 @@ export default function RoomShellEditDialog({
   const [askDeleteKey, setAskDeleteKey] = useState<string | null>(null);
   // The form that adds what the scan missed.
   const [adding, setAdding] = useState<NewItemDraft>(() => newItemDraft('riser', shell));
+  // The Add pillar form (slice 45): its own, as a pillar is not one of the three lists above.
+  const [pillarDraft, setPillarDraft] = useState<PillarDraft>(() => newPillarDraft());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -343,6 +348,51 @@ export default function RoomShellEditDialog({
       setBusyWith(null);
     }
   };
+
+  const newPillar = readNewPillar(pillarDraft);
+
+  // A pillar moves no fixture, so both answers are only the room and its undo.
+  const pillarCall = async (key: string, call: () => Promise<PillarChanged>, after?: () => void) => {
+    setAskDeleteKey(null);
+    setError(null);
+    setNotice(null);
+    setBusyWith({ key, what: 'pillar' });
+    try {
+      const result = await call();
+      after?.();
+      setNotice(result.message);
+      onChanged(result.room_shell, result.undo);
+      void refreshOutside();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyWith(null);
+    }
+  };
+
+  const handleAddPillar = () => {
+    if (newPillar.problem || !newPillar.body) return;
+    const body = newPillar.body;
+    void pillarCall('pillar-add', () => roomScanApi.addPillar(rigId, body),
+      () => setPillarDraft((current) => ({ ...newPillarDraft(current.shape), x: current.x, z: current.z })));
+  };
+
+  const handleDeletePillar = (index: number) => {
+    void pillarCall(`pillar-${index}`, () => roomScanApi.deletePillar(rigId, index));
+  };
+
+  const pillarField = (key: keyof Omit<PillarDraft, 'shape'>, label: string, width = 104) => (
+    <TextField
+      key={key}
+      size="small"
+      label={label}
+      value={pillarDraft[key]}
+      disabled={busyWith !== null}
+      onChange={(e) => setPillarDraft((current) => ({ ...current, [key]: e.target.value }))}
+      inputProps={{ 'aria-label': `Pillar ${label}` }}
+      sx={{ width }}
+    />
+  );
 
   const handleUndo = async () => {
     setAskDeleteKey(null);
@@ -914,6 +964,71 @@ export default function RoomShellEditDialog({
             {newItem.problem && (
               <Typography variant="caption" color="error" display="block" role="alert" sx={{ mt: 0.5 }}>
                 {newItem.problem}
+              </Typography>
+            )}
+          </Box>
+        )}
+
+        {scanned && (
+          <Box sx={{ mt: 3 }} data-testid="room-shell-pillars">
+            <Typography variant="subtitle2">Pillars</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              Columns standing in the room. Each reaches from the floor to the ceiling and must stand
+              inside the walls. A pillar never moves a fixture. Undo takes back an add or a delete.
+            </Typography>
+            {(shell?.pillars ?? []).map((pillar, index) => (
+              <Box
+                key={`pillar-${index}`}
+                sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.5 }}
+                data-testid="room-shell-pillar-row"
+              >
+                <Typography variant="body2" sx={{ flex: 1 }}>{pillarRowText(pillar, index)}</Typography>
+                <Button
+                  size="small"
+                  color="error"
+                  disabled={busy}
+                  onClick={() => handleDeletePillar(index)}
+                  aria-label={`Delete ${pillar.name || `Pillar ${index + 1}`}`}
+                >
+                  {busyWith?.key === `pillar-${index}` ? 'Deleting...' : 'Delete'}
+                </Button>
+              </Box>
+            ))}
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mt: 1 }}>
+              <TextField
+                select
+                size="small"
+                label="Shape"
+                value={pillarDraft.shape}
+                disabled={busy}
+                onChange={(e) => setPillarDraft((current) => ({ ...current, shape: e.target.value as PillarDraft['shape'] }))}
+                SelectProps={{ native: true }}
+                inputProps={{ 'aria-label': 'Pillar shape' }}
+                sx={{ width: 110 }}
+              >
+                <option value="round">Round</option>
+                <option value="box">Box</option>
+              </TextField>
+              {pillarField('name', 'Name', 150)}
+              {pillarField('x', 'Across (m)')}
+              {pillarField('z', 'Depth (m)')}
+              {pillarDraft.shape === 'round'
+                ? pillarField('radius', 'Radius (m)')
+                : [pillarField('width', 'Width (m)'), pillarField('depth', 'Thickness (m)', 120),
+                  pillarField('heading_deg', 'Heading (deg)', 120)]}
+              <Button
+                variant="contained"
+                size="small"
+                disabled={busy || !!newPillar.problem}
+                onClick={handleAddPillar}
+                data-testid="room-shell-add-pillar"
+              >
+                {busyWith?.key === 'pillar-add' ? 'Adding...' : 'Add pillar'}
+              </Button>
+            </Box>
+            {newPillar.problem && (
+              <Typography variant="caption" color="error" display="block" role="alert" sx={{ mt: 0.5 }}>
+                {newPillar.problem}
               </Typography>
             )}
           </Box>

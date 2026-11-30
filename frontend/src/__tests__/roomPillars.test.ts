@@ -103,7 +103,7 @@ describe('the Add pillar form', () => {
   it('names the first thing that cannot be sent', () => {
     expect(readNewPillar({ ...newPillarDraft(), x: 'left' }).problem).toMatch(/^Across/);
     expect(readNewPillar({ ...newPillarDraft(), radius: '2' }).problem).toMatch(/^Radius/);
-    expect(readNewPillar({ ...newPillarDraft('box'), depth: '' }).problem).toMatch(/^Depth must be between/);
+    expect(readNewPillar({ ...newPillarDraft('box'), depth: '' }).problem).toMatch(/^Thickness must be between/);
     expect(readNewPillar({ ...newPillarDraft('box'), heading_deg: '400' }).problem).toMatch(/^Heading/);
   });
 
