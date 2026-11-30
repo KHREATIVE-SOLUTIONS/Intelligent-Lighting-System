@@ -131,7 +131,8 @@ from app.services.room_scan.keep_edits import keep_hand_edits
 from app.services.room_scan.keep_mark import keep_dj_booth
 from app.services.room_scan.mesh import MAX_UPLOAD_BYTES
 from app.services.room_scan.pillars import (
-    KIND as PILLARS, add_pillar, delete_pillar, edit_pillar, keep_hand_pillars, pillar_name, pillar_words,
+    KIND as PILLARS, add_pillar, delete_pillar, edit_pillar, keep_hand_pillars, pillar_name, pillar_notes,
+    pillar_words, place_clear_of_pillars,
 )
 from app.services.room_scan.outline_edit import (
     corner_points, delete_corner, insert_corner, move_corner, outside_report, outside_words, room_corners, set_outline,
@@ -774,6 +775,40 @@ async def delete_room_outline_corner(rig_id: int, index: int, db: AsyncSession =
     return {**answer, "index": index}
 
 
+def _clear_of_pillars(shell: Dict[str, Any], moves: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Slice 47: a carried fixture whose move ends inside a pillar is slid clear of it, inside the walls.
+
+    Done to the move itself, before anything is checked or written, so the
+    room's Undo puts back exactly what was stored. A slid move carries
+    `clear_of` (the pillar's name); one with nowhere clear to go carries
+    `inside_pillar` and is left where the carry put it.
+    """
+    out = []
+    for move in moves:
+        to = move["to"]
+        x, z, pillar, clear = place_clear_of_pillars(shell, to["x"], to["y"], to["z"])
+        if pillar is None:
+            out.append(move)
+        elif clear:
+            out.append({**move, "to": {**to, "x": x, "z": z}, "clear_of": pillar})
+        else:
+            out.append({**move, "inside_pillar": pillar})
+    return out
+
+
+def pillar_words_for(moves: List[Dict[str, Any]]) -> str:
+    """What `_clear_of_pillars` did, as a sentence to add to a message (with a leading space); "" for nothing."""
+    moved: Dict[str, List[str]] = {}
+    stuck: List[Tuple[str, str]] = []
+    for move in moves:
+        if move.get("clear_of"):
+            moved.setdefault(move["clear_of"], []).append(move.get("name") or "A fixture")
+        elif move.get("inside_pillar"):
+            stuck.append((move.get("name") or "A fixture", move["inside_pillar"]))
+    notes = pillar_notes(moved, stuck)
+    return (" " + " ".join(notes)) if notes else ""
+
+
 def _with_what_it_carries(
     rig: Rig, before: Dict[str, Any], kind: str, index: int, shell: Dict[str, Any], item: Dict[str, Any],
     carry: bool,
@@ -787,11 +822,12 @@ def _with_what_it_carries(
     written: one that would leave the room refuses the whole edit
     (ShellEditError). `carry` false moves nothing.
     """
-    moves = carried_moves(before, kind, index, item, rig.fixtures) if carry else []
+    moves = _clear_of_pillars(shell, carried_moves(before, kind, index, item, rig.fixtures) if carry else [])
     refuse_outside(shell, kind, item, moves)
     stacked = carried_areas(before, index, item) if kind == "risers" and carry else []
     refuse_areas_outside(shell, item, stacked)
     for entry, theirs in zip(stacked, carried_area_moves(before, stacked, rig.fixtures)):
+        theirs = _clear_of_pillars(shell, theirs)
         refuse_outside(shell, kind, entry["item"], theirs)
         moves = moves + theirs
     shell = apply_areas(shell, stacked)
@@ -979,7 +1015,7 @@ async def edit_room_shell_item(
         # The other raised areas that stood on this one and went with it: {kind, index, name, from, to}.
         "items_moved": areas_report(stacked),
         "message": (
-            carried_words(kind, item, len(moves), carry, areas=len(stacked))
+            carried_words(kind, item, len(moves), carry, areas=len(stacked)) + pillar_words_for(moves)
             if done is not None else "Nothing was changed."
         ),
     }
@@ -1193,7 +1229,7 @@ async def carry_over_lost_edit(rig_id: int, body: CarryOverEntry, db: AsyncSessi
         "items_moved": areas_report(stacked),
         "pending_carry_over": pending(stored),
         "message": (
-            f"{done}. {carried_words(kind, item, len(moves), carry, areas=len(stacked))}"
+            f"{done}. {carried_words(kind, item, len(moves), carry, areas=len(stacked))}{pillar_words_for(moves)}"
             if done is not None else f"{item_name(kind, item)} already has it. Nothing was changed."
         ),
     }

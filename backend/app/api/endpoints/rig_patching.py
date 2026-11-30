@@ -7,7 +7,7 @@ address management.
 """
 
 import logging
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -41,6 +41,7 @@ from app.services.rig.wizard_service import (
     _FALLBACK_MOUNTING,
 )
 from app.services.rig.programming_audit import build_programming_audit
+from app.services.room_scan.pillars import pillar_notes, place_clear_of_pillars
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -307,8 +308,26 @@ async def patch_from_library(
     next_number = max([rf.fixture_number or 0 for rf in rig_fixtures] + [0]) + 1
 
     created = []
+    # Slice 47: no unit is hung inside a pillar of the scanned room.
+    pillar_moved: Dict[str, List[str]] = {}
+    pillar_stuck: List[Tuple[str, str]] = []
     for i, ((universe, address), pos) in enumerate(zip(addresses, positions)):
-        x, y, z = WizardService._claim_position(taken_positions, pos["x"], pos["y"], pos["z"], stage_depth)
+        px, pz, _, _ = place_clear_of_pillars(rig.room_shell, pos["x"], pos["y"], pos["z"])
+        x, y, z = WizardService._claim_position(taken_positions, px, pos["y"], pz, stage_depth)
+        # The claim may walk it into one; slid clear again, and that place is the one held.
+        cx, cz, pillar, clear = place_clear_of_pillars(rig.room_shell, x, y, z)
+        if (cx, cz) != (x, z):
+            taken_positions.discard((x, y, z))
+            x, z = cx, cz
+            taken_positions.add((round(x, 2), round(y, 2), round(z, 2)))
+        if pillar is None and (px, pz) != (pos["x"], pos["z"]):
+            _, _, pillar, clear = place_clear_of_pillars(rig.room_shell, pos["x"], pos["y"], pos["z"])
+        unit = f"{label} {same_label + i + 1}"
+        if pillar is not None:
+            if clear:
+                pillar_moved.setdefault(pillar, []).append(unit)
+            else:
+                pillar_stuck.append((unit, pillar))
         rf = RigFixture(
             rig_id=rig.id,
             fixture_id=profile.id,
@@ -329,7 +348,7 @@ async def patch_from_library(
     await db.flush()
 
     applied_live = False
-    notes = []
+    notes = pillar_notes(pillar_moved, pillar_stuck)
     if rig.is_active and body.apply_live:
         db.expire(rig, ["fixtures"])
         from app.services.rig.live_rig import rig_problems

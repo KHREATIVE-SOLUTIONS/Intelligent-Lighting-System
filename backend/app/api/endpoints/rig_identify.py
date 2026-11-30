@@ -44,6 +44,7 @@ from app.services.dmx.channel_ranges import (
     FALLBACK_SHUTTER_OPEN, FALLBACK_STROBE_IDLE, resolve_channel_ranges,
 )
 from app.services.fixture_test.fixture_test_service import FixtureTestService
+from app.services.room_scan.pillars import place_clear_of_pillars
 from app.services.venue_import.apply import (
     SOURCE_CONFIRMED,
     SOURCE_ROW_FIT,
@@ -207,6 +208,8 @@ class _Session:
     released: bool = False
     hold_task: Optional[asyncio.Task] = None
     hold_step: Optional[_Step] = None
+    # What the last tap's place was changed by, when a pillar was in the way (slice 47).
+    pillar_note: Optional[str] = None
     # The fixtures a running row check owns; hold_step is None while it runs.
     hold_row: List[_Step] = field(default_factory=list)
     watchdog_task: Optional[asyncio.Task] = None
@@ -615,6 +618,7 @@ def _session_state(session: _Session) -> Dict[str, Any]:
         "not_located_count": len(session.not_located),
         "mirror_offer": {"fixtures": len(mirror)} if mirror else None,
         "mirrored": session.mirrored,
+        "pillar_note": session.pillar_note,
         "session_id": session.session_id,
         "rig_id": session.rig_id,
         "rig_name": session.rig_name,
@@ -1181,6 +1185,18 @@ async def record_position(
         z = max(-limit_z, min(limit_z, float(body.position_z)))
         y = step.position_y if body.position_y is None else float(body.position_y)
 
+        # Slice 47: a tap inside a pillar is slid clear of it, inside the walls and the limits above.
+        rig = await _load_rig(rig_id, db)
+        x, z, pillar, clear = place_clear_of_pillars(
+            rig.room_shell, x, y, z, lambda px, pz: abs(px) <= limit_x and abs(pz) <= limit_z,
+        )
+        session.pillar_note = None
+        if pillar is not None:
+            session.pillar_note = (
+                f"{step.label} was put clear of {pillar}, which the tap was inside." if clear
+                else f"{step.label} is inside {pillar} and has no clear place inside the walls: it was left there."
+            )
+
         rf = await _load_rig_fixture(rig_id, step.fixture_id, db)
         rf.position_x = x
         rf.position_z = z
@@ -1215,6 +1231,7 @@ async def skip_current(
     session = _require_session(rig_id, session_id)
     async with _session_lock(session):
         step = _claim_step(session, body.fixture_id if body is not None else None)
+        session.pillar_note = None
 
         rf = await _load_rig_fixture(rig_id, step.fixture_id, db)
         _set_no_response_tag(rf, True)

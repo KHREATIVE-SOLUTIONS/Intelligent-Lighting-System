@@ -15,6 +15,10 @@ batch-update, which leaves tags as they are, and its undo and redo write
 through the same route; confirming there would confirm every fixture an undo
 touched.
 
+Since slice 47 a place inside a pillar of the scanned room (its footprint
+grown by 0.15 m, between its base and its top) is slid clear of it, inside
+the walls (room_scan/pillars.py, `place_clear_of_pillars`).
+
 Nothing here reaches a device: a stored position changes, no DMX is sent.
 """
 
@@ -32,6 +36,7 @@ from app.api.endpoints.room_scan import LOCATE_RUNNING, locate_running
 from app.db.database import get_db
 from app.models.rig import Rig, RigFixture
 from app.schemas.rig import RigFixtureResponse
+from app.services.room_scan.pillars import place_clear_of_pillars
 from app.services.venue_import.apply import SOURCE_TAP, with_position_source
 
 logger = logging.getLogger(__name__)
@@ -195,6 +200,14 @@ async def set_fixture_position(
     rf.position_x, rf.position_z = hold_position(rig, body.position_x, body.position_z)
     if body.position_y is not None:
         rf.position_y = round(max(0.0, min(top, body.position_y)), 3)
+    # Slice 47: never left inside a pillar. The 3D view slides it clear before
+    # it sends, so for a drag from there this changes nothing.
+    x, z, pillar, _ = place_clear_of_pillars(
+        rig.room_shell, rf.position_x, float(rf.position_y or 0.0), rf.position_z,
+        lambda px, pz: hold_position(rig, px, pz) == (round(px, 3), round(pz, 3)),
+    )
+    if pillar is not None:
+        rf.position_x, rf.position_z = x, z
     # A person put it here: the guess flag comes off, as it does for a tap.
     rf.tags = with_position_source(rf.tags, SOURCE_TAP, confirmed=True)
 

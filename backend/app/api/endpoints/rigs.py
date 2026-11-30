@@ -1017,6 +1017,13 @@ async def duplicate_rig_fixture(
     if next_addr is None:
         raise HTTPException(status_code=400, detail="No available DMX address in this universe")
 
+    # Slice 47: a metre to the right, slid clear of any pillar of the scanned room standing there.
+    from app.services.room_scan.pillars import place_clear_of_pillars
+    rig_row = (await db.execute(select(Rig).where(Rig.id == rig_id))).scalar_one_or_none()
+    copy_x, copy_z, pillar, clear = place_clear_of_pillars(
+        rig_row.room_shell if rig_row is not None else None,
+        float(source.position_x or 0.0) + 1.0, float(source.position_y or 0.0), float(source.position_z or 0.0),
+    )
     new_rf = RigFixture(
         rig_id=rig_id,
         fixture_id=source.fixture_id,
@@ -1024,9 +1031,9 @@ async def duplicate_rig_fixture(
         universe=source.universe,
         dmx_address=next_addr,
         mode_id=source.mode_id,
-        position_x=source.position_x + 1.0,
+        position_x=copy_x,
         position_y=source.position_y,
-        position_z=source.position_z,
+        position_z=copy_z,
         rotation_x=source.rotation_x,
         rotation_y=source.rotation_y,
         rotation_z=source.rotation_z,
@@ -1041,5 +1048,9 @@ async def duplicate_rig_fixture(
     return {
         "id": new_rf.id,
         "dmx_address": new_rf.dmx_address,
-        "message": f"Duplicated fixture at address {new_rf.dmx_address}",
+        "message": f"Duplicated fixture at address {new_rf.dmx_address}" + (
+            "" if pillar is None
+            else f". Placed clear of {pillar}." if clear
+            else f". It is inside {pillar}: there was no clear place inside the walls."
+        ),
     }

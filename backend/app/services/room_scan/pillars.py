@@ -32,6 +32,9 @@ pillar, and a pillar record shaped like a ring's would be matched as one.
 Nothing moves a pillar but a person, and **adding, changing or deleting a
 pillar never moves a fixture**. Since slice 46 a scan's suggested moves
 (suggest.py) keep a template guess out of a pillar: `clear_of_pillars` here.
+Since slice 47 every other way the server places a fixture (a drag saved
+through the position route, a flash-and-tap tap, a truss carrying its
+fixtures, a library patch, a duplicate) asks `place_clear_of_pillars`.
 """
 
 import copy
@@ -259,6 +262,73 @@ def clear_of_pillars(
             break
         px, pz = _nearest_outside(item, px, pz, margin)
     return (px, pz) if free(px, pz) else None
+
+
+# ---------------------------------------------------------------------------
+# Keeping any placed fixture out of a pillar (slice 47)
+# ---------------------------------------------------------------------------
+
+def inside_room_walls(shell: Optional[Dict[str, Any]]) -> Callable[[float, float], bool]:
+    """Whether a place on the plan is inside the stored room's walls: its outline, or its box.
+
+    A room with no walls stored allows anywhere: there is nothing to keep
+    a place inside.
+    """
+    from app.services.room_scan.outline_edit import inside, room_corners  # outline_edit reads pillars too
+
+    try:
+        corners, _ = room_corners(shell)
+    except ShellEditError:
+        return lambda x, z: True
+    return lambda x, z: inside(corners, x, z)
+
+
+def place_clear_of_pillars(
+    shell: Optional[Dict[str, Any]], x: float, y: float, z: float,
+    allowed: Optional[Callable[[float, float], bool]] = None,
+) -> Tuple[float, float, Optional[str], bool]:
+    """(x, z, the pillar it stood in or None, whether it is clear) for one fixture put at (x, y, z).
+
+    Slice 47: every way of placing a fixture asks this. A place outside
+    every pillar comes back as it was, with no name, so a second run moves
+    nothing. One inside a pillar (grown by PILLAR_CLEARANCE_M, between its
+    base and its top) is slid clear of it by `clear_of_pillars`, inside the
+    walls and wherever `allowed` lets it, and comes back to the millimetre
+    with the pillar's name. Where there is no such place it comes back
+    where it was, named, and `clear` is False.
+    """
+    holding = pillar_holding(shell, x, y, z)
+    if holding is None:
+        return x, z, None, True
+    walls = inside_room_walls(shell)
+
+    def free(px: float, pz: float) -> bool:
+        return walls(px, pz) and (allowed is None or allowed(px, pz))
+
+    clear = clear_of_pillars(shell, x, y, z, free)
+    if clear is None:
+        return x, z, pillar_name(holding), False
+    return round(clear[0], 3) + 0.0, round(clear[1], 3) + 0.0, pillar_name(holding), True
+
+
+def pillar_notes(moved: Dict[str, List[str]], stuck: List[Tuple[str, str]]) -> List[str]:
+    """Words for what `place_clear_of_pillars` did across a set of fixtures.
+
+    `moved` is pillar name to the fixtures slid clear of it; `stuck` is
+    (fixture, pillar) for any left inside one with nowhere clear to go.
+    """
+    notes = []
+    for pillar, names in moved.items():
+        if not names:
+            continue
+        shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+        notes.append(
+            f"{pillar}: {len(names)} fixture{'s' if len(names) != 1 else ''} that would have stood inside it "
+            f"{'were' if len(names) != 1 else 'was'} slid clear of it: {shown}."
+        )
+    for name, pillar in stuck:
+        notes.append(f"{name} is inside {pillar} and has no clear place inside the walls: it was left there.")
+    return notes
 
 
 def _ceiling(shell: Dict[str, Any]) -> Optional[float]:
