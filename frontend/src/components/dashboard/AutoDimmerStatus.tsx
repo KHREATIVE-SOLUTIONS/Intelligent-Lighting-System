@@ -1,5 +1,5 @@
 import { Box, Chip, FormControlLabel, Switch, Typography } from '@mui/material';
-import type { GroupDimmerAutoStatus, GroupDimmerOrderMode } from '../../services/api';
+import type { GroupDimmerAutoStatus, GroupDimmerOrderMode, GroupDimmerReset } from '../../services/api';
 
 const ORDER_NAMES: Partial<Record<GroupDimmerOrderMode, string>> = {
   left_to_right: 'left to right',
@@ -22,6 +22,14 @@ export const beatsText = (beats: number | null | undefined) => {
   if (beats === 1) return '1 beat';
   return `${beats} beats`;
 };
+
+/** D6, read only: where a chase or wave restarts its lap. Empty for effects with no lap. */
+export function resetText(reset: GroupDimmerReset | null | undefined): string {
+  if (reset === 'phrase') return 'restarts on each phrase (4 bars)';
+  if (reset === 'bar') return 'restarts on each bar';
+  if (reset === 'none') return 'no phase reset';
+  return '';
+}
 
 /** One line on the rate: what the table asked for, and what the flash limit let it run at. */
 export function autoRateText(auto: GroupDimmerAutoStatus): string {
@@ -69,6 +77,9 @@ export default function AutoDimmerStatusView({
           <Typography variant="body2" data-testid="auto-dimmer-active">
             Auto: <b>{auto.description}</b> · {autoRateText(auto)} · group <b>{auto.group}</b> ({auto.fixture_count}{' '}
             fixtures) · order <b>{ORDER_NAMES[auto.order_mode ?? 'left_to_right'] ?? auto.order_mode}</b>
+            {auto.reset && auto.reset !== 'none' ? (
+              <span data-testid="auto-dimmer-reset"> · {resetText(auto.reset)}</span>
+            ) : null}
           </Typography>
           <Typography variant="body2" color="text.secondary">
             Section {FAMILY_NAMES[auto.family ?? ''] ?? auto.family}, energy {auto.energy_tier}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import AutoDimmerStatusView, { autoRateText } from '../components/dashboard/AutoDimmerStatus';
+import AutoDimmerStatusView, { autoRateText, resetText } from '../components/dashboard/AutoDimmerStatus';
 import type { GroupDimmerAutoStatus } from '../services/api';
 
 const engaged: GroupDimmerAutoStatus = {
@@ -20,6 +20,7 @@ const engaged: GroupDimmerAutoStatus = {
   situation: 'build1',
   rate_beats: 0.25,
   order_mode: 'centre_out',
+  reset: 'phrase',
   order: ['rf9', 'rf2', 'rf7', 'rf4'],
   layers: [
     {
@@ -48,6 +49,8 @@ describe('AutoDimmerStatusView', () => {
     expect(line).toContain('1/4 beat a step (running 1/2 beat: flash limit)');
     expect(line).toContain('group all (4 fixtures)');
     expect(line).toContain('order centre out');
+    // D6: the phase reset, read only.
+    expect(line).toContain('restarts on each phrase (4 bars)');
     const chips = screen.getAllByText(/^\d+\. rf\d+$/).map((el) => el.textContent);
     expect(chips).toEqual(['1. rf9', '2. rf2', '3. rf7', '4. rf4']);
     // Nothing to hit, flash or bump: the only control is the on/off setting.
@@ -69,5 +72,13 @@ describe('AutoDimmerStatusView', () => {
   it('states a rate the flash limit did not change plainly', () => {
     const wave = { ...engaged.layers[0], effect: 'wave' as const, rate_beats: 4, rate_beats_in_use: 4 };
     expect(autoRateText({ ...engaged, layers: [wave] })).toBe('4 beats a cycle');
+  });
+
+  it('names the phase reset, and says nothing of one for hits alone', () => {
+    expect(resetText('bar')).toBe('restarts on each bar');
+    expect(resetText('none')).toBe('no phase reset');
+    expect(resetText(undefined)).toBe('');
+    render(<AutoDimmerStatusView auto={{ ...engaged, reset: 'none' }} onToggle={() => {}} />);
+    expect(screen.queryByTestId('auto-dimmer-reset')).toBeNull();
   });
 });

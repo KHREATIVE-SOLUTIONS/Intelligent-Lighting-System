@@ -13,6 +13,7 @@ import {
   groupDimmerApi,
   type GroupDimmerCycle,
   type GroupDimmerDirection,
+  type GroupDimmerEffect,
   type GroupDimmerEffectName,
   type GroupDimmerOrderMode,
   type GroupDimmerShape,
@@ -20,7 +21,7 @@ import {
   type GroupDimmerSplit,
   type GroupDimmerStatus,
 } from '../../services/api';
-import AutoDimmerStatusView from './AutoDimmerStatus';
+import AutoDimmerStatusView, { resetText } from './AutoDimmerStatus';
 
 export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
@@ -63,6 +64,16 @@ export const SPEED_LABELS: Record<string, string> = {
 // Explicit: object keys that look like integers ('1', '2', '4') iterate before '0.25'.
 const SPEED_ORDER = ['0.25', '0.5', '1', '2', '4'];
 const beatsLabel =(beats: number) => SPEED_LABELS[String(beats)] ?? `${beats} beats`;
+// D6, read only: the chase's or wave's phase reset, and resets the flash limit held back.
+export const phaseParts = (r: GroupDimmerEffect): string[] => {
+  const parts: string[] = [];
+  const text = resetText(r.reset);
+  if (text) parts.push(text);
+  if ((r.resets_skipped_for_flash_limit ?? 0) > 0) {
+    parts.push(`${r.resets_skipped_for_flash_limit} reset${r.resets_skipped_for_flash_limit === 1 ? '' : 's'} held back (flash limit)`);
+  }
+  return parts;
+};
 const clampInt = (value: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Math.round(Number.isFinite(value) ? value : lo)));
 
@@ -193,6 +204,7 @@ export default function GroupDimmerPanel() {
     } else if (r.flash_limit_multiplier === null) {
       parts.push('held dark: no cycle fits the flash limit');
     }
+    parts.push(...phaseParts(r));
     return `, ${parts.join(', ')}`;
   };
 
@@ -206,6 +218,7 @@ export default function GroupDimmerPanel() {
     } else if (r.flash_limit_multiplier === null) {
       parts.push('held dark: no step fits the flash limit');
     }
+    parts.push(...phaseParts(r));
     return `, ${parts.join(', ')}`;
   };
 
@@ -429,6 +442,7 @@ export default function GroupDimmerPanel() {
                 Active: {runningName} on <b>{running.group}</b>
                 {waveDetail(running)}
                 {running.beat_source_in_use ? ` · ${running.beat_source_in_use}` : ' · no beat yet'}
+                {running.first_step_beat != null ? ' · starts on the next downbeat' : ''}
               </Typography>
               <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} aria-label="Wave phases">
                 {(running.slots ?? running.order.map((id) => [id])).map((slot, i) => (
@@ -448,6 +462,7 @@ export default function GroupDimmerPanel() {
                 Active: {runningName} on <b>{running.group}</b>
                 {chaseDetail(running)}
                 {running.beat_source_in_use ? ` · ${running.beat_source_in_use}` : ' · no beat yet'}
+                {running.first_step_beat != null ? ' · starts on the next downbeat' : ''}
               </Typography>
               <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} aria-label="Chase steps">
                 {(running.slots ?? running.order.map((id) => [id])).map((slot, i) => (
@@ -468,6 +483,7 @@ export default function GroupDimmerPanel() {
               ? `, every ${running.stride_beats} beats (flash limit)`
               : ''}
             {running.beat_source_in_use ? ` · ${running.beat_source_in_use}` : ' · no beat yet'}
+                {running.first_step_beat != null ? ' · starts on the next downbeat' : ''}
           </Typography>
           )}
           <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} aria-label="Fixture order">

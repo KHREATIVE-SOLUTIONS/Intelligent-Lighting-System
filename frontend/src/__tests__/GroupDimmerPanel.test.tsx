@@ -131,6 +131,7 @@ describe('GroupDimmerPanel', () => {
         ...running.effects[0], effect: 'chase', stride_beats: null, direction: 'forward', speed_beats: 0.25,
         width: 1, fade: 0, blocks: 1, wings: 2, slots: [['rf7', 'rf9'], ['rf2']],
         step_beats_in_use: 0.5, flash_limit_multiplier: 2,
+        reset: 'phrase', resets: 2, resets_skipped_for_flash_limit: 1, first_step_beat: 12,
       }],
     });
     render(<GroupDimmerPanel />);
@@ -139,6 +140,11 @@ describe('GroupDimmerPanel', () => {
     expect(active.textContent).toContain('1/4 beat per step');
     expect(active.textContent).toContain('2 wings');
     expect(active.textContent).toContain('steps every 1/2 beat (flash limit)');
+    // D6, read only: the phase reset, a reset the flash limit held back, the downbeat wait.
+    expect(active.textContent).toContain('restarts on each phrase (4 bars)');
+    expect(active.textContent).toContain('1 reset held back (flash limit)');
+    expect(active.textContent).toContain('starts on the next downbeat');
+    expect(screen.queryByRole('combobox', { name: /reset/i })).toBeNull();
     const steps = Array.from(active.querySelectorAll('[data-slot]')).map((el) => el.textContent);
     expect(steps).toEqual(['1. rf7 + rf9', '2. rf2']);
     // A configure-and-observe card: the show is automated.
@@ -187,7 +193,7 @@ describe('GroupDimmerPanel', () => {
       effects: [{
         ...running.effects[0], effect: 'wave', stride_beats: null, shape: 'sine', direction: 'forward',
         cycle_beats: 1, spread_deg: 360, slots: [['rf7'], ['rf2'], ['rf9']], slot_phase_deg: [0, 120, 240],
-        cycle_beats_in_use: 4, flash_limit_multiplier: 4,
+        cycle_beats_in_use: 4, flash_limit_multiplier: 4, reset: 'bar', first_step_beat: null,
       }],
     });
     render(<GroupDimmerPanel />);
@@ -195,6 +201,8 @@ describe('GroupDimmerPanel', () => {
     expect(active.textContent).toContain('sine wave (forward) on Spots');
     expect(active.textContent).toContain('one cycle per 1 beat');
     expect(active.textContent).toContain('cycles every 4 beats (flash limit)');
+    expect(active.textContent).toContain('restarts on each bar');
+    expect(active.textContent).not.toContain('starts on the next downbeat');
     const phases = Array.from(active.querySelectorAll('[data-phase]')).map((el) => el.textContent);
     expect(phases).toEqual(['rf7 · 0°', 'rf2 · 120°', 'rf9 · 240°']);
     const chips = screen.getAllByText(/^\d+\. rf\d+$/).map((el) => el.textContent);

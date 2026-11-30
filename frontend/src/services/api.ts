@@ -1405,7 +1405,18 @@ export interface GroupDimmerEffect {
   slot_phase_deg?: number[];
   cycle?: number | null;
   cycle_beats_in_use?: number | null;
+  // D6 phase lock. A chase or wave restarts its lap on this line; the bump and odd/even read 'none'.
+  reset?: GroupDimmerReset;
+  reset_every_beats?: number | null;
+  resets?: number;
+  resets_skipped_for_flash_limit?: number;
+  last_reset_beat?: number | null;
+  /** The downbeat the first step or hit is waiting for; null once it has landed. */
+  first_step_beat?: number | null;
 }
+
+/** D6: where a chase or wave restarts its lap. A phrase is 4 bars. */
+export type GroupDimmerReset = 'none' | 'bar' | 'phrase';
 
 export type GroupDimmerEffectName = 'beat_bump' | 'odd_even' | 'chase' | 'wave';
 export type GroupDimmerShape = 'sine' | 'saw' | 'ramp' | 'square' | 'pulse';
@@ -1427,6 +1438,7 @@ export interface GroupDimmerStatus {
   shapes?: GroupDimmerShape[];
   wave_speeds?: GroupDimmerCycle[];
   wave_directions?: GroupDimmerDirection[];
+  reset_modes?: GroupDimmerReset[];
   groups?: Record<string, string[]>;
   /** D5: the effect the show picked by itself from the section and energy. */
   auto?: GroupDimmerAutoStatus;
@@ -1442,6 +1454,7 @@ export interface GroupDimmerAutoLayer {
   shape: GroupDimmerShape | null;
   direction: GroupDimmerDirection | null;
   downbeat_only: boolean | null;
+  reset?: GroupDimmerReset;
 }
 
 /** D5, read only: what the automatic dimmer layer is running and why. */
@@ -1462,6 +1475,8 @@ export interface GroupDimmerAutoStatus {
   situation: string | null;
   rate_beats: number | null;
   order_mode: GroupDimmerOrderMode | null;
+  /** D6: the running chase or wave's phase reset; 'none' for hits alone. */
+  reset?: GroupDimmerReset | null;
   order: string[];
   layers: GroupDimmerAutoLayer[];
   since_bar: number | null;
@@ -1493,6 +1508,7 @@ export interface GroupDimmerStartRequest {
   spread_deg?: number;
   duty?: number;
   groups?: number;
+  reset?: GroupDimmerReset;
 }
 
 export const groupDimmerApi = {
