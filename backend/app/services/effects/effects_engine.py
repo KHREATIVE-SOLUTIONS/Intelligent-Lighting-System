@@ -14,7 +14,7 @@ import copy
 import logging
 import math
 import time
-from typing import Dict, List, Optional, Callable, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Callable, Set, Tuple
 from dataclasses import dataclass
 
 import numpy as np
@@ -39,7 +39,8 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import group_dimmer
+from . import dimmer_auto, group_dimmer
+from .selection_order import group_selection
 from . import live_library
 from . import live_looks
 from . import live_moves
@@ -155,6 +156,10 @@ class EffectsConfig:
     # window the renderer already strobes in, under `strobe_hz_cap` as before.
     # Off, every drop strobes at the renderer's own rate.
     look_strobe_modes: bool = True
+    # D5: during playback the show picks and switches the group dimmer effects
+    # itself, from the section and the energy (dimmer_auto). Off, the look's
+    # own intensity runs as before; operator-started group effects work either way.
+    auto_dimmer_effects: bool = True
     camera_mode: bool = False
     major_change_min_bars: int = 2
 
@@ -636,6 +641,15 @@ class EffectsEngine:
         # Off until started, and then they own their group's intensity on the
         # last step before the frame goes out.
         self.group_dimmers = group_dimmer.GroupDimmerEffects()
+        # D5: the automatic layer under them, which picks group dimmer effects
+        # from the section and energy during playback (dimmer_auto).
+        self.auto_dimmer = dimmer_auto.AutoDimmer()
+        self._auto_quiet_since: Optional[float] = None
+        # How much of the auto layer is on the rig (1) against the look (0),
+        # crossed over AUTO_DIMMER_HANDOVER_S; and when the detector last named a drop.
+        self._auto_mix: float = 0.0
+        self._auto_mix_t: Optional[float] = None
+        self._auto_drop_named_at: float = -999.0
         # The running look's strobe mode; the rate it named for the drop
         # strobe, held for one strobe window; and which window that was.
         self._rebuild_strobe_mode: str = "none"
@@ -1055,6 +1069,8 @@ class EffectsEngine:
         # else, so a projection that turns out to be wrong cannot place an accent.
         if section == "drop" and self._rebuild_section != "drop":
             self._rebuild_drop_until = self.time + _SECTION_DROP_STROBE_S
+            # D5 hands the drop's opening seconds to the look (`_auto_dimmer_yields`).
+            self._auto_drop_named_at = self.time
         self._rebuild_set_section(section)
 
     # How long an operator Drop holds the autopilot in its drop look.
@@ -2611,18 +2627,123 @@ class EffectsEngine:
             rig_size=len(self.fixtures.fixtures),
         )
 
-    def _apply_group_dimmers(self) -> None:
+    # D5 lets go of the rig after this long below the silence threshold: the gap
+    # between two songs is not a breakdown to breathe through.
+    AUTO_DIMMER_SILENCE_S = 2.0
+    # The drop's opening belongs to the look: the speculative dip before it and
+    # its sustained lift for this long after the detector names it. Measured
+    # from the naming, which a render with the predictor silenced shares, so
+    # the handback lands at the same moment either way.
+    AUTO_DIMMER_DROP_YIELD_S = 4.0
+    AUTO_DIMMER_HANDOVER_S = 0.15
+
+    def _auto_dimmer_yields(self) -> bool:
+        """Is the look's drop lift on the rig this frame?
+
+        Not the speculative dip before it: that scales the auto levels the way
+        it scales the look's, so a drop that never comes only ever takes light
+        away, never adds the look's in place of a chase's black.
+        """
+        now = float(self.time)
+        return (
+            now < float(self._drop_hit_until)
+            or now < float(self._rebuild_drop_until)
+            or 0.0 <= now - float(self._auto_drop_named_at) < self.AUTO_DIMMER_DROP_YIELD_S
+        )
+
+    def _auto_dimmer_playing(self) -> bool:
+        """Is this a frame the automatic dimmer layer (D5) may run on?
+
+        Only during playback in auto mode: audio arriving and not silent, the
+        clock locked (to engage; a brief loss of lock once running is ridden
+        through), and neither the ambient hold nor the idle look on the rig.
+        Without that the look keeps the fixtures, so a lost feed or a silent
+        room is never held dark by an effect waiting for a beat.
+        """
+        # Counted here, not read from the idle look's count, which stops when
+        # the idle look is switched off.
+        try:
+            quiet = float(self.audio_features.energy) < float(self.config.silence_threshold)
+        except (TypeError, ValueError):
+            quiet = False
+        if not quiet:
+            self._auto_quiet_since = None
+        elif self._auto_quiet_since is None:
+            self._auto_quiet_since = float(self.time)
+        if not bool(getattr(self.config, "auto_dimmer_effects", True)) or not self.config.auto_mode:
+            return False
+        age = self.audio_age
+        if age is None or age >= self.AUDIO_STALE_S or self._audio_lost:
+            return False
+        if self._idle_active or self._ambient_mix > 0.0:
+            return False
+        if self._auto_quiet_since is not None and self.time - self._auto_quiet_since >= self.AUTO_DIMMER_SILENCE_S:
+            return False
+        return bool(self._clock_locked) or self.auto_dimmer.engaged
+
+    def _auto_dimmer_selection(self, manual: Iterable) -> List:
+        """The fixtures the automatic layer runs on: every one but strobes and those a manual effect has."""
+        taken = set(manual)
+        ids = group_selection(self.fixtures, "all") or list(self.fixtures.fixtures)
+        fixtures = self.fixtures.fixtures
+        return [fid for fid in ids
+                if fid in fixtures and fid not in taken and not is_strobe_fixture(fixtures[fid])]
+
+    def _apply_group_dimmers(self, auto_allowed: bool = False) -> None:
         """Hand each running group dimmer effect its fixtures' intensity.
 
         The last step before the frame is emitted, after the ambient hold and
         the idle look (both lift dimmers), so the effect's black is exactly 0.
         The audience cap still applies; the grand master, blackout and flash
         limit are the output stage's, downstream of this.
+
+        `auto_allowed`: the look engine's section is live on this path, so the
+        automatic layer (D5) may run under the operator's effects. A fixture
+        in an operator-started group is the operator's, never the layer's.
         """
         fx = self.group_dimmers
-        if not fx.active:
-            return
-        levels = fx.render(self.group_dimmer_beat(), float(self.time))
+        auto = self.auto_dimmer
+        beat = None
+        levels: Dict = {}
+        if fx.active:
+            beat = self.group_dimmer_beat()
+            levels = fx.render(beat, float(self.time))
+        now = float(self.time)
+        dt = 0.0 if self._auto_mix_t is None else max(0.0, min(0.25, now - self._auto_mix_t))
+        self._auto_mix_t = now
+        if auto_allowed and self._auto_dimmer_playing():
+            beat = beat or self.group_dimmer_beat()
+            manual = set(fx.owned_fixtures())
+            energy = float(self.audio_features.energy)
+            if self._auto_quiet_since is not None:
+                energy = 0.0  # silence is dark at once
+            # The director keeps deciding while the look has the drop, so the
+            # handback is already on the bar grid.
+            auto_levels = auto.render(
+                self._rebuild_section, energy, beat, now,
+                self._auto_dimmer_selection(manual), self.fixtures.fixtures,
+            )
+            yields = self._auto_dimmer_yields()
+            auto.yielding = yields
+            target = 0.0 if yields or not auto_levels else 1.0
+            step = dt / self.AUTO_DIMMER_HANDOVER_S
+            self._auto_mix = (min(target, self._auto_mix + step) if target > self._auto_mix
+                              else max(target, self._auto_mix - step))
+            mix = self._auto_mix
+            if auto_levels and mix > 0.0:
+                fixtures = self.fixtures.fixtures
+                dip = 1.0 - max(0.0, min(1.0, float(self._drop_dip)))
+                for fid, level in auto_levels.items():
+                    fixture = fixtures.get(fid)
+                    if fid in manual or fixture is None:
+                        continue
+                    level *= dip
+                    # At mix 1 this is the auto level exactly, so its 0 is 0.
+                    levels[fid] = level if mix >= 1.0 else level * mix + float(fixture.dimmer) * (1.0 - mix)
+        else:
+            self._auto_mix = 0.0
+            if auto.engaged:
+                auto.release()
         if not levels:
             return
         cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
@@ -2691,6 +2812,7 @@ class EffectsEngine:
         # A group effect names fixtures by id, and a new rig's "rf12" may be a
         # different head: the operator starts it again on the new rig.
         self.group_dimmers.clear()
+        self.auto_dimmer.forget()
 
         self._mib_states.clear()
         self._fixture_state_snapshot = []
@@ -3096,6 +3218,8 @@ class EffectsEngine:
         self._palette_locked = False  # Will lock on next audio
         self._palette_version += 1
         self._pending_palette_reseed = False
+        # A new song has its own sections to remember (D5 recall).
+        self.auto_dimmer.forget()
 
         # Apply the new palette
         self.color.set_palette(self._current_song_palette)
@@ -3497,7 +3621,7 @@ class EffectsEngine:
             self._update_fixtures_rebuild(delta_time)
             self._apply_ambient_hold(delta_time)
             self._apply_idle_look(delta_time)
-            self._apply_group_dimmers()
+            self._apply_group_dimmers(auto_allowed=True)
             self._emit_dmx()
             return
 

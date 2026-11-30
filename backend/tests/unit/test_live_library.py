@@ -284,9 +284,13 @@ def test_the_fit_only_ever_slows_a_look_and_only_as_far_as_it_must():
 # ---------------------------------------------------------------------------
 
 def _engine(seed, look_dimmer_effects=True):
+    # These measure the look's own intensity (its dimmer effects against the
+    # renderer's one chase). During playback D5's automatic layer replaces that
+    # intensity, so it is off here; it is tested in test_dimmer_auto.
     engine = EffectsEngine(EffectsConfig(fps=60.0, auto_mode=True, movement_enabled=True, dimmer_enabled=True,
                                          strobe_enabled=False, look_seed=seed,
-                                         look_dimmer_effects=look_dimmer_effects))
+                                         look_dimmer_effects=look_dimmer_effects,
+                                         auto_dimmer_effects=False))
     manager, _ = create_venue_rig("club_night")
     engine.set_fixture_manager(manager)
     return engine
