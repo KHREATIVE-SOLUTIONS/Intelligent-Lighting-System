@@ -9,6 +9,12 @@
  * keeps; past 48 degrees it did not reach the floor at all. So the range is
  * worked out from where the beam is pointing, every frame.
  */
+import { createPillarHit, firstPillarHit } from './pillarOcclusion';
+import type { PillarHit } from './pillarOcclusion';
+import type { DrawnPillar } from './pillars';
+
+/** Used by `beamLanding` when the caller does not ask which pillar it met. */
+const LANDING_PILLAR = createPillarHit();
 
 /** Nothing is lit from closer than this, and a range must never be zero. */
 const SHORTEST_THROW = 0.25;
@@ -132,6 +138,13 @@ export type BeamRoom = {
    * the notch's wall.
    */
   outline?: readonly BeamWall[] | null;
+  /**
+   * Pillars of a scanned room that stop a beam (slice 46): one that meets a
+   * pillar before the floor, the ceiling or a wall ends on its face. Null or
+   * left out when pillars do not block beams (the venue hidden, or the
+   * 3D view's "Pillars block beams" off).
+   */
+  pillars?: readonly DrawnPillar[] | null;
 };
 
 /**
@@ -260,6 +273,10 @@ function surfaceUnder(
  *
  * As `beamThrow`, the answer is always a positive, finite number. Given a
  * `surface`, it is filled in with what the beam landed on.
+ *
+ * With `room.pillars`, a pillar nearer than all of those ends it (slice 46):
+ * the surface is then the pillar's face where the beam meets it (for a round
+ * one, the plane touching it there), and `pillarHit`, given, says which.
  */
 export function beamLanding(
   x: number,
@@ -269,6 +286,7 @@ export function beamLanding(
   room: BeamRoom,
   longest: number,
   surface?: BeamSurface,
+  pillarHit?: PillarHit,
 ): number {
   let reach = beamThrow(y, direction.y, room.ceilingY, longest);
   const walls = room.walls;
@@ -284,8 +302,20 @@ export function beamLanding(
       toWall(z, direction.z, walls.zMin, walls.zMax),
     );
   }
+  const hit = pillarHit ?? LANDING_PILLAR;
+  reach = firstPillarHit(x, y, z, direction, reach, room.pillars, hit);
   reach = Math.max(SHORTEST_THROW, reach);
-  if (surface) surfaceUnder(surface, x, y, z, direction, reach, room, wall);
+  if (hit.pillar && surface) {
+    // The pillar's face where the beam meets it, as a plane through that point.
+    surface.x = hit.nx;
+    surface.y = hit.ny;
+    surface.z = hit.nz;
+    surface.d = hit.nx * (x + direction.x * hit.distance)
+      + hit.ny * (y + direction.y * hit.distance)
+      + hit.nz * (z + direction.z * hit.distance);
+  } else if (surface) {
+    surfaceUnder(surface, x, y, z, direction, reach, room, wall);
+  }
   return reach;
 }
 
