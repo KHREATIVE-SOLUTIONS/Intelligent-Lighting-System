@@ -90,6 +90,57 @@ describe('GroupDimmerPanel', () => {
     expect(start.mock.calls[0][0]).toMatchObject({ group: 'Spots', effect: 'odd_even', split: 'inside_outside' });
   });
 
+  it('offers a chase with direction, speed in beats, width, fade, blocks and wings, and starts it', async () => {
+    status.mockResolvedValue({ ...running, effects: [] });
+    start.mockResolvedValue(running);
+    render(<GroupDimmerPanel />);
+    await screen.findByRole('button', { name: 'Start beat bump' });
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Effect' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Chase' }));
+    // The bump's own settings go; the chase's come in.
+    expect(screen.queryByLabelText('Decay ms')).toBeNull();
+    expect(screen.queryByText('Downbeat only')).toBeNull();
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Direction' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Bounce' }));
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Speed' }));
+    fireEvent.click(await screen.findByRole('option', { name: '1/2 beat' }));
+    fireEvent.change(screen.getByLabelText('Width'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Fade'), { target: { value: '0.25' } });
+    fireEvent.change(screen.getByLabelText('Blocks'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Wings'), { target: { value: '2' } });
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Start chase' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Start chase' }));
+    await waitFor(() => expect(start).toHaveBeenCalled());
+    expect(start.mock.calls[0][0]).toEqual({
+      group: 'Spots', effect: 'chase', order_mode: 'selection', direction: 'bounce',
+      speed_beats: 0.5, width: 2, fade: 0.25, blocks: 2, wings: 2,
+    });
+  });
+
+  it('shows a running chase, its steps in selection order, the flash limit, and no hit buttons', async () => {
+    status.mockResolvedValue({
+      ...running,
+      effects: [{
+        ...running.effects[0], effect: 'chase', stride_beats: null, direction: 'forward', speed_beats: 0.25,
+        width: 1, fade: 0, blocks: 1, wings: 2, slots: [['rf7', 'rf9'], ['rf2']],
+        step_beats_in_use: 0.5, flash_limit_multiplier: 2,
+      }],
+    });
+    render(<GroupDimmerPanel />);
+    const active = await screen.findByTestId('group-dimmer-active');
+    expect(active.textContent).toContain('chase (forward) on Spots');
+    expect(active.textContent).toContain('1/4 beat per step');
+    expect(active.textContent).toContain('2 wings');
+    expect(active.textContent).toContain('steps every 1/2 beat (flash limit)');
+    const steps = Array.from(active.querySelectorAll('[data-slot]')).map((el) => el.textContent);
+    expect(steps).toEqual(['1. rf7 + rf9', '2. rf2']);
+    // A configure-and-observe card: the show is automated.
+    const names = screen.getAllByRole('button').map((b) => b.textContent ?? '');
+    expect(names.filter((n) => /\bhit\b|flash|bump now/i.test(n))).toEqual([]);
+  });
+
   it('tags each fixture of a running odd/even with its side, in selection order', async () => {
     status.mockResolvedValue({
       ...running,

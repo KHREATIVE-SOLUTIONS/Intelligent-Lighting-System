@@ -1380,10 +1380,29 @@ export interface GroupDimmerEffect {
   split?: GroupDimmerSplit;
   // odd_even only: side A hits beats 1 and 3, side B beats 2 and 4.
   sides?: { a: string[]; b: string[] };
+  // chase only (D3).
+  direction?: GroupDimmerDirection;
+  speed_beats?: GroupDimmerSpeed;
+  width?: number;
+  fade?: number;
+  blocks?: number;
+  wings?: number;
+  phase_deg?: number;
+  high?: number;
+  low?: number;
+  slots?: string[][];
+  period_steps?: number;
+  step?: number | null;
+  step_beats_in_use?: number | null;
+  flash_limit_multiplier?: number | null;
+  lit?: string[];
 }
 
-export type GroupDimmerEffectName = 'beat_bump' | 'odd_even';
+export type GroupDimmerEffectName = 'beat_bump' | 'odd_even' | 'chase';
 export type GroupDimmerSplit = 'odd_even' | 'left_right' | 'inside_outside';
+export type GroupDimmerDirection = 'forward' | 'reverse' | 'bounce' | 'centre_out' | 'random';
+/** Beats per step. Always tied to the beat, never a fixed rate. */
+export type GroupDimmerSpeed = 0.25 | 0.5 | 1 | 2 | 4;
 
 export interface GroupDimmerStatus {
   effects: GroupDimmerEffect[];
@@ -1391,6 +1410,8 @@ export interface GroupDimmerStatus {
   available_effects: string[];
   order_modes?: GroupDimmerOrderMode[];
   splits?: GroupDimmerSplit[];
+  directions?: GroupDimmerDirection[];
+  speeds?: GroupDimmerSpeed[];
   groups?: Record<string, string[]>;
 }
 
@@ -1404,6 +1425,15 @@ export interface GroupDimmerStartRequest {
   seed?: number;
   floor?: number;
   split?: GroupDimmerSplit;
+  direction?: GroupDimmerDirection;
+  speed_beats?: GroupDimmerSpeed;
+  width?: number;
+  fade?: number;
+  blocks?: number;
+  wings?: number;
+  phase_deg?: number;
+  high?: number;
+  low?: number;
 }
 
 export const groupDimmerApi = {
