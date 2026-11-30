@@ -151,6 +151,38 @@ class TestGroupDimmerApi:
         assert not live_engine.group_dimmers.active
 
     @pytest.mark.asyncio
+    async def test_start_a_wave_with_its_settings(self, client: AsyncClient, db_session, live_engine):
+        rig, ids = await three_spots(db_session)
+        live_engine.set_fixture_manager(await build_manager_for_rig_id(db_session, rig.id))
+        picked = [ids[2], ids[0], ids[1]]
+
+        response = await client.post(BASE + "/start", json={
+            "group": "Spots", "fixture_ids": picked, "effect": "wave", "shape": "pulse", "duty": 0.4,
+            "cycle_beats": 8, "spread_deg": 360, "direction": "reverse", "save_order": False,
+        })
+        assert response.status_code == 200, response.text
+        effect = response.json()["effects"][0]
+        assert effect["effect"] == "wave" and effect["shape"] == "pulse" and effect["duty"] == 0.4
+        assert effect["cycle_beats"] == 8.0 and effect["spread_deg"] == 360.0
+        assert effect["high"] == 1.0 and effect["low"] == 0.0 and effect["stride_beats"] is None
+        # Selection order, reversed by the direction: the last picked leads.
+        assert effect["slots"] == [[fid] for fid in picked]
+        assert effect["slot_phase_deg"] == [240.0, 120.0, 0.0]
+
+        status = (await client.get(BASE)).json()
+        assert "wave" in status["available_effects"]
+        assert status["shapes"] == ["sine", "saw", "ramp", "square", "pulse"]
+        assert status["wave_speeds"] == [0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
+        assert status["wave_directions"] == ["forward", "reverse", "bounce"]
+        bad = {"group": "Spots", "fixture_ids": picked, "effect": "wave", "save_order": False}
+        assert (await client.post(BASE + "/start", json={**bad, "shape": "zigzag"})).status_code == 400
+        assert (await client.post(BASE + "/start", json={**bad, "cycle_beats": 3})).status_code == 400
+        assert (await client.post(BASE + "/start", json={**bad, "direction": "centre_out"})).status_code == 400
+        assert (await client.post(BASE + "/start", json={**bad, "duty": 1.0})).status_code == 422
+        await client.post(BASE + "/stop", json={})
+        assert not live_engine.group_dimmers.active
+
+    @pytest.mark.asyncio
     async def test_tap_tempo(self, client: AsyncClient, live_engine):
         first = (await client.post(BASE + "/tap")).json()
         assert first["tap_bpm"] is None
@@ -165,7 +197,7 @@ class TestGroupDimmerApi:
 
         assert (await client.post(BASE + "/start", json={"group": "Nope"})).status_code == 404
         assert (await client.post(BASE + "/start", json={"group": "Spots", "fixture_ids": ["rf999999"]})).status_code == 400
-        assert (await client.post(BASE + "/start", json={"group": "Spots", "effect": "wave"})).status_code == 400
+        assert (await client.post(BASE + "/start", json={"group": "Spots", "effect": "lightning"})).status_code == 400
         assert (await client.post(BASE + "/start", json={"group": "Spots", "order_mode": "by_id"})).status_code == 400
         assert (await client.post(BASE + "/start", json={"group": "Spots", "decay_ms": 5})).status_code == 422
         assert not live_engine.group_dimmers.active

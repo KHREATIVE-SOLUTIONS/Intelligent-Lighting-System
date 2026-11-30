@@ -468,7 +468,14 @@ class GroupDimmerStart(BaseModel):
     blocks: int = Field(1, ge=1, le=64)
     wings: int = Field(1, ge=1, le=16)
     phase_deg: float = Field(0.0, ge=0.0, le=360.0)
-    # The chase's high and low, MA style. Given, they replace level and floor.
+    # wave only (D4): sine, saw, ramp, square or pulse; direction is forward,
+    # reverse or bounce; blocks and wings as for the chase.
+    shape: str = "sine"
+    cycle_beats: float = 1.0  # beats per cycle: 0.25, 0.5, 1, 2, 4 or 8
+    spread_deg: float = Field(360.0, ge=0.0, le=3600.0)  # 360 rolls the wave once across the selection
+    duty: float = Field(0.25, ge=0.05, le=0.95)  # pulse only
+    groups: int = Field(0, ge=0, le=64)  # repeat the spread every N slots; 0 is off
+    # The chase's and the wave's high and low, MA style. Given, they replace level and floor.
     high: Optional[float] = Field(None, ge=0.0, le=1.0)
     low: Optional[float] = Field(None, ge=0.0, le=1.0)
     # Keep a given selection as the group's order, on the live rig as well.
@@ -537,6 +544,8 @@ async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: Async
         beat_source=body.beat_source, split=body.split,
         direction=body.direction, speed_beats=body.speed_beats, width=body.width, fade=body.fade,
         blocks=body.blocks, wings=body.wings, phase_deg=body.phase_deg,
+        shape=body.shape, cycle_beats=body.cycle_beats, spread_deg=body.spread_deg, duty=body.duty,
+        groups=body.groups,
     )
     try:
         bump = engine.group_dimmers.start(name, selection, settings, positions=known)
