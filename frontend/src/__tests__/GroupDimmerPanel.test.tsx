@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
 const status = vi.fn();
 const start = vi.fn();
@@ -42,6 +42,7 @@ const running = {
 };
 
 describe('GroupDimmerPanel', () => {
+  afterEach(() => cleanup());
   beforeEach(() => {
     status.mockReset();
     start.mockReset();
