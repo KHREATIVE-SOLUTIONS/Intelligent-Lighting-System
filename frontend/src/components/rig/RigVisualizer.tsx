@@ -34,6 +34,10 @@ import { beamMouth, beamTube, createBeamMaterial, shapeBeam } from './previs/bea
 import { buildBeamProfile, buildChannelMap, createBeamState, isPositionUnconfirmed, readBeamState } from './previs/beamState';
 import { beamDirection, beamLanding, hangBeam } from './previs/beamThrow';
 import type { BeamRoom, BeamSurface, BeamVector } from './previs/beamThrow';
+import { createPillarHit } from './previs/pillarOcclusion';
+import type { PillarHit } from './previs/pillarOcclusion';
+import { scanPillars } from './previs/pillars';
+import PillarBeamsToggle from './previs/PillarBeamsToggle';
 import { ClubRoom } from './previs/ClubRoom';
 import { BeatClockTicker, Crowd, PlacedCrowd } from './previs/Crowd';
 import { DJBooth } from './previs/DJBooth';
@@ -206,7 +210,10 @@ const Fixture3D = memo(function Fixture3D({
   showLabel,
   debugBuffer,
   debug,
+  pillarBlocked,
 }: {
+  /** Ids of fixtures whose drawn beam a pillar stops (slice 46), for the readout. Written only when one changes. */
+  pillarBlocked: MutableRefObject<Set<number>>;
   fixture: RigFixture;
   /** The frames the engine outputs, read in the frame loop. Never written. */
   feed: MutableRefObject<OutputFeed>;
@@ -303,6 +310,18 @@ const Fixture3D = memo(function Fixture3D({
   // drawn beam ends and what the spot light's range is measured from.
   const beamPointing = useRef<BeamVector>({ x: 0, y: -1, z: 0 });
   const beamSurface = useRef<BeamSurface>({ x: 0, y: 0, z: 0, d: 0 });
+  // What the landing was last worked out from, and what it came to (slice 46).
+  // `reach` below 0 is "never worked out".
+  const landing = useRef<{
+    reach: number; tilt: number; pan: number; room: BeamRoom | null; fixture: RigFixture | null;
+    mount: FixtureMount | null; hit: PillarHit; blocked: boolean;
+  }>({ reach: -1, tilt: 0, pan: 0, room: null, fixture: null, mount: null, hit: createPillarHit(), blocked: false });
+  // Out of the readout's count once it is gone.
+  useEffect(() => {
+    const blocked = pillarBlocked.current;
+    const id = fixture.id;
+    return () => { blocked.delete(id); };
+  }, [pillarBlocked, fixture.id]);
   const mouth = useMemo(() => beamMouth(modelKind), [modelKind]);
   // One beam material for the life of the fixture, shaped in the frame loop.
   const beamMaterial = useMemo(() => createBeamMaterial(), []);
@@ -528,23 +547,50 @@ const Fixture3D = memo(function Fixture3D({
     // for every fixture, with or without a spot light, from the head group
     // itself: this frame's pan and tilt, the ones the beam is drawn with. A
     // fixture that cannot move stays at 0.
+    //
+    // Slice 46: worked out again only when the head has turned, or the
+    // fixture, its mount or the room (its walls, or the pillars that stop
+    // beams) is not the one it was last worked out for. A head holding still
+    // costs nothing, however many pillars the room has.
     const head = headRef.current;
-    const reach = beamLanding(
-      fixture.position_x,
-      sourceY,
-      fixture.position_z,
-      // In the fixture's own frame first, then turned by how it is hung: the
-      // same nest of turns the groups below are drawn with.
-      hangBeam(
-        beamDirection(head ? head.rotation.x : 0, head ? head.rotation.y : 0, lensUp, beamPointing.current),
-        hangRx,
-        hangRz,
-        bodyYawRad
-      ),
-      room,
-      longestThrow,
-      beamSurface.current
-    );
+    const tiltNow = head ? head.rotation.x : 0;
+    const panNow = head ? head.rotation.y : 0;
+    const landed = landing.current;
+    if (
+      landed.reach < 0 || landed.tilt !== tiltNow || landed.pan !== panNow
+      || landed.room !== room || landed.fixture !== fixture || landed.mount !== mount
+    ) {
+      landed.reach = beamLanding(
+        fixture.position_x,
+        sourceY,
+        fixture.position_z,
+        // In the fixture's own frame first, then turned by how it is hung: the
+        // same nest of turns the groups below are drawn with.
+        hangBeam(
+          beamDirection(tiltNow, panNow, lensUp, beamPointing.current),
+          hangRx,
+          hangRz,
+          bodyYawRad
+        ),
+        room,
+        longestThrow,
+        beamSurface.current,
+        landed.hit
+      );
+      landed.tilt = tiltNow;
+      landed.pan = panNow;
+      landed.room = room;
+      landed.fixture = fixture;
+      landed.mount = mount;
+    }
+    const reach = landed.reach;
+    // Counted for the readout only while the beam is drawn: a dark beam blocks nothing.
+    const blockedNow = landed.hit.pillar !== null && volumetricIntensity >= BEAM_VISIBLE_FROM;
+    if (blockedNow !== landed.blocked) {
+      landed.blocked = blockedNow;
+      if (blockedNow) pillarBlocked.current.add(fixture.id);
+      else pillarBlocked.current.delete(fixture.id);
+    }
     // Shaped here and not in the beam's own frame callback: that one runs
     // before this, so it would draw the beam with last frame's length on this
     // frame's head, and its end would trail its pool as the head moves.
@@ -902,8 +948,14 @@ function Scene({
   scanLook = null,
   scanLookOpacity,
   scanLookPointSize,
+  pillarsBlock = true,
+  pillarBlocked,
 }: {
   rig: Rig;
+  /** "Pillars block beams" (slice 46): a beam ends on the first pillar in its way. */
+  pillarsBlock?: boolean;
+  /** Ids of fixtures whose drawn beam a pillar stops, written by the fixtures for the readout. */
+  pillarBlocked: MutableRefObject<Set<number>>;
   /** The applied scan as it looks, while the Scanned room toggle is on and it has loaded; else null. */
   scanLook?: ScannedRoomModel | null;
   /** Its opacity, read in the frame loop. */
@@ -1086,7 +1138,18 @@ function Scene({
   const longestThrow = useMemo(() => roomSpan(venue.layout), [venue.layout]);
   // With the venue hidden no walls are drawn, so none stops a beam. In a room
   // that is not a box a beam ends on the outline's walls, not on the box.
-  const room = useMemo(() => beamRoom(venue.layout, showVenue, venue.outlineWalls), [venue, showVenue]);
+  // Slice 46: and with "Pillars block beams" on, a beam ends on the first
+  // pillar in its way. Pillars are drawn with the venue, so with it hidden
+  // they stop nothing, as the walls do not. Keyed on the shell, not the rig:
+  // a fixture moved makes a new rig but the same pillars.
+  const pillars = useMemo(() => scanPillars(rig.room_shell), [rig.room_shell]);
+  const blocking = showVenue && pillarsBlock && pillars.length > 0 ? pillars : null;
+  const room = useMemo(
+    () => ({ ...beamRoom(venue.layout, showVenue, venue.outlineWalls), pillars: blocking }),
+    [venue, showVenue, blocking],
+  );
+  // A new room is a new landing for every fixture on its next frame, and each
+  // takes itself in or out of `pillarBlocked` then; one unmounted takes itself out.
 
   // Empty the beam debug buffer when the rig changes. It is keyed by fixture
   // id and nothing ever removed an entry, so after the Demo rig chooser went
@@ -1187,6 +1250,7 @@ function Scene({
           showLabel={showLabels}
           debugBuffer={debugBuffer}
           debug={debug}
+          pillarBlocked={pillarBlocked}
         />
       ))}
 
@@ -1402,6 +1466,10 @@ export default function RigVisualizer() {
   const outputFeed = useRef<OutputFeed>(createOutputFeed());
   // The beam debug table. Off, no fixture writes a row for it.
   const [showDebug, setShowDebug] = useState(false);
+  // "Pillars block beams" (slice 46): on until the operator turns it off. The
+  // fixtures write which beams a pillar stops into the ref; the readout polls it.
+  const [pillarsBlock, setPillarsBlock] = useState(true);
+  const pillarBlocked = useRef<Set<number>>(new Set());
   const isDemo = !id; // No rig ID = demo mode
   // The rig's stage plot, on the floor once it is calibrated (docs/STAGE_PLOT.md). The demo rig has none to ask for.
   const stagePlot = useStagePlot3d(isDemo ? null : Number(id), rig?.stage_width ?? 10, rig?.stage_depth ?? 8);
@@ -1712,6 +1780,7 @@ export default function RigVisualizer() {
     [moveMode, isDemo, selectedId, snapOn, moveFixture]
   );
   const canSnap = useMemo(() => snapLines(rig?.room_shell).length > 0, [rig?.room_shell]);
+  const pillarCount = useMemo(() => scanPillars(rig?.room_shell).length, [rig?.room_shell]);
 
   if (loading) {
     return <Typography>Loading visualizer...</Typography>;
@@ -1810,6 +1879,13 @@ export default function RigVisualizer() {
           pointSize={scanLook.pointSize}
           onPointSize={scanLook.setPointSize}
         />
+        <PillarBeamsToggle
+          pillarCount={pillarCount}
+          venueShown={showVenue}
+          on={pillarsBlock}
+          onChange={setPillarsBlock}
+          blocked={pillarBlocked}
+        />
         {/* The rig on screen, written out for a desk or a visualiser. */}
         {isDemo ? (
           rig.venue && demoPresets.some((d) => d.name === rig.venue) && (
@@ -1904,6 +1980,8 @@ export default function RigVisualizer() {
             scanLook={scanLook.model}
             scanLookOpacity={scanLook.opacityRef}
             scanLookPointSize={scanLook.pointSizeRef}
+            pillarsBlock={pillarsBlock}
+            pillarBlocked={pillarBlocked}
           />
         </Canvas>
       </Box>
