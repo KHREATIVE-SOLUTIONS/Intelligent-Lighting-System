@@ -1081,6 +1081,161 @@ def find_overhead(
 
 
 # ---------------------------------------------------------------------------
+# 7b. Pillars (slice 45)
+# ---------------------------------------------------------------------------
+#
+# A column standing in the room: one compact group of upright faces, clear of
+# every wall, that runs from near the floor to near the ceiling. Conservative:
+# a group that is not clearly round or clearly a box, that misses part of the
+# height, or that comes near a wall, is not a pillar, and nothing is added.
+
+PILLAR_CELL = 0.1               # plan grid; pillars are small, so finer than the room's
+PILLAR_MIN_ACROSS = 0.2
+PILLAR_MAX_ACROSS = 1.5
+PILLAR_MAX_ASPECT = 3.0         # a box pillar's long side over its short one
+PILLAR_WALL_CLEARANCE = 0.3     # every point of it this far from every wall
+PILLAR_BIN = 0.25               # height bins
+PILLAR_EDGE = 0.15              # left out at the floor and the ceiling
+PILLAR_MIN_SPAN_SHARE = 0.85    # of the height bins between them that must hold some of it
+PILLAR_END_REACH = 0.5          # its lowest and highest points within this of the floor and ceiling
+PILLAR_MIN_POINTS = 60
+PILLAR_MIN_DENSITY = 30.0       # points per m2 of surface; sparser, pillars are not looked for
+PILLAR_ROUND_STRAY = 0.08       # rms off the circle, as a share of the radius
+PILLAR_BOX_STRAY = 0.04         # rms off the box's sides, metres
+PILLAR_SIDE_SHARE = 0.04        # of its points each side of a box must have
+PILLAR_ROUND_SECTORS = 12
+PILLAR_ROUND_MIN_SECTORS = 9
+PILLAR_MAX = 20
+PILLAR_MASK_MARGIN = 0.15       # round a pillar, left out of what is looked at overhead
+
+
+def _wall_clear(x: np.ndarray, z: np.ndarray, room: Dict[str, float], outline: Optional[np.ndarray],
+                clear: float) -> np.ndarray:
+    if outline is not None:
+        return clear_of_outline(x, z, outline, clear)
+    return ((x - room["x_min"] > clear) & (room["x_max"] - x > clear)
+            & (z - room["z_min"] > clear) & (room["z_max"] - z > clear))
+
+
+def _fit_pillar_circle(px: np.ndarray, pz: np.ndarray) -> Optional[Dict[str, float]]:
+    a = np.stack([2 * px, 2 * pz, np.ones_like(px)], axis=1)
+    try:
+        (cx, cz, c), *_ = np.linalg.lstsq(a, px * px + pz * pz, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    squared = c + cx * cx + cz * cz
+    if squared <= 0:
+        return None
+    radius = math.sqrt(squared)
+    off = np.hypot(px - cx, pz - cz)
+    angles = np.arctan2(pz - cz, px - cx)
+    sectors = len(np.unique(np.floor((angles + math.pi) / (2 * math.pi) * PILLAR_ROUND_SECTORS).astype(int)
+                            % PILLAR_ROUND_SECTORS))
+    return {"center_x": float(cx), "center_z": float(cz), "radius": radius,
+            "stray": float(np.sqrt(np.mean((off - radius) ** 2))), "sectors": sectors}
+
+
+def _fit_pillar_box(px: np.ndarray, pz: np.ndarray) -> Dict[str, float]:
+    """The smallest box round the points at any heading, and how closely they keep to its sides."""
+    best: Optional[Tuple[float, int]] = None
+    for degrees in range(90):
+        t = math.radians(degrees)
+        u, v = px * math.cos(t) + pz * math.sin(t), -px * math.sin(t) + pz * math.cos(t)
+        area = float(np.ptp(u) * np.ptp(v))
+        if best is None or area < best[0] - 1e-9:
+            best = (area, degrees)
+    degrees = best[1]
+    t = math.radians(degrees)
+    u, v = px * math.cos(t) + pz * math.sin(t), -px * math.sin(t) + pz * math.cos(t)
+    sides = [u - u.min(), u.max() - u, v - v.min(), v.max() - v]
+    off = np.minimum.reduce(sides)
+    shares = [float(np.mean(side <= 0.05)) for side in sides]
+    width, depth = float(np.ptp(u)), float(np.ptp(v))
+    uc, vc = (u.min() + u.max()) / 2.0, (v.min() + v.max()) / 2.0
+    if degrees > 45:
+        # Kept within 45 degrees of square: the width then runs along the other side.
+        degrees -= 90
+        width, depth = depth, width
+    return {
+        "center_x": float(uc * math.cos(t) - vc * math.sin(t)),
+        "center_z": float(uc * math.sin(t) + vc * math.cos(t)),
+        "width": width, "depth": depth, "heading": float(degrees),
+        "stray": float(np.sqrt(np.mean(off ** 2))), "least_side_share": min(shares),
+    }
+
+
+def find_pillars(
+    points: np.ndarray, normals: Optional[np.ndarray], room: Dict[str, float], ceiling: float, density: float,
+    outline: Optional[np.ndarray] = None,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """(the pillars found, whether they were looked for at all). Room-aligned, not yet centred.
+
+    Each is {shape, center_x, center_z, radius or width, depth and heading,
+    across, mask}: `mask` is how far round its middle its points reach on the
+    plan, for leaving them out of what is looked at overhead.
+    """
+    if density < PILLAR_MIN_DENSITY or ceiling < 1.8:
+        return [], False
+    y = points[:, 1]
+    upright = (y > PILLAR_EDGE) & (y < ceiling - PILLAR_EDGE)
+    if normals is not None:
+        upright &= np.abs(normals[:, 1]) < 0.3
+    near = points[upright]
+    if len(near) < PILLAR_MIN_POINTS:
+        return [], True
+    bins = np.arange(PILLAR_EDGE, ceiling - PILLAR_EDGE + 1e-9, PILLAR_BIN)
+    found: List[Dict[str, Any]] = []
+    # Whole components first, walls included: a column built into a wall joins the wall's group and is too big.
+    for patch in _patches(near, _grid(near, (room["x_min"], room["z_min"]), PILLAR_CELL)):
+        group = patch["points"]
+        if len(group) < PILLAR_MIN_POINTS or patch["cells"] > 4 * (PILLAR_MAX_ACROSS / PILLAR_CELL + 2) ** 2:
+            continue
+        px, py, pz = group[:, 0], group[:, 1], group[:, 2]
+        if max(np.ptp(px), np.ptp(pz)) > PILLAR_MAX_ACROSS * 1.5 or min(np.ptp(px), np.ptp(pz)) < PILLAR_MIN_ACROSS * 0.7:
+            continue
+        if not bool(np.all(_wall_clear(px, pz, room, outline, PILLAR_WALL_CLEARANCE))):
+            continue
+        # From the floor to the ceiling, with no long gap: a speaker under a truss leaves one.
+        counts, _ = np.histogram(py, bins=bins)
+        if len(counts) == 0 or np.mean(counts >= 3) < PILLAR_MIN_SPAN_SHARE:
+            continue
+        if py.min() > PILLAR_END_REACH or py.max() < ceiling - PILLAR_END_REACH:
+            continue
+        circle = _fit_pillar_circle(px, pz)
+        box = _fit_pillar_box(px, pz)
+        pillar: Optional[Dict[str, Any]] = None
+        if (circle is not None and circle["stray"] <= PILLAR_ROUND_STRAY * circle["radius"]
+                and box["stray"] > 1.5 * circle["stray"] and circle["sectors"] >= PILLAR_ROUND_MIN_SECTORS
+                and PILLAR_MIN_ACROSS <= 2 * circle["radius"] <= PILLAR_MAX_ACROSS):
+            pillar = {"shape": "round", "center_x": circle["center_x"], "center_z": circle["center_z"],
+                      "radius": circle["radius"], "across": 2 * circle["radius"], "mask": circle["radius"]}
+        elif (box["stray"] <= PILLAR_BOX_STRAY and box["least_side_share"] >= PILLAR_SIDE_SHARE
+              and PILLAR_MIN_ACROSS <= min(box["width"], box["depth"])
+              and max(box["width"], box["depth"]) <= PILLAR_MAX_ACROSS
+              and max(box["width"], box["depth"]) <= PILLAR_MAX_ASPECT * min(box["width"], box["depth"])):
+            heading = box["heading"] if abs(box["heading"]) >= 2 else 0.0
+            pillar = {"shape": "box", "center_x": box["center_x"], "center_z": box["center_z"],
+                      "width": box["width"], "depth": box["depth"], "heading": heading,
+                      "across": max(box["width"], box["depth"]),
+                      "mask": math.hypot(box["width"], box["depth"]) / 2.0}
+        if pillar is not None:
+            found.append(pillar)
+    if len(found) > PILLAR_MAX:
+        # Many "pillars" is a scan of something else (a forest of stands, a colonnade of noise): none.
+        return [], True
+    return found, True
+
+
+def outside_pillars(points: np.ndarray, pillars: List[Dict[str, Any]]) -> np.ndarray:
+    """Which points are not on or round a pillar, on the plan."""
+    keep = np.ones(len(points), dtype=bool)
+    for pillar in pillars:
+        reach = pillar["mask"] + PILLAR_MASK_MARGIN
+        keep &= np.hypot(points[:, 0] - pillar["center_x"], points[:, 2] - pillar["center_z"]) > reach
+    return keep
+
+
+# ---------------------------------------------------------------------------
 # 8. Which way round
 # ---------------------------------------------------------------------------
 
@@ -1222,7 +1377,11 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
         )
 
     raised = find_raised_areas(points, normals, room, ceiling, density, cell, warnings)
-    bands, other_overhead = find_overhead(points, room, ceiling, density, cell, outline)
+    pillars_found, pillars_looked = find_pillars(points, normals, room, ceiling, density, outline)
+    # A pillar runs up through the overhead levels: left out there, it is not "another object" and
+    # does not join a truss that passes it into one patch.
+    overhead_points = points[outside_pillars(points, pillars_found)] if pillars_found else points
+    bands, other_overhead = find_overhead(overhead_points, room, ceiling, density, cell, outline)
 
     # Centre the plan on the room, then decide which wall is upstage.
     cx, cz = (room["x_min"] + room["x_max"]) / 2.0, (room["z_min"] + room["z_max"]) / 2.0
@@ -1245,6 +1404,8 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
             line["z1"], line["z2"] = line["z1"] - cz, line["z2"] - cz
         for ring in band["rings"]:
             ring["center_x"], ring["center_z"] = ring["center_x"] - cx, ring["center_z"] - cz
+    for pillar in pillars_found:
+        pillar["center_x"], pillar["center_z"] = pillar["center_x"] - cx, pillar["center_z"] - cz
     if outline is not None:
         outline = outline - np.array([cx, cz])
 
@@ -1275,6 +1436,11 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
                 line["x1"], line["z1"], line["x2"], line["z2"] = line["x2"], line["z2"], line["x1"], line["z1"]
         for ring in band["rings"]:
             ring["center_x"], ring["center_z"] = quarter_turn(ring["center_x"], ring["center_z"], turns)
+    for pillar in pillars_found:
+        pillar["center_x"], pillar["center_z"] = quarter_turn(pillar["center_x"], pillar["center_z"], turns)
+        if pillar["shape"] == "box" and turns % 2:
+            # A quarter turn: the side that ran along its heading now runs square to it.
+            pillar["width"], pillar["depth"] = pillar["depth"], pillar["width"]
     outline_points: List[Dict[str, float]] = []
     if outline is not None:
         turned = [quarter_turn(float(x), float(z), turns) for x, z in outline]
@@ -1384,6 +1550,34 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
                 ),
             })
 
+    pillars: List[Dict[str, Any]] = []
+    for pillar in sorted(pillars_found, key=lambda p: (round(p["center_z"], 2), round(p["center_x"], 2))):
+        name = f"Pillar {len(pillars) + 1}"
+        entry: Dict[str, Any] = {"name": name, "shape": pillar["shape"],
+                                 "center_x": _r(pillar["center_x"]), "center_z": _r(pillar["center_z"])}
+        if pillar["shape"] == "round":
+            entry["radius"] = _r(pillar["radius"])
+            looks = f"round, about {2 * pillar['radius']:.2f} m across"
+        else:
+            entry.update({"width": _r(pillar["width"]), "depth": _r(pillar["depth"]),
+                          "heading_deg": _r(pillar["heading"], 1)})
+            looks = f"a box about {pillar['width']:.2f} m by {pillar['depth']:.2f} m" + (
+                f", turned {abs(pillar['heading']):.0f} degrees from the walls" if pillar["heading"] else "")
+        # No height: it reaches the ceiling, and follows the ceiling if the room's height is set by hand.
+        entry.update({
+            "base_height": 0.0, "suggested": True,
+            "basis": (f"scan: upright faces from the floor to the ceiling in one group {looks}, clear of the walls; "
+                      "taken for a pillar"),
+        })
+        pillars.append(entry)
+        assumptions.append(
+            f"{name} was read as a pillar ({looks}) at {entry['center_x']:.2f} m across and "
+            f"{entry['center_z']:.2f} m in depth, from the floor to the ceiling. Nothing is moved because of it; "
+            "delete it in Edit Room if it is not a pillar."
+        )
+    if not pillars_looked:
+        assumptions.append("Pillars were not looked for: the scan is too sparse, or the room too low, to tell one.")
+
     counted = f"{len(mesh.vertices):,} points" + (
         "" if mesh.is_point_cloud else f", {len(mesh.faces):,} triangles"
     )
@@ -1408,6 +1602,7 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
         "truss_lines": truss_lines,
         "truss_rings": truss_rings,
         "hanging_bands": hanging_bands,
+        "pillars": pillars,
         "scan": {
             "file": mesh.source_file,
             "format": mesh.format,
