@@ -645,6 +645,7 @@ class EffectsEngine:
         # from the section and energy during playback (dimmer_auto).
         self.auto_dimmer = dimmer_auto.AutoDimmer()
         self._auto_quiet_since: Optional[float] = None
+        self._rebuild_roles: Dict[str, str] = {}
         # How much of the auto layer is on the rig (1) against the look (0),
         # crossed over AUTO_DIMMER_HANDOVER_S; and when the detector last named a drop.
         self._auto_mix: float = 0.0
@@ -1304,6 +1305,8 @@ class EffectsEngine:
             str(f.id): live_roles.role_for(getattr(f, "fixture_type", ""), _is_motion_capable(f), rig_has_beams)
             for f in all_fixtures
         }
+        # D5 runs its effects on the beams and leaves the other roles to this renderer.
+        self._rebuild_roles = roles
         bar_places = live_roles.truss_places([f for f in all_fixtures if roles[str(f.id)] == live_roles.BAR])
         bed_places = live_roles.truss_places([f for f in all_fixtures if roles[str(f.id)] == live_roles.BED])
 
@@ -2682,12 +2685,22 @@ class EffectsEngine:
         return bool(self._clock_locked) or self.auto_dimmer.engaged
 
     def _auto_dimmer_selection(self, manual: Iterable) -> List:
-        """The fixtures the automatic layer runs on: every one but strobes and those a manual effect has."""
+        """The fixtures the automatic layer runs on, less those a manual effect has.
+
+        The beams (live_roles.BEAM: the moving heads that carry the chase).
+        The other roles stay with the look: the washes and pars are the room's
+        steady bed, the bars run their own pattern, and the strobes carry the
+        accents. A rig with no beams gives the layer every fixture but strobes.
+        """
         taken = set(manual)
         ids = group_selection(self.fixtures, "all") or list(self.fixtures.fixtures)
         fixtures = self.fixtures.fixtures
-        return [fid for fid in ids
-                if fid in fixtures and fid not in taken and not is_strobe_fixture(fixtures[fid])]
+        roles = getattr(self, "_rebuild_roles", None) or {}
+        usable = [fid for fid in ids
+                  if fid in fixtures and fid not in taken and not is_strobe_fixture(fixtures[fid])]
+        beams = [fid for fid in usable if roles.get(str(fid)) == live_roles.BEAM]
+        self.auto_dimmer.group_label = "beams" if beams else "all"
+        return beams or usable
 
     def _apply_group_dimmers(self, auto_allowed: bool = False) -> None:
         """Hand each running group dimmer effect its fixtures' intensity.

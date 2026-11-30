@@ -417,6 +417,22 @@ def test_a_manual_group_keeps_its_fixtures_and_the_manual_api_still_works():
     assert engine.group_dimmers.status()["effects"][0]["group"] == "mine"
 
 
+def test_on_a_rig_with_beams_the_layer_runs_the_beams_and_the_other_roles_stay_with_the_look():
+    from app.services.effects import live_roles
+    from app.services.demo.venue_presets import create_venue_rig
+
+    engine = EffectsEngine(EffectsConfig(fps=60.0, auto_mode=True, strobe_enabled=False))
+    manager, _ = create_venue_rig("club_night")
+    engine.set_fixture_manager(manager)
+    _play(engine, 8.0)
+    status = engine.auto_dimmer.status(True)
+    beams = {fid for fid, role in engine._rebuild_roles.items() if role == live_roles.BEAM}
+    assert status["engaged"] and status["group"] == "beams"
+    assert beams and set(status["order"]) == beams
+    # Washes, pars, bars and strobes are not in it: they keep their own roles.
+    assert not any(fid.startswith(("wash_f", "par_", "bar_", "strobe")) for fid in status["order"])
+
+
 def test_switched_off_the_look_keeps_the_intensity():
     engine = _engine(auto_dimmer_effects=False)
     _play(engine, 6.0)

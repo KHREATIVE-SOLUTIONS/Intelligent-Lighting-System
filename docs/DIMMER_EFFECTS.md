@@ -353,7 +353,11 @@ to the console and the previs.
   - An order is only offered when the rig has spread on its axis. One truss row has no front and back.
   - Each new section family takes the next order in turn, never the one on stage, so the order varies
     between sections.
-- **Fixtures.** The layer runs on every fixture except dedicated strobes, which stay with the look.
+- **Fixtures.** The layer runs on the beams, the moving heads that `live_roles` gives the chase.
+  - The other roles stay with the look. Washes and pars are the room's steady bed, the bars run their
+    own pattern, and the strobes carry the accents.
+  - A rig with no beams gives the layer every fixture except strobes. The status names the group:
+    `beams` or `all`.
   - A fixture in an operator-started group belongs to the operator. It is taken out of the automatic
     order, and the manual start, stop and tap API works as before.
 - **Anti-nervous rules:**
@@ -405,14 +409,16 @@ to the console and the previs.
 
   Every fixture the layer leaves dark is byte 0 on the wire.
 - **What changed in other tests:** `test_live_library` measures the look's own intensity frame by frame
-  (its dimmer effects against the one chase), so it now runs with `auto_dimmer_effects=False`. The
-  musical contract (`tests/musical`) and the idle look tests run with D5 on, unchanged.
+  (its dimmer effects against the one chase), so it now runs with `auto_dimmer_effects=False`.
+  Everything else runs with D5 on and unchanged, including the musical contract (`tests/musical`), the
+  idle look, `live_roles`, the accent governor and the drop anticipation tests.
 
 ## How to try it
 
 **D5 automatic:** play music with the engine in auto mode. Nothing has to be set: once the beat locks, the
 top of the Dashboard's "Group Dimmer Effect" card shows what the show picked, such as "Auto: sine wave,
-4 beats a cycle · group all · order centre out", and the previs shows it. A breakdown breathes slowly
+4 beats a cycle · group beams · order centre out", and the previs shows it on the moving heads while the
+washes, pars and bars keep their own looks. A breakdown breathes slowly
 across the rig, a verse or chorus pumps odd/even or chases on the beat, a build's chase speeds up as it
 rises, and after a drop's first few seconds (which are the look's lift) the rig bumps on every
 downbeat under a fast chase. Changes happen on bar lines, and the second chorus looks like the first.

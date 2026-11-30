@@ -453,8 +453,10 @@ class AutoDimmer:
         self.last_section: Optional[str] = None
         self.envelope: Optional[float] = None
         self._envelope_t: Optional[float] = None
-        # Set by the engine: the look has the drop's dip or lift on the rig now.
+        # Set by the engine: the look has the drop's lift on the rig now; and
+        # which fixtures the layer runs on ("beams", or "all" on a rig without).
         self.yielding = False
+        self.group_label = "all"
 
     # --- control ----------------------------------------------------------
 
@@ -573,7 +575,7 @@ class AutoDimmer:
             "bar_energy": round(d.bar_energy, 3) if d.bar_energy is not None else None,
             "build_stage": d.build_stage if d.family == "build" else None,
             "loudness_gain": round(self.gain, 3) if current is not None else None,
-            "group": "all" if current is not None else None,
+            "group": self.group_label if current is not None else None,
             "fixture_count": len(self.selection) if current is not None else 0,
             "effect": current.effect if current is not None else None,
             "description": current.describe() if current is not None else None,
