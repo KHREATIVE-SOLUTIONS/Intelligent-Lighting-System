@@ -122,6 +122,35 @@ class TestGroupDimmerApi:
         assert not live_engine.group_dimmers.active
 
     @pytest.mark.asyncio
+    async def test_start_a_chase_with_its_settings(self, client: AsyncClient, db_session, live_engine):
+        rig, ids = await three_spots(db_session)
+        live_engine.set_fixture_manager(await build_manager_for_rig_id(db_session, rig.id))
+        picked = [ids[2], ids[0], ids[1]]
+
+        response = await client.post(BASE + "/start", json={
+            "group": "Spots", "fixture_ids": picked, "effect": "chase", "direction": "bounce",
+            "speed_beats": 0.5, "width": 2, "fade": 0.25, "blocks": 1, "wings": 1, "high": 0.8,
+            "save_order": False,
+        })
+        assert response.status_code == 200, response.text
+        effect = response.json()["effects"][0]
+        assert effect["effect"] == "chase" and effect["direction"] == "bounce"
+        assert effect["speed_beats"] == 0.5 and effect["width"] == 2 and effect["fade"] == 0.25
+        assert effect["high"] == 0.8 and effect["low"] == 0.0
+        assert effect["slots"] == [[fid] for fid in picked]  # selection order, one fixture a step
+        assert effect["stride_beats"] is None
+
+        status = (await client.get(BASE)).json()
+        assert "chase" in status["available_effects"] and "centre_out" in status["directions"]
+        assert status["speeds"] == [0.25, 0.5, 1.0, 2.0, 4.0]
+        bad = {"group": "Spots", "fixture_ids": picked, "effect": "chase", "save_order": False}
+        assert (await client.post(BASE + "/start", json={**bad, "speed_beats": 3})).status_code == 400
+        assert (await client.post(BASE + "/start", json={**bad, "direction": "zigzag"})).status_code == 400
+        assert (await client.post(BASE + "/start", json={**bad, "width": 0})).status_code == 422
+        await client.post(BASE + "/stop", json={})
+        assert not live_engine.group_dimmers.active
+
+    @pytest.mark.asyncio
     async def test_tap_tempo(self, client: AsyncClient, live_engine):
         first = (await client.post(BASE + "/tap")).json()
         assert first["tap_bpm"] is None

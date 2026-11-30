@@ -460,6 +460,17 @@ class GroupDimmerStart(BaseModel):
     beat_source: str = "auto"
     # odd_even effect only: odd_even, left_right or inside_outside.
     split: str = "odd_even"
+    # chase only (D3): forward, reverse, bounce, centre_out or random.
+    direction: str = "forward"
+    speed_beats: float = 1.0  # beats per step: 0.25, 0.5, 1, 2 or 4
+    width: int = Field(1, ge=1, le=64)
+    fade: float = Field(0.0, ge=0.0, le=1.0)
+    blocks: int = Field(1, ge=1, le=64)
+    wings: int = Field(1, ge=1, le=16)
+    phase_deg: float = Field(0.0, ge=0.0, le=360.0)
+    # The chase's high and low, MA style. Given, they replace level and floor.
+    high: Optional[float] = Field(None, ge=0.0, le=1.0)
+    low: Optional[float] = Field(None, ge=0.0, le=1.0)
     # Keep a given selection as the group's order, on the live rig as well.
     save_order: bool = True
 
@@ -520,8 +531,12 @@ async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: Async
 
     settings = group_dimmer.BumpSettings(
         effect=body.effect, decay_ms=body.decay_ms, downbeat_only=body.downbeat_only,
-        order_mode=body.order_mode, seed=body.seed, floor=body.floor, level=body.level,
+        order_mode=body.order_mode, seed=body.seed,
+        floor=body.floor if body.low is None else body.low,
+        level=body.level if body.high is None else body.high,
         beat_source=body.beat_source, split=body.split,
+        direction=body.direction, speed_beats=body.speed_beats, width=body.width, fade=body.fade,
+        blocks=body.blocks, wings=body.wings, phase_deg=body.phase_deg,
     )
     try:
         bump = engine.group_dimmers.start(name, selection, settings, positions=known)
