@@ -1858,8 +1858,10 @@ texture in the 3D view.** Those apps share a textured OBJ as a zip of an
     `-o`, `-clamp on` and the rest) are left off the name, and names may hold
     spaces;
   - **one texture**: triangles are counted by the image their material names
-    (two materials that share one image count together). The image with the
-    most triangles is used. Where there are several, the summary says so: *"The
+    (two materials that share one image count together), counting only
+    triangles whose three corners have a `vt`. The image with the most is
+    used. If none has a `vt` (faces written `f 1 2 3` or `v//vn`), the plain
+    mesh is kept with a note instead of a room in one texel's colour. Where there are several, the summary says so: *"The
     OBJ has 2 texture images; its display copy uses 'wall.png', which covers
     N of its M triangles. The others take one colour of it."* (One
     GLB primitive carries one image, as in slice 38, so triangles of other
@@ -1875,7 +1877,9 @@ texture in the 3D view.** Those apps share a textured OBJ as a zip of an
 - **Falling back, never failing.** A missing `.mtl`, a missing image, or an
   image that is not a PNG or JPEG is a note in the apply summary (*"The
   texture 'textures/wall.png' the .mtl names is not in the zip; the room is
-  drawn without it."*), and the mesh is then exactly what the bare OBJ gives.
+  drawn without it."*), and the mesh is then exactly what the bare OBJ gives:
+  the material's Kd (often 0.8 grey beside a map) does not stand in for the
+  missing image. Kd colours are used only where no material names a map.
   An image with a PNG header that Pillow cannot read is dropped by
   `fit_texture` with slice 38's note. **The room read from the scan does not
   change**: the shell from a textured zip equals the shell from the same OBJ
@@ -1888,7 +1892,8 @@ texture in the 3D view.** Those apps share a textured OBJ as a zip of an
   needed.
 - **Only from a zip.** The upload route takes one file, and an OBJ sent alone
   has no `.mtl` beside it, so it reads exactly as before (no notes, no
-  colours).
+  colours). Its `vt` lines and materials are not even gathered, so a bare
+  OBJ costs no more memory than before.
 - **Nothing about DMX, Art-Net or fixture positions changes.** No network
   call and no new dependency (numpy; Pillow only where it is installed).
 
@@ -1902,21 +1907,27 @@ the file, `GET /api/rigs/{id}/room-scan/mesh` and open the `.glb` in any glTF
 viewer. Its summary (`room_mesh_info`) says `"textured": true` and the
 `texture_px`.
 
-- **Tests.** Backend: `tests/unit/test_room_scan_obj_texture.py` (17). A
+- **Tests.** Backend: `tests/unit/test_room_scan_obj_texture.py` (19). A
   zipped OBJ+MTL+PNG keeps the image and UVs and its display copy reads
   back with that image and UVs still matching their place in the room through
-  decimation, with glTF v = 1 - vt. The room equals the bare OBJ's. A seam
+  decimation, with glTF v = 1 - vt. The room equals the bare OBJ's, also
+  when every corner has its own `vt` and every point is split. A seam
   gives a point two vertices with the right coordinates. A 4096 x 8 PNG
   comes out 2048 x 4 with the note. The image with the most triangles is
   chosen and said, and two materials sharing an image count together.
-  Fallbacks: a missing image (mesh identical to the bare OBJ, with the
-  note), a GIF, an unreadable PNG, and a missing `.mtl`. An OBJ sent alone is
+  Fallbacks: a missing image with Kd 0.8 (mesh identical to the bare OBJ,
+  no colours, with the note), faces with no `vt`, a GIF, an unreadable PNG,
+  and a missing `.mtl`. An OBJ sent alone is
   unchanged. Kd 1 0.5 0 is linear (1, 0.214, 0) in the mesh and the GLB. A
   white Kd adds no colours. The `map_Kd` options are left off. `parse_mtl`
   is tested, and a Windows path in `map_Kd` is found by the file's name. The
   existing OBJ, zip, GLB and points tests are unchanged.
+  `tests/integration/test_api_room_scan_zip.py` (+1): a two-image OBJ zip
+  applied over HTTP has the "2 texture images" note in `assumptions` and
+  `room_mesh_info` showing `textured` at 16 x 16, and `GET .../room-scan/mesh`
+  serves a GLB carrying the larger image and UVs.
 - **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
-  tests/ -k "scan or room"` 1519 passed (1502 after slice 39, plus the 17
+  tests/ -k "scan or room"` 1522 passed (1502 after slice 39, plus the 20
   new). The full suite was not run. Frontend: not changed, so not run.
   **Nobody has loaded a real Polycam or Scaniverse OBJ zip with it or seen it
   in a browser.**
