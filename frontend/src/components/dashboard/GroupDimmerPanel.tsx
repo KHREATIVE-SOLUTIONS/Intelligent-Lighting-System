@@ -20,6 +20,7 @@ import {
   type GroupDimmerSplit,
   type GroupDimmerStatus,
 } from '../../services/api';
+import AutoDimmerStatusView from './AutoDimmerStatus';
 
 export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
@@ -210,6 +211,7 @@ export default function GroupDimmerPanel() {
 
   return (
     <Box component="div" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+      <AutoDimmerStatusView auto={status?.auto} onToggle={(enabled) => act(groupDimmerApi.setAuto(enabled))} />
       <Box component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="Group" value={chosen} onChange={(e) => setGroup(e.target.value)} sx={{ minWidth: 140 }}>
           {groups.map((name) => (

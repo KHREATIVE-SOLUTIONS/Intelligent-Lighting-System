@@ -1428,6 +1428,45 @@ export interface GroupDimmerStatus {
   wave_speeds?: GroupDimmerCycle[];
   wave_directions?: GroupDimmerDirection[];
   groups?: Record<string, string[]>;
+  /** D5: the effect the show picked by itself from the section and energy. */
+  auto?: GroupDimmerAutoStatus;
+}
+
+export interface GroupDimmerAutoLayer {
+  effect: GroupDimmerEffectName;
+  rate_beats: number;
+  /** After the flash fit; a chase step, wave cycle or bump spacing in beats. */
+  rate_beats_in_use: number | null;
+  flash_limit_multiplier: number | null;
+  high: number;
+  shape: GroupDimmerShape | null;
+  direction: GroupDimmerDirection | null;
+  downbeat_only: boolean | null;
+}
+
+/** D5, read only: what the automatic dimmer layer is running and why. */
+export interface GroupDimmerAutoStatus {
+  enabled: boolean;
+  engaged: boolean;
+  yielding_to_drop: boolean;
+  section: string | null;
+  family: string | null;
+  energy_tier: 'calm' | 'mid' | 'high' | null;
+  bar_energy: number | null;
+  build_stage: number | null;
+  loudness_gain: number | null;
+  group: string | null;
+  fixture_count: number;
+  effect: GroupDimmerEffectName | null;
+  description: string | null;
+  situation: string | null;
+  rate_beats: number | null;
+  order_mode: GroupDimmerOrderMode | null;
+  order: string[];
+  layers: GroupDimmerAutoLayer[];
+  since_bar: number | null;
+  orders_available: GroupDimmerOrderMode[];
+  history: { bar: number; family: string; description: string; order_mode: GroupDimmerOrderMode; reason: string }[];
 }
 
 export interface GroupDimmerStartRequest {
@@ -1463,6 +1502,9 @@ export const groupDimmerApi = {
   stop: async (group?: string): Promise<GroupDimmerStatus> =>
     (await api.post('/effects/group-dimmer/stop', group ? { group } : {})).data,
   tap: async (): Promise<{ tap_bpm: number | null }> => (await api.post('/effects/group-dimmer/tap')).data,
+  /** D5 on or off. A setting, not a cue: the show still picks every effect itself. */
+  setAuto: async (enabled: boolean): Promise<GroupDimmerAutoStatus> =>
+    (await api.post('/effects/group-dimmer/auto', { enabled })).data,
 };
 
 export const proLightingApi = {

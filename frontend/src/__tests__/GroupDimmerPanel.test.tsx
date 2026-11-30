@@ -12,6 +12,7 @@ vi.mock('../services/api', () => ({
     start: (...a: unknown[]) => start(...a),
     stop: (...a: unknown[]) => stop(...a),
     tap: (...a: unknown[]) => tap(...a),
+    setAuto: vi.fn(),
   },
 }));
 
