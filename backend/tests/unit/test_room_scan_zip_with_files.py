@@ -113,6 +113,14 @@ class TestNestedAndRefused:
         with pytest.raises(RoomScanError, match="None of the files sent is a scan this can read"):
             read_scan_files([("scan.zip", write_zip([("inner.zip", write_zip([("m.obj", obj)]))])), ("wall.png", WALL)])
 
+    def test_a_hidden_zip_is_left_alone_as_before(self):
+        # macOS's `._scan.zip` beside the files is not a zip of the scan: named and left alone, never opened.
+        obj, mtl = obj_files()
+        mesh = read_scan_files([("model.obj", obj), ("model.mtl", mtl), ("wall.png", WALL), ("._scan.zip", b"junk")])
+        assert mesh.texture == WALL
+        assert any("'._scan.zip' was sent with the scan and left alone" in note for note in mesh.notes)
+        assert not any("unpacked" in note for note in mesh.notes)
+
     def test_a_damaged_zip_among_the_files_is_refused_by_name(self):
         with pytest.raises(RoomScanError) as raised:
             read_scan_files([("scan.zip", b"PK\x03\x04 not really"), ("wall.png", WALL)])

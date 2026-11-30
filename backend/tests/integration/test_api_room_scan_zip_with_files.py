@@ -70,7 +70,7 @@ class TestZipWithFilesApi:
         body, rig, _ = await applied_copy(client, rig_id, files=upload(
             "hall.zip", write_zip([("hall.gltf", gltf), ("hall.bin", data), ("a/hall.png", TEXTURE), ("b/hall.png", FLOOR)]),
         ))
-        said = body["assumptions"] + body.get("warnings", [])
+        said = body["assumptions"]
         assert any("'hall.png'" in line and "ambiguous" in line and "'a/hall.png' and 'b/hall.png'" in line for line in said)
         assert rig["room_mesh_info"]["textured"] is False
 

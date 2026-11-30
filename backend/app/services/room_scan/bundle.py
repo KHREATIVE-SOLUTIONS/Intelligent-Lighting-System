@@ -542,6 +542,17 @@ class _Files(_Bundle):
         )
 
 
+def _sent_name(raw: Optional[str]) -> str:
+    """A file sent, by its name alone: a browser sends no folder, and a name is never a path here."""
+    return posixpath.basename((raw or "").replace("\\", "/")).strip()
+
+
+def _a_zip_sent(raw: Optional[str]) -> bool:
+    """Whether a file sent is a zip to unpack with the others: named .zip, and not hidden (`._scan.zip`)."""
+    name = _sent_name(raw)
+    return _ending(name) == "zip" and not _junk(name)
+
+
 class _Mixed(_Files):
     """Files sent together with a zip among them (slice 43): the zip unpacked into the same bundle.
 
@@ -569,8 +580,8 @@ class _Mixed(_Files):
         try:
             count = total = 0
             for place, (raw, data) in enumerate(sent):
-                name = posixpath.basename((raw or "").replace("\\", "/")).strip()
-                if _ending(name) != "zip":
+                name = _sent_name(raw)
+                if not _a_zip_sent(raw):
                     count += 1
                     total += len(data)
                     continue
@@ -597,7 +608,7 @@ class _Mixed(_Files):
             raise
 
         for place, (raw, data) in enumerate(sent):
-            name = posixpath.basename((raw or "").replace("\\", "/")).strip()
+            name = _sent_name(raw)
             archive = opened.get(place)
             if archive is not None:
                 self.unpacked.append(name)
@@ -711,7 +722,7 @@ def parse_files(
 
     A zip among them is unpacked into the same bundle (_Mixed, slice 43).
     """
-    if any(_ending(posixpath.basename((name or "").replace("\\", "/")).strip()) == "zip" for name, _ in sent):
+    if any(_a_zip_sent(name) for name, _ in sent):
         mixed = _Mixed(sent, max_bytes, max_entries)
         try:
             mesh = _read_bundle(mixed, None)
