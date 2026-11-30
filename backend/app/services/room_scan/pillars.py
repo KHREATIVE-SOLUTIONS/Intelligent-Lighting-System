@@ -29,12 +29,14 @@ KINDS (a scan applied again, the carry-over of lost names, what a truss
 carries) has rules for raised areas, lines and rings that do not fit a
 pillar, and a pillar record shaped like a ring's would be matched as one.
 
-**A pillar never moves a fixture**, and nothing moves a pillar but a person.
+Nothing moves a pillar but a person, and **adding, changing or deleting a
+pillar never moves a fixture**. Since slice 46 a scan's suggested moves
+(suggest.py) keep a template guess out of a pillar: `clear_of_pillars` here.
 """
 
 import copy
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.room_scan.edit import (
     ADDED_BY_HAND, ANY_ROOM_HEIGHT_MAX_M, BASE_MAX_M, ITEMS_MAX, MOVED_BY_HAND, NAME_BY_HAND, RESIZED_BY_HAND,
@@ -122,6 +124,141 @@ def pillar_top(shell: Optional[Dict[str, Any]], item: Dict[str, Any]) -> Optiona
     room = shell.get("room") if isinstance(shell, dict) and isinstance(shell.get("room"), dict) else {}
     ceiling = room.get("height")
     return float(ceiling) if _number(ceiling) and ceiling > 0 else None
+
+
+# ---------------------------------------------------------------------------
+# Keeping a fixture's suggested place out of a pillar (slice 46)
+# ---------------------------------------------------------------------------
+
+# How far clear of a pillar's face a suggested place is kept: room for a clamp
+# or a stand beside it. The frontend's palette click keeps the same
+# (pillars.ts, PILLAR_CLEARANCE).
+PILLAR_CLEARANCE_M = 0.15
+# A nudge goes this little past the edge, so rounding to the millimetre cannot put it back.
+PAST_EDGE_M = 0.002
+
+
+def usable_pillars(shell: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The stored pillars whose numbers are all there."""
+    if not isinstance(shell, dict):
+        return []
+    return [item for item in (shell.get(KIND) or []) if pillar_shape(item) is not None]
+
+
+def _local(item: Dict[str, Any], x: float, z: float) -> Tuple[float, float, float, float]:
+    """(u, v, cos, sin): a place in a box pillar's own frame, as pillar_points turns it."""
+    radians = math.radians(pillar_heading(item))
+    cos, sin = math.cos(radians), math.sin(radians)
+    dx, dz = x - float(item["center_x"]), z - float(item["center_z"])
+    return dx * cos + dz * sin, -dx * sin + dz * cos, cos, sin
+
+
+def pillar_holding(
+    shell: Optional[Dict[str, Any]], x: float, y: float, z: float, margin: float = PILLAR_CLEARANCE_M,
+) -> Optional[Dict[str, Any]]:
+    """The pillar whose footprint, grown by `margin`, holds (x, z) at height y; None for none.
+
+    A place above a pillar's top or below its base is not in it: a fixture can
+    hang over a short column.
+    """
+    for item in usable_pillars(shell):
+        top = pillar_top(shell, item)
+        if y < pillar_base(item) or (top is not None and y > top):
+            continue
+        if _in_footprint(item, x, z, margin):
+            return item
+    return None
+
+
+def _in_footprint(item: Dict[str, Any], x: float, z: float, margin: float) -> bool:
+    if item["shape"] == "round":
+        return math.hypot(x - float(item["center_x"]), z - float(item["center_z"])) < float(item["radius"]) + margin
+    u, v, _, _ = _local(item, x, z)
+    return abs(u) < float(item["width"]) / 2.0 + margin and abs(v) < float(item["depth"]) / 2.0 + margin
+
+
+def _across_span(item: Dict[str, Any], z: float, margin: float) -> Optional[Tuple[float, float]]:
+    """Where, along X at this depth, the grown footprint is; None if the line misses it."""
+    cx, cz = float(item["center_x"]), float(item["center_z"])
+    if item["shape"] == "round":
+        reach = float(item["radius"]) + margin
+        if abs(z - cz) >= reach:
+            return None
+        half = math.sqrt(reach * reach - (z - cz) ** 2)
+        return cx - half, cx + half
+    # x = cx + s: u = s cos + dz sin, v = -s sin + dz cos, each held inside its half.
+    _, _, cos, sin = _local(item, cx, z)
+    dz = z - cz
+    low, high = -math.inf, math.inf
+    for along, offset, half in ((cos, dz * sin, float(item["width"]) / 2.0 + margin),
+                                (-sin, dz * cos, float(item["depth"]) / 2.0 + margin)):
+        if abs(along) < 1e-12:
+            if abs(offset) >= half:
+                return None
+            continue
+        a, b = (-half - offset) / along, (half - offset) / along
+        low, high = max(low, min(a, b)), min(high, max(a, b))
+    return (cx + low, cx + high) if low < high else None
+
+
+def _nearest_outside(item: Dict[str, Any], x: float, z: float, margin: float) -> Tuple[float, float]:
+    """The nearest place outside one pillar's grown footprint, any way round."""
+    cx, cz = float(item["center_x"]), float(item["center_z"])
+    if item["shape"] == "round":
+        reach = float(item["radius"]) + margin + PAST_EDGE_M
+        away = math.hypot(x - cx, z - cz)
+        if away < 1e-9:
+            return cx, cz + reach
+        return cx + (x - cx) / away * reach, cz + (z - cz) / away * reach
+    u, v, cos, sin = _local(item, x, z)
+    half_u, half_v = float(item["width"]) / 2.0 + margin, float(item["depth"]) / 2.0 + margin
+    if half_u - abs(u) <= half_v - abs(v):
+        u = math.copysign(half_u + PAST_EDGE_M, u if u else 1.0)
+    else:
+        v = math.copysign(half_v + PAST_EDGE_M, v if v else 1.0)
+    return cx + u * cos - v * sin, cz + u * sin + v * cos
+
+
+def clear_of_pillars(
+    shell: Optional[Dict[str, Any]], x: float, y: float, z: float,
+    allowed: Callable[[float, float], bool], margin: float = PILLAR_CLEARANCE_M,
+) -> Optional[Tuple[float, float]]:
+    """A place for a fixture standing inside a pillar: (x, z) outside every pillar, or None for none.
+
+    Slid along X first, at its own depth and height, the nearer way: a row
+    across the room keeps its line and its depth, so the scan's next reading
+    of the row finds it where it would put it and moves nothing. Only where
+    `allowed` (the walls) refuses both ways is the nearest place any way round
+    taken. Pillars standing close together are each stepped past in turn.
+    """
+    def free(px: float, pz: float) -> bool:
+        return pillar_holding(shell, px, y, pz, margin) is None and allowed(px, pz)
+
+    holding = pillar_holding(shell, x, y, z, margin)
+    if holding is None:
+        return None
+    tries: List[Tuple[float, float]] = []
+    for sense in (-1.0, 1.0):
+        px = x
+        for _ in range(8):
+            item = pillar_holding(shell, px, y, z, margin)
+            if item is None:
+                break
+            span = _across_span(item, z, margin)
+            if span is None:
+                break
+            px = (span[0] - PAST_EDGE_M) if sense < 0 else (span[1] + PAST_EDGE_M)
+        if free(px, z):
+            tries.append((px, z))
+    if tries:
+        return min(tries, key=lambda spot: abs(spot[0] - x))
+    px, pz = x, z
+    for _ in range(8):
+        item = pillar_holding(shell, px, y, pz, margin)
+        if item is None:
+            break
+        px, pz = _nearest_outside(item, px, pz, margin)
+    return (px, pz) if free(px, pz) else None
 
 
 def _ceiling(shell: Dict[str, Any]) -> Optional[float]:

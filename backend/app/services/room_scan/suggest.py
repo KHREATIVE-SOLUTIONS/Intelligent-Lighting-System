@@ -63,6 +63,7 @@ from app.services.venue_import.apply import SOURCE_TEMPLATE, is_unconfirmed, pos
 from .carry import _swung, _wrap_heading
 from .edit import area_heading
 from .extract import clear_of_outline, inside_outline, outline_area
+from .pillars import PILLAR_CLEARANCE_M, clear_of_pillars, pillar_holding, pillar_name, usable_pillars
 
 # Added to a moved fixture's tags, so a guess that a scan has shifted can be
 # told from one straight off the template.
@@ -790,4 +791,87 @@ def suggest_positions(fixtures: Sequence[Any], shell: Optional[Dict[str, Any]]) 
                 to_position=to,
                 reason=reason,
             ))
+    moves = _keep_clear_of_pillars(shell, candidates, moves, half_width, half_depth, outline, notes)
     return moves, notes
+
+
+def _keep_clear_of_pillars(
+    shell: Dict[str, Any], candidates: Sequence[Any], moves: List[SuggestedMove],
+    half_width: float, half_depth: float, outline: Optional[np.ndarray], notes: List[str],
+) -> List[SuggestedMove]:
+    """Slice 46: no guess a scan places is left standing inside a pillar.
+
+    Asked of every fixture a scan may move, where its move puts it or, with
+    none, where it stands. One inside a pillar (its footprint grown by
+    PILLAR_CLEARANCE_M, between its base and its top) is slid clear of it
+    (pillars.clear_of_pillars), inside the walls. Each pillar that moved any
+    is named in the notes, with the fixtures it moved; one with no clear place
+    inside the walls is left where it is and named too. Only places change:
+    never a patch, an address or a tag, and never a fixture a scan may not move.
+    """
+    if not usable_pillars(shell):
+        return moves
+
+    def inside_walls(x: float, z: float) -> bool:
+        if half_width > 0 and half_depth > 0 and (
+            abs(x) > half_width - WALL_CLEARANCE or abs(z) > half_depth - WALL_CLEARANCE
+        ):
+            return False
+        return outline is None or _all_inside([x], [z], outline)
+
+    by_id = {move.rig_fixture_id: move for move in moves}
+    moved_by: Dict[str, List[str]] = {}
+    stuck: List[str] = []
+    nudged: set = set()
+    for fixture in candidates:
+        fixture_id = int(getattr(fixture, "id", 0) or 0)
+        move = by_id.get(fixture_id)
+        x, y, z = move.to_position if move is not None else _position(fixture)
+        holding = pillar_holding(shell, x, y, z)
+        if holding is None:
+            continue
+        name = str(getattr(fixture, "name", "") or f"Fixture {fixture_id}")
+        clear = clear_of_pillars(shell, x, y, z, inside_walls)
+        if clear is None:
+            stuck.append(f"{name} (in {pillar_name(holding)})")
+            continue
+        to = (round(clear[0], 3) + 0.0, y, round(clear[1], 3) + 0.0)
+        moved_by.setdefault(pillar_name(holding), []).append(name)
+        why = f"clear of {pillar_name(holding)}, which it stood inside"
+        if move is not None:
+            move.to_position = to
+            move.reason = move.reason.rstrip(".") + f", then {why}."
+            nudged.add(id(move))
+        else:
+            here = _position(fixture)
+            new = SuggestedMove(
+                rig_fixture_id=fixture_id,
+                name=str(getattr(fixture, "name", "") or ""),
+                group=str(getattr(fixture, "group_name", "") or ""),
+                from_position=(round(here[0], 3), round(here[1], 3), round(here[2], 3)),
+                to_position=to,
+                reason=f"Moved {why}.",
+            )
+            moves.append(new)
+            by_id[fixture_id] = new
+    for pillar, names in moved_by.items():
+        shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+        notes.append(
+            f"{pillar}: {len(names)} fixture{'s' if len(names) != 1 else ''} that would have stood inside it "
+            f"{'were' if len(names) != 1 else 'was'} slid clear of it, at least {PILLAR_CLEARANCE_M:.2f} m "
+            f"from its face: {shown}."
+        )
+    if stuck:
+        notes.append(
+            "No clear place inside the walls was found beside a pillar for "
+            + ", ".join(stuck) + "; left where the rest of the suggestion puts it."
+        )
+    # A row laid by a rule (round a ring, along an angled line, onto a turned stage) is
+    # worked out again from its addresses on every reading: where a nudge has put a fixture
+    # back where it already stands, there is nothing to move.
+    return [
+        move for move in moves
+        if id(move) not in nudged
+        or max(abs(a - b) for a, b in zip(move.to_position, move.from_position)) > MOVED_IF_OVER
+        or move.turn_deg
+    ]
