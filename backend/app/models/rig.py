@@ -8,9 +8,9 @@ Database models for lighting rigs and fixture placements.
 from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, Float, Boolean, DateTime,
-    ForeignKey, JSON, LargeBinary, Text
+    ForeignKey, JSON, Text
 )
-from sqlalchemy.orm import deferred, relationship
+from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
@@ -45,13 +45,11 @@ class Rig(Base):
     # Scenery only; the engine never reads it. See docs/ROOM_SCAN.md.
     room_shell = Column(JSON, nullable=True)
 
-    # The scanned room as it looks: a display copy of the applied scan's mesh,
-    # decimated, in the shell's frame, as a GLB (services/room_scan/display_mesh.py),
-    # served by GET /rigs/{id}/room-scan/mesh. Deferred: it is read only by that
-    # route, never with the rig. `room_mesh_info` is the small part sent with the
-    # rig (stamp, triangles, colours, textured), null where there is no copy.
-    # Replaced by the next apply, cleared with the room. Scenery only.
-    room_mesh = deferred(Column(LargeBinary, nullable=True))
+    # The scanned room as it looks: the summary of the applied scan's display
+    # copy (stamp, triangles, colours, textured), null where there is none. The
+    # GLB itself is in its own table (models/room_mesh.py, never read with the
+    # rig), served by GET /rigs/{id}/room-scan/mesh. Replaced by the next apply,
+    # cleared with the room. Scenery only.
     room_mesh_info = Column(JSON, nullable=True)
 
     # Where each fixture stood before a room scan moved it, so the move can be

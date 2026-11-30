@@ -103,12 +103,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.database import get_db
 from app.models.rig import Rig, RigFixture
+from app.models.room_mesh import RigRoomMesh
 from app.services.room_scan import (
     RoomScanError, ScanOptions, extract_room, read_scan_file, suggest_positions,
 )
@@ -321,8 +322,7 @@ async def import_room_scan(
     rig.room_shell = dict(shell)
     # The room as it looks (slice 38): this scan's display copy, or none (a point cloud). Never the
     # last scan's: a copy of another room would stand where this one's walls are not.
-    rig.room_mesh = display.glb if display is not None else None
-    rig.room_mesh_info = display.info if display is not None else None
+    await _store_room_mesh(db, rig, display)
     # The edits made by hand were to the room this one replaces: there is nothing of it to go back to.
     # That includes a DJ booth mark this reading dropped: the room's Undo does not bring it back.
     rig.room_shell_undo = None
@@ -458,8 +458,7 @@ async def remove_room_shell(
         })
     rig.room_shell = None
     # The scanned room's display copy goes with it.
-    rig.room_mesh = None
-    rig.room_mesh_info = None
+    await _store_room_mesh(db, rig, None)
     # With the room gone, so are the edits to it that could be undone.
     rig.room_shell_undo = None
     await db.flush()
@@ -471,15 +470,32 @@ async def remove_room_shell(
 async def get_room_scan_mesh(rig_id: int, db: AsyncSession = Depends(get_db)):
     """The applied scan's display copy as a GLB (slice 38), or 404 where the rig has none.
 
-    Read by an explicit column select: the mesh is deferred and never loaded with the rig.
+    Served only where the row's stamp is the rig's `room_mesh_info` stamp, so a row left
+    behind (a rig deleted without its copy, its id used again) is never shown as this rig's.
     """
-    result = await db.execute(select(Rig.id, Rig.room_mesh).where(Rig.id == rig_id))
-    row = result.first()
-    if row is None:
+    rig = (await db.execute(select(Rig.id, Rig.room_mesh_info).where(Rig.id == rig_id))).first()
+    if rig is None:
         raise HTTPException(status_code=404, detail="Rig not found")
-    if row.room_mesh is None:
-        raise HTTPException(status_code=404, detail="This rig has no scanned room to show. Apply a scan with a mesh.")
-    return Response(content=bytes(row.room_mesh), media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
+    row = (await db.execute(
+        select(RigRoomMesh.stamp, RigRoomMesh.data).where(RigRoomMesh.rig_id == rig_id)
+    )).first()
+    stamp = (rig.room_mesh_info or {}).get("stamp")
+    if row is None or not stamp or row.stamp != stamp:
+        raise HTTPException(status_code=404, detail=NO_ROOM_MESH)
+    return Response(content=bytes(row.data), media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
+
+
+NO_ROOM_MESH = "This rig has no scanned room to show. Apply a scan with a mesh."
+
+
+async def _store_room_mesh(db: AsyncSession, rig: Rig, display) -> None:
+    """The rig's display copy made this one, or none: the old row always goes first."""
+    await db.execute(sa_delete(RigRoomMesh).where(RigRoomMesh.rig_id == rig.id))
+    if display is None:
+        rig.room_mesh_info = None
+        return
+    db.add(RigRoomMesh(rig_id=rig.id, stamp=display.info["stamp"], data=display.glb))
+    rig.room_mesh_info = display.info
 
 
 class ShellItemEdit(BaseModel):

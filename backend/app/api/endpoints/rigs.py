@@ -19,6 +19,7 @@ import numpy as np
 from app.db.database import get_db
 from app.models.rig import Rig, RigFixture
 from app.models.stage_plot import RigStagePlot
+from app.models.room_mesh import RigRoomMesh
 from app.models.fixture import Fixture, FixtureMode, FixtureType
 from app.schemas.rig import (
     RigCreate, RigUpdate, RigResponse, RigListResponse,
@@ -205,6 +206,8 @@ async def delete_rig(
     # Its stage plot underlay goes with it. Said here, not left to the foreign
     # key: SQLite does not enforce ON DELETE CASCADE unless asked to.
     await db.execute(sa_delete(RigStagePlot).where(RigStagePlot.rig_id == rig_id))
+    # And the scanned room's display copy, for the same reason.
+    await db.execute(sa_delete(RigRoomMesh).where(RigRoomMesh.rig_id == rig_id))
     await db.delete(rig)
 
 

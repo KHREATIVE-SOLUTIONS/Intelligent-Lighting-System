@@ -7,6 +7,7 @@ from app.models.audio import AudioAnalysis, AudioFingerprint
 from app.models.template import RigTemplate
 from app.models.rdm_device import RDMDevice
 from app.models.stage_plot import RigStagePlot
+from app.models.room_mesh import RigRoomMesh
 
 __all__ = [
     "Show",
@@ -22,4 +23,5 @@ __all__ = [
     "RigTemplate",
     "RDMDevice",
     "RigStagePlot",
+    "RigRoomMesh",
 ]

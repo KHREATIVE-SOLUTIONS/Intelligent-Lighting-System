@@ -1872,18 +1872,23 @@ number was already taken (the DJ booth mark), so it is 38.
   A point cloud has no surface and gets no copy. A copy that cannot be made
   is logged and the room is stored without it. An appearance the reader cannot
   read never refuses the file.
-- **Stored on the rig**: `rigs.room_mesh` (the GLB, a deferred column, never
-  loaded with the rig) and `rigs.room_mesh_info` (`stamp`, `triangles`,
-  `source_triangles`, `decimated`, `colours`, `textured`, `texture_px`,
-  `bytes`, `file`, `format`, `notes`), sent with the rig as `room_mesh_info`.
-  Migration `014_rig_room_mesh` (014, not 012: other open branches use 012
-  and 013; it revises 011 and must be re-chained when those land). **Applying
-  another scan replaces both; applying a point cloud clears them; `DELETE
-  .../room-shell` clears them.** A preview stores nothing, and `applied` has
-  exactly the keys it had.
+- **Stored**: the GLB in a table of its own, `rig_room_meshes` (one row per
+  rig, `rig_id`, `stamp`, `data`; `models/room_mesh.py`), so it is never read
+  with the rig, as the stage plot's image is not. A deferred column on `rigs`
+  was tried first and broke the tests that read a rig's every column. The
+  summary is `rigs.room_mesh_info` (`stamp`, `triangles`, `source_triangles`,
+  `decimated`, `colours`, `textured`, `texture_px`, `bytes`, `file`,
+  `format`, `notes`), sent with the rig. Migration `014_rig_room_mesh` (014,
+  not 012: other open branches use 012 and 013; it revises 011 and must be
+  re-chained when those land). **Applying another scan replaces both;
+  applying a point cloud clears them; `DELETE .../room-shell` clears them;
+  deleting the rig deletes the row** (said in the route: SQLite does not
+  enforce the foreign key's cascade). A preview stores nothing, and `applied`
+  has exactly the keys it had.
 - **`GET /api/rigs/{rig_id}/room-scan/mesh`**: the GLB
   (`model/gltf-binary`, `no-store`), 404 "Rig not found" or 404 where the rig
-  has no copy.
+  has no copy. A row is served only where its stamp is the rig's
+  `room_mesh_info` stamp, so a row left behind is never shown as this rig's.
 - **The 3D view** (`previs/useScannedRoom.ts`, `ScannedRoomToggle.tsx`,
   `ScannedRoomMesh.tsx`, `loadScannedRoom.ts`, `services/roomMeshApi.ts`). A
   **Scanned room** switch beside "Show stage plot in 3D", **only where the rig
@@ -1925,11 +1930,12 @@ the 3D view has the rig again, the switch is gone.
   still with its place in the room; a 3000 px image made 2048; without Pillow
   kept as it is, or left out past the size limit; an image that is not PNG or
   JPEG leaving the room read; the GLB read back by the scan reader.
-  `tests/integration/test_api_room_scan_mesh.py` (6): apply stores a copy that
+  `tests/integration/test_api_room_scan_mesh.py` (8): apply stores a copy that
   lands where the stored shell is, `applied` unchanged; a preview stores
   nothing; another scan replaces it (new stamp, new room's size) and a point
   cloud clears it; removing the room removes it and moves no fixture; the copy
-  moves no fixture; 404 for an unknown rig. Frontend:
+  moves no fixture; deleting the rig deletes its row; a row whose stamp is
+  not the rig's is not served; 404 for an unknown rig. Frontend:
   `ScannedRoom3d.test.tsx` (8): hidden without a copy and on the demo rig; off
   and fetching nothing by default; loads once on first switch-on and keeps it
   through off and on; a new stamp fetches again (this test caught a double
@@ -1938,7 +1944,10 @@ the 3D view has the rig again, the switch is gone.
   ref's opacity.
 - **No existing test was changed.**
 - **What was run** (Nov 29). Backend, main checkout's venv: `pytest tests/ -k
-  "scan or room"` 1463 passed before the slice, 1486 after. Frontend: `npx
+  "scan or room"` 1463 passed before the slice, 1488 after; the rig,
+  migration and startup tests outside that filter (`-k "(rig or alembic or
+  migration or startup) and not scan and not room"`) 263 passed, 3 skipped.
+  The full suite was not run. Frontend: `npx
   vitest run ScannedRoom3d RigVisualizer previs` 99 passed (no spec is named
   RigVisualizer); `npx tsc --noEmit -p .` only the 13 older errors. **Not
   run:** `npm run build`, and **nobody has seen it in a browser or read a real

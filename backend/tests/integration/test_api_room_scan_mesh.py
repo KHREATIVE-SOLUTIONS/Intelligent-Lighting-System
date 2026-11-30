@@ -7,7 +7,9 @@ room; 404 where there is none. No fixture is moved by it.
 import numpy as np
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import func, select, update
 
+from app.models.room_mesh import RigRoomMesh
 from app.services.room_scan.gltf import parse_glb
 from tests.integration.test_api_room_scan import build_rig, fixtures_by_name, scan_file, upload
 from tests.unit.room_scan_meshes import (
@@ -106,6 +108,25 @@ class TestRoomScanMesh:
         before = await fixtures_by_name(client, rig_id)
         await apply(client, rig_id, "club.obj", scan_file(), move_fixtures="false")
         assert await fixtures_by_name(client, rig_id) == before
+
+    @pytest.mark.asyncio
+    async def test_deleting_the_rig_deletes_its_copy(self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        await apply(client, rig_id, "club.obj", scan_file(), move_fixtures="false")
+        count = select(func.count()).select_from(RigRoomMesh).where(RigRoomMesh.rig_id == rig_id)
+        assert (await db_session.execute(count)).scalar_one() == 1
+        assert (await client.delete(f"/api/rigs/{rig_id}")).status_code in (200, 204)
+        assert (await db_session.execute(count)).scalar_one() == 0
+
+    @pytest.mark.asyncio
+    async def test_a_copy_whose_stamp_is_not_the_rigs_is_not_served(
+        self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data,
+    ):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        await apply(client, rig_id, "club.obj", scan_file(), move_fixtures="false")
+        await db_session.execute(update(RigRoomMesh).where(RigRoomMesh.rig_id == rig_id).values(stamp="left-behind"))
+        await db_session.commit()
+        assert (await mesh_of(client, rig_id)).status_code == 404
 
     @pytest.mark.asyncio
     async def test_unknown_rig_is_404(self, client: AsyncClient):
