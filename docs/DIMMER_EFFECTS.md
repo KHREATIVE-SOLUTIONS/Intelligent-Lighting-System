@@ -151,7 +151,8 @@ higher level. Swapping the live rig stops every group effect.
   - The step position is `anchor step + (beats - anchor beat) / step length`, read from the engine's
     beat clock, which integrates phase. A BPM change therefore changes how fast the position moves,
     never where it is.
-  - The first step starts on the first whole beat after Start, and the group is black until then.
+  - The first step starts on the next downbeat after Start (D6; it was the first whole beat), and the
+    group is black until then.
   - A new step length (a new speed, or the flash fit doubling it) is taken only on a step boundary
     that lies on the new length's beat grid.
   - The position never runs backwards. A clock reset or a switch between audio and tap holds the
@@ -255,7 +256,8 @@ It slows a rise over budget into a fade.
   the chase:
   - The position is `anchor + (beats - anchor beat) / cycle length`, read from the integrating beat
     clock, so a BPM change alters only how fast the phase moves, never where it is.
-  - The first cycle starts on the first whole beat after Start, and the group is black until then.
+  - The first cycle starts on the next downbeat after Start (D6; it was the first whole beat), and the
+    group is black until then.
     A fixture whose spread delays it is black until its own first cycle starts.
   - A new cycle length is taken only on a cycle boundary that lies on the new length's beat grid.
   - One difference from the chase: after a clock reset or a switch between audio and tap, a wave
@@ -413,7 +415,102 @@ to the console and the previs.
   Everything else runs with D5 on and unchanged, including the musical contract (`tests/musical`), the
   idle look, `live_roles`, the accent governor and the drop anticipation tests.
 
+## What changed (D6: phase lock)
+
+Every group dimmer effect (bump, odd/even, chase, wave, and the automatic D5 layer) now keeps time
+with the bar, not only with the beat.
+
+- **Start on the downbeat.** A manual start waits for the next beat 1 of a bar on the beat clock,
+  and the group is black until then. It lights from that frame, and no dark beat follows.
+  - A start exactly on a downbeat lights on that frame.
+  - If the bar line is voted elsewhere before the first step, the first step follows it.
+  - An explicit `start_beat`, which D5 uses to land a change on the bar line it has just crossed,
+    is kept.
+  - The bar's beat 1 comes from the engine's bar line. With tap tempo, the first tap is beat 1.
+  - The status gives `first_step_beat`, the downbeat a start is waiting for, until it lands.
+- **Phase reset** (chase and wave; `reset`: `none`, `bar`, or `phrase`, the default):
+  - On a bar line, or a phrase line (every 4 bars, from the clock's bar line), a run whose lap does
+    not start there jumps forward to the start of its next lap.
+  - A chase starts its lap again from its first step, and a wave starts its cycle again (out and
+    back, for a bounce).
+  - Laps count from the step the run started on. A D5 chase starts full, `width - 1` steps in, so a
+    reset brings back the look it landed with.
+  - The step count only goes forward. A reset skips steps ahead and never goes back.
+  - A run already on the grid is left alone. Every speed is a power of two in beats, so after a
+    downbeat start that covers most runs. Resets come into play for odd-length laps (5 fixtures),
+    bounces, a run held through a clock reset or a source switch, and a moved bar line.
+  - A lap longer than the line spacing doubles the spacing (every 2 bars, then 4...), so an 8-beat
+    wave is never cut in half on every bar.
+  - The bump and odd/even need no reset: their hits are already counted from beat 1 of the bar.
+- **A reset never adds a flash.** Each run on its own already passed the flash fit, so only the jump
+  itself can add a flash, and it is checked before it happens:
+  - **Chase:** the flash fit's own test runs on the spliced run. No fixture, and not the rig, may
+    have more rises in any 1.1 s than allowed, with the same 5% headroom. A jump that would light a
+    fixture again too soon is refused.
+  - **Smooth wave** (sine, saw, ramp): the wave never jumps up. Every fixture must land no higher
+    than it was, and the wave must be gentle enough that its rises need no flash budget at all. In
+    practice a wave with no phase spread resets through its bottom, and a spread wave usually
+    cannot reset, because some fixture would jump up. So it keeps running.
+  - **Square and pulse:** switching on at the line is the restart. The spliced curve is played
+    through the stage's own rule (`stage_passes`), for each distinct phase (at most 16; more is
+    refused) and for the rig.
+  - A refused reset is counted (`resets_skipped_for_flash_limit`) and the next line tries again.
+    The limit used is the effects' own, which is stricter than the stage's when strobes are off
+    (2 a second rather than 3).
+- **BPM changes.** Chases and waves already took their position from accumulated beat phase (a
+  `ChaseClock` on the integrating beat clock, followed at no more than 1.04 times the tempo). D6
+  tests this through the engine's real clock: kicks at 128, then 140, then back to 128, mid-chase
+  and mid-wave. The step and the wave phase only move forward, each frame by at most its share of
+  the tempo, and never a whole step at once.
+- **The beat clock.** A steady 128 BPM settled on 126.7 BPM, and once jumped forward by a fraction
+  of a beat. There were three causes:
+  - **The tempo came from a comb bin.** The bins are 0.6% apart: 126.74 and 129.03 are the bins
+    either side of 128. When the phase loop was unsure, it never trimmed the tempo off the bin. The
+    clock now reads the peak between bins (a parabola through three of them).
+  - **The period loop followed an artefact.** Analysis blocks arrive about 21.5 times a second, and
+    they do not divide the beat. So where a kick falls inside its block drifts in a slow sawtooth of
+    about ±0.05 beat, and the loop (gain 0.10) followed it: a steady 128 read anywhere from 127.0 to
+    129.6. The gain is now 0.02. It starts at 0.10 just after the clock takes a new tempo and
+    decays over 4 s, so pull-in stays quick.
+  - **A late timestamp reset the clock.** A block stamped at or before the last one reset it
+    completely, and relocking snapped the phase by up to half a beat. That happens with the 15.6 ms
+    tick of the Windows monotonic clock, or when the audio thread reads the frame time while the
+    render thread moves it. Only a step back of more than a second now counts as a new time base.
+
+  Measured on kick trains at 122 to 174 BPM, from three start phases: every case is within 0.5 BPM
+  by about 11 s and stays within 0.15 BPM. A tempo change of 128 to 140 is followed within about
+  4 s, and the phase never steps back or more than half a frame ahead (the existing slew cap). The
+  full backend suite passed with the new clock (3865 tests).
+- **API:**
+  - `POST /api/effects/group-dimmer/start` takes `"reset"`.
+  - Each effect's status adds `reset`, `reset_every_beats` (after any doubling), `resets`,
+    `resets_skipped_for_flash_limit`, `last_reset_beat` and `first_step_beat`.
+  - The top level lists `reset_modes`, and the `auto` block gives the running layer's `reset`.
+- **UI** (read only):
+  - The Group Dimmer card's running chase or wave line says "restarts on each phrase (4 bars)" or
+    "restarts on each bar", and how many resets the flash limit held back.
+  - While a start waits, it says "starts on the next downbeat".
+  - The Automatic dimmer line names the running layer's reset.
+  - There is no new control, and still no hit, flash or bump button.
+- **Hard rules kept:**
+  - Off fixtures read exactly 0.0 (DMX 0).
+  - Order is the selection order, never id or address.
+  - The output stage's flash limit is untouched.
+- **Speed:** a line frame on 200 fixtures (a chase reset check, a square wave reset played through
+  the stage rule, and a bump) is tested under 50 ms.
+- **Older tests:** the D3 and D4 tests now say their bar starts on beat 1, so their first step lands
+  where it did before. The D1 downbeat test now expects the beat-0 hit that a start exactly on a
+  downbeat makes.
+
 ## How to try it
+
+**D6 phase lock:** on the Dashboard's "Group Dimmer Effect" card, start a **Chase** on a group of 5
+fixtures (Speed 1 beat) with music playing. Nothing lights until the next "one" of the bar, then the
+chase steps on every beat. Five steps do not fit a 4-beat bar, so the chase drifts against the bars,
+and every 4 bars (a phrase) it starts again from the first fixture, exactly on the "one". The card
+says "restarts on each phrase (4 bars)". Change the BPM (or tap a new tempo) mid-chase: the chase
+speeds up or slows down smoothly and never jumps back or skips a fixture. With the automatic layer
+on, its line on the card names the reset it is using too.
 
 **D5 automatic:** play music with the engine in auto mode. Nothing has to be set: once the beat locks, the
 top of the Dashboard's "Group Dimmer Effect" card shows what the show picked, such as "Auto: sine wave,
