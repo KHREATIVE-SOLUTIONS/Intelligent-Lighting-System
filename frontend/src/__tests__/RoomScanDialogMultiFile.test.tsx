@@ -57,7 +57,7 @@ describe('choosing several files in the Room Scan dialog', () => {
   it('lets the chooser take several files, and an OBJ\'s .mtl and images', () => {
     const input = open();
     expect(input.multiple).toBe(true);
-    expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.obj', '.mtl', '.png', '.jpg', '.jpeg', '.zip']));
+    expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.obj', '.mtl', '.png', '.jpg', '.jpeg', '.zip', '.gltf', '.bin']));
   });
 
   it('sends the files chosen together, names them, and applies the same files', async () => {

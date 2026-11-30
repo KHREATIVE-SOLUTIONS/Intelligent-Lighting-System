@@ -22,8 +22,9 @@ export const DEFAULT_SCAN_OPTIONS: RoomScanOptions = { units: 'auto', upAxis: 'a
  * what a scan app shares when the scan is several files: a .gltf with its .bin, or an .obj with its
  * .mtl and textures. The server reads the one model in it, and a .gltf's .bin from beside it.
  * Slice 41: an .obj may also be chosen together with its .mtl and its .png or .jpg, not zipped.
+ * Slice 42: a .gltf likewise, with its .bin and its textures.
  */
-export const ROOM_SCAN_ACCEPT = '.obj,.ply,.glb,.gltf,.usdz,.usdc,.usda,.json,.zip,.mtl,.png,.jpg,.jpeg';
+export const ROOM_SCAN_ACCEPT = '.obj,.ply,.glb,.gltf,.usdz,.usdc,.usda,.json,.zip,.mtl,.png,.jpg,.jpeg,.bin';
 
 /** The server's own limit (room_scan.MAX_UPLOAD_BYTES). Checked here first so a huge file is not sent to be refused. */
 export const ROOM_SCAN_MAX_BYTES = 200 * 1024 * 1024;

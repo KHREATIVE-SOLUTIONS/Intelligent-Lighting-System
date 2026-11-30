@@ -336,9 +336,9 @@ describe('room scan wording', () => {
     })).toBe('(-3.00, 6.00, -1.50) to (-3.00, 4.00, 0.50)');
   });
 
-  it('offers every ending the server reads, glTF and binary USD among them, then a zip, then an OBJ\'s own files', () => {
+  it('offers every ending the server reads, glTF and binary USD among them, then a zip, then an OBJ\'s and a glTF\'s own files', () => {
     expect(ROOM_SCAN_ACCEPT.split(',')).toEqual([
-      '.obj', '.ply', '.glb', '.gltf', '.usdz', '.usdc', '.usda', '.json', '.zip', '.mtl', '.png', '.jpg', '.jpeg',
+      '.obj', '.ply', '.glb', '.gltf', '.usdz', '.usdc', '.usda', '.json', '.zip', '.mtl', '.png', '.jpg', '.jpeg', '.bin',
     ]);
     expect(fileProblem({ name: 'polycam-export.zip', size: 1024 })).toBeNull();
   });
