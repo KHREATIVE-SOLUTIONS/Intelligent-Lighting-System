@@ -633,8 +633,8 @@ Or (slice 41) the files of one scan sent together, not zipped, each in the
 repeated field `files` (an `.obj`, its `.mtl` and its `.png` or `.jpg`). They
 are read as a zip of the same files would be: the same model order, the same
 200 MB in all, and the same 2,000-file limit (in practice the web server stops
-a form at 1,000 files first). Only `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg` and
-the scan endings above are kept; anything else is left alone and named in
+a form at 1,000 files first). Only `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg`,
+`.bin` (slice 42: a `.gltf`'s buffers) and the scan endings above are kept; anything else is left alone and named in
 `assumptions`. `file` in the answer is then the model read. One file in
 `files` is read exactly as one in `file`, and `file` and `files` sent
 together count as one set. Sending neither is a 422.
@@ -1849,6 +1849,92 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 42 built
+
+**A scanned room's glTF sent as loose files** (backlog #52). Blender and some
+phone scanners export a `.gltf` (the JSON) with its mesh in a separate `.bin`
+and its texture in a `.png` or `.jpg` beside it, each named by a relative
+`uri`. Before this, those files could only be read zipped: `.bin` was not on
+the kept list for files sent together.
+
+- **Backend** (`services/room_scan/bundle.py`, `gltf.py`):
+  - `.bin` is on `LOOSE_ENDINGS`, so a `.gltf`, its `.bin` and its images sent
+    in the `files` field go through the same bundle read as an OBJ's files
+    (slice 41) and a zip's (slice 26).
+  - `_Files.resolver` finds a buffer's or image's `uri` among the files sent
+    **by its last part alone**: folders are dropped, the uri is
+    percent-decoded (`Hall%20Scan.bin` finds `hall scan.bin`), capitals are let
+    off and `\` counts as `/`. `data:` (base64) uris work as before.
+  - **Never outside the upload.** A web address (`http:`, `https:`, `file:`
+    or any scheme), an absolute path (`/…`, `C:\…`, `\\server\…`) or any
+    `..` segment, however spelled (`%2E%2E/`, `..\`), is refused before
+    anything is looked up. Nothing is ever fetched. The zip keeps its own
+    rule: a `..` that stays inside the zip's folders is still followed there.
+  - **A missing `.bin` refuses that model, naming the file**: *"'hall.gltf'
+    among the files sent could not be read. It needs 'hall.bin', and that
+    file is not among the files sent. Send the .gltf together with its .bin
+    (choose them all at once), or export the scan as .glb…"* (400).
+  - **A missing texture never fails the apply.** The room is read and stored
+    untextured, or with its vertex colours (`COLOR_0`) where it has them, and
+    `assumptions` says which file: *"The texture 'hall.png' the glTF names is
+    not among the files sent; the room is drawn without it."* A texture that
+    is not a PNG or JPEG, or whose uri is a web address or climbs out, gets
+    its own sentence and is never read. The same notes now appear for a zip
+    (*"… is not in the zip …"*), where the texture used to drop silently.
+  - Geometry, vertex colours and the base-colour image go through the GLB
+    path unchanged: the same node transforms, the same display-copy
+    decimation and the same 2,048 px image shrink.
+- **Frontend**: the Room Scan chooser also accepts `.bin` (`.gltf` was there
+  already), and the dialog says to choose the `.gltf`, its `.bin` and its
+  images together.
+- **Nothing about DMX, Art-Net or fixture positions changes.** No new
+  dependency, no migration, no network call.
+
+**How to try it.** Start the backend and frontend as usual. In Blender, open
+or import the scan and choose *File > Export > glTF 2.0*, with **Format:
+glTF Separate (.gltf + .bin + textures)**. You get `scene.gltf`,
+`scene.bin` and an image or two. Open a rig, open Room Scan, click **Choose a
+scan file** and select all of them together (Ctrl-click or Shift-click). The
+preview says *"Read 'scene.gltf' from the files sent."* Click **Store the
+room**, open the 3D view and switch **Scanned room** on: the walls carry the
+texture, and `room_mesh_info` says `"textured": true`. To see the fallbacks,
+leave the image out (the room is stored, with a note naming the image) or
+leave the `.bin` out (refused, naming the `.bin`). With curl: `-F
+files=@scene.gltf -F files=@scene.bin -F files=@scene.png`.
+
+- **Tests.** Backend: `tests/unit/test_room_scan_gltf_multifile.py` (33):
+  - Loose `.gltf` + `.bin` + PNG give the `.glb`'s vertices, faces, UVs,
+    texture, room and display copy exactly, and so does the zip of the same
+    files.
+  - A uri is matched with folders, `%20`, capitals, `\` and `./`.
+  - `data:` uris still read when sent with other files.
+  - A missing `.bin` is refused by name. A missing texture falls back, naming
+    it and keeping the vertex colours; so does a texture that is not an image.
+  - 12 buffer uris and 6 image uris (`..`, encoded `..`, absolute, drive,
+    UNC, http, https, file) are refused or skipped, and the file sent beside
+    them is never looked up for them. No socket is opened.
+  - `.bin` is kept, and a stray `.bin` beside an OBJ is harmless. A `.gltf`
+    sent alone still says to send its `.bin`, and a `.glb` reads as before.
+
+  `tests/integration/test_api_room_scan_gltf_multifile.py` (5): apply over
+  HTTP gives the GLB's room and served mesh; a missing texture applies with
+  its note and `textured: false`; a missing `.bin`, a `..` and an http uri
+  are each a 400 naming `hall.gltf` and leave the rig without a room.
+
+  Frontend: the accept list's exact endings now end in `.bin`
+  (`roomScan.test.ts`), and the dialog's chooser test checks `.gltf` and
+  `.bin`.
+- **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
+  tests/ -k "scan or room"` **1588 passed** (1550 after slice 41, plus the 38
+  new). Frontend: `npx vitest run RoomScanDialog roomScan` **105 passed**
+  (11 files); `npx tsc --noEmit -p .` shows the 13 known baseline errors and
+  no new one. Nobody has yet sent a real Blender or phone export's loose files
+  with it, or seen it in a browser.
+- **What is left.** A glTF with more than one texture image is still drawn
+  untextured (slice 39). Over HTTP the web server stops a form at 1,000 files.
+  A `.gltf` sent alone with external files cannot be read; it is told to send
+  them with it.
+
 ## What slice 41 built
 
 Backlog #51. **A textured OBJ sent as its three loose files now gets the same
@@ -1962,7 +2048,7 @@ files=@room.png`.
   run.** Nobody has sent a real Polycam or Scaniverse export's loose files
   with it, or seen it in a browser.
 - **What is left.** A `.gltf` sent with its `.bin` loose is not read: `.bin`
-  is not on the kept list, so zip them, or export `.glb`. Over HTTP the web
+  is not on the kept list, so zip them, or export `.glb` (done in slice 42). Over HTTP the web
   server (Starlette 0.35) stops a form at 1,000 files, before the bundle's
   2,000. Several texture atlases still show only the largest (slice 40).
 
