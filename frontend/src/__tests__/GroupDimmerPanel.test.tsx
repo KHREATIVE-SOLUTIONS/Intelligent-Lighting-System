@@ -145,6 +145,63 @@ describe('GroupDimmerPanel', () => {
     expect(names.filter((n) => /\bhit\b|flash|bump now/i.test(n))).toEqual([]);
   });
 
+  it('offers a wave with shape, speed in beats, phase spread, duty and direction, and starts it', async () => {
+    status.mockResolvedValue({ ...running, effects: [] });
+    start.mockResolvedValue(running);
+    render(<GroupDimmerPanel />);
+    await screen.findByRole('button', { name: 'Start beat bump' });
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Effect' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Wave' }));
+    expect(screen.queryByLabelText('Decay ms')).toBeNull();
+    expect(screen.queryByText('Downbeat only')).toBeNull();
+    expect(screen.queryByLabelText('Duty')).toBeNull(); // pulse only
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Shape' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Pulse' }));
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Speed' }));
+    await screen.findByRole('option', { name: '8 beats' });
+    const speeds = screen.getAllByRole('option').map((o) => o.textContent).filter((t) => /beat/.test(t ?? ''));
+    expect(speeds).toEqual(['1/4 beat', '1/2 beat', '1 beat', '2 beats', '4 beats', '8 beats']);
+    fireEvent.click(screen.getByRole('option', { name: '2 beats' }));
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Direction' }));
+    await screen.findByRole('option', { name: 'Bounce' });
+    // A wave has no centre-out or random: those are chase directions.
+    expect(screen.queryByRole('option', { name: 'Centre out' })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: 'Reverse' }));
+    fireEvent.change(screen.getByLabelText('Phase spread °'), { target: { value: '180' } });
+    fireEvent.change(screen.getByLabelText('Duty'), { target: { value: '0.4' } });
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Start wave' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Start wave' }));
+    await waitFor(() => expect(start).toHaveBeenCalled());
+    expect(start.mock.calls[0][0]).toEqual({
+      group: 'Spots', effect: 'wave', order_mode: 'selection', direction: 'reverse', shape: 'pulse',
+      cycle_beats: 2, spread_deg: 180, duty: 0.4, groups: 0, blocks: 1, wings: 1,
+    });
+  });
+
+  it('shows a running wave, each fixture with its phase in selection order, and no hit buttons', async () => {
+    status.mockResolvedValue({
+      ...running,
+      effects: [{
+        ...running.effects[0], effect: 'wave', stride_beats: null, shape: 'sine', direction: 'forward',
+        cycle_beats: 1, spread_deg: 360, slots: [['rf7'], ['rf2'], ['rf9']], slot_phase_deg: [0, 120, 240],
+        cycle_beats_in_use: 4, flash_limit_multiplier: 4,
+      }],
+    });
+    render(<GroupDimmerPanel />);
+    const active = await screen.findByTestId('group-dimmer-active');
+    expect(active.textContent).toContain('sine wave (forward) on Spots');
+    expect(active.textContent).toContain('one cycle per 1 beat');
+    expect(active.textContent).toContain('cycles every 4 beats (flash limit)');
+    const phases = Array.from(active.querySelectorAll('[data-phase]')).map((el) => el.textContent);
+    expect(phases).toEqual(['rf7 · 0°', 'rf2 · 120°', 'rf9 · 240°']);
+    const chips = screen.getAllByText(/^\d+\. rf\d+$/).map((el) => el.textContent);
+    expect(chips).toEqual(['1. rf7', '2. rf2', '3. rf9']);
+    const names = screen.getAllByRole('button').map((b) => b.textContent ?? '');
+    expect(names.filter((n) => /\bhit\b|flash|bump now/i.test(n))).toEqual([]);
+  });
+
   it('tags each fixture of a running odd/even with its side, in selection order', async () => {
     status.mockResolvedValue({
       ...running,

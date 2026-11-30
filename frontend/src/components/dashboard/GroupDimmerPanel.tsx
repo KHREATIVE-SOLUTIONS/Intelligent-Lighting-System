@@ -11,9 +11,11 @@ import {
 } from '@mui/material';
 import {
   groupDimmerApi,
+  type GroupDimmerCycle,
   type GroupDimmerDirection,
   type GroupDimmerEffectName,
   type GroupDimmerOrderMode,
+  type GroupDimmerShape,
   type GroupDimmerSpeed,
   type GroupDimmerSplit,
   type GroupDimmerStatus,
@@ -23,7 +25,21 @@ export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
   odd_even: 'Odd / even',
   chase: 'Chase',
+  wave: 'Wave',
 };
+
+export const SHAPE_LABELS: Record<GroupDimmerShape, string> = {
+  sine: 'Sine',
+  saw: 'Saw (triangle)',
+  ramp: 'Ramp (rising)',
+  square: 'Square',
+  pulse: 'Pulse',
+};
+
+// A wave travels forward, backward, or out and back; centre-out and random are chase-only.
+const WAVE_DIRECTIONS: GroupDimmerDirection[] = ['forward', 'reverse', 'bounce'];
+// Beats per cycle, in menu order (see SPEED_ORDER for why the order is explicit).
+const CYCLE_ORDER = ['0.25', '0.5', '1', '2', '4', '8'];
 
 export const DIRECTION_LABELS: Record<GroupDimmerDirection, string> = {
   forward: 'Forward',
@@ -40,6 +56,7 @@ export const SPEED_LABELS: Record<string, string> = {
   '1': '1 beat',
   '2': '2 beats',
   '4': '4 beats',
+  '8': '8 beats',
 };
 
 // Explicit: object keys that look like integers ('1', '2', '4') iterate before '0.25'.
@@ -67,7 +84,8 @@ const ORDER_LABELS: Record<GroupDimmerOrderMode, string> = {
 
 // Group dimmer effects on one group: D1 beat bump, D2 odd/even (sides
 // alternate, A on beats 1 and 3, B on 2 and 4, split by selection order) and
-// D3 chase (steps through the selection order on the beat). A configure and
+// D3 chase (steps through the selection order on the beat) and D4 wave (a
+// shape on intensity, rolled across the selection order by a phase spread). A configure and
 // observe card: the show runs itself, so there are no hit or flash buttons.
 // Shows what is running and the order the group is walked in, each fixture
 // tagged with its side or its chase step. The previs shows the effect itself,
@@ -86,6 +104,11 @@ export default function GroupDimmerPanel() {
   const [fade, setFade] = useState(0);
   const [blocks, setBlocks] = useState(1);
   const [wings, setWings] = useState(1);
+  const [shape, setShape] = useState<GroupDimmerShape>('sine');
+  const [cycle, setCycle] = useState<GroupDimmerCycle>(1);
+  const [spread, setSpread] = useState(360);
+  const [duty, setDuty] = useState(0.25);
+  const [waveGroups, setWaveGroups] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(
@@ -114,12 +137,28 @@ export default function GroupDimmerPanel() {
     call.then(refresh).catch((e) => setError(e?.response?.data?.detail ?? 'Request failed'));
 
   const isChase = effect === 'chase';
+  const isWave = effect === 'wave';
+  const waveDirection = WAVE_DIRECTIONS.includes(direction) ? direction : 'forward';
   const start = () =>
     act(
       groupDimmerApi.start(
         isChase
           ? { group: chosen, effect, order_mode: orderMode, direction, speed_beats: speed, width, fade, blocks, wings }
-          : {
+          : isWave
+            ? {
+                group: chosen,
+                effect,
+                order_mode: orderMode,
+                direction: waveDirection,
+                shape,
+                cycle_beats: cycle,
+                spread_deg: spread,
+                ...(shape === 'pulse' ? { duty } : {}),
+                groups: waveGroups,
+                blocks,
+                wings,
+              }
+            : {
               group: chosen,
               effect,
               decay_ms: decayMs,
@@ -131,14 +170,30 @@ export default function GroupDimmerPanel() {
     );
 
   const runningName = running
-    ? running.effect === 'chase'
+    ? running.effect === 'wave'
+      ? `${SHAPE_LABELS[running.shape ?? 'sine'].toLowerCase()} wave (${DIRECTION_LABELS[running.direction ?? 'forward'].toLowerCase()})`
+      : running.effect === 'chase'
       ? `chase (${DIRECTION_LABELS[running.direction ?? 'forward'].toLowerCase()})`
       : running.effect === 'odd_even'
         ? `odd/even (${SPLIT_LABELS[running.split ?? 'odd_even'].toLowerCase()})`
         : 'beat bump'
     : '';
   const sideOf = (id: string) => (running?.sides?.a.includes(id) ? 'A' : running?.sides?.b.includes(id) ? 'B' : null);
-  const verb = isChase ? 'chase' : effect === 'odd_even' ? 'odd/even' : 'beat bump';
+  const verb = isChase ? 'chase' : isWave ? 'wave' : effect === 'odd_even' ? 'odd/even' : 'beat bump';
+
+  const waveDetail = (r: NonNullable<typeof running>) => {
+    const parts = [`one cycle per ${beatsLabel(r.cycle_beats ?? 1)}`, `spread ${r.spread_deg ?? 360}°`];
+    if (r.shape === 'pulse') parts.push(`duty ${Math.round((r.duty ?? 0.25) * 100)}%`);
+    if ((r.groups ?? 0) > 1) parts.push(`groups of ${r.groups}`);
+    if ((r.blocks ?? 1) > 1) parts.push(`blocks of ${r.blocks}`);
+    if ((r.wings ?? 1) > 1) parts.push(`${r.wings} wings`);
+    if ((r.flash_limit_multiplier ?? 1) > 1 && r.cycle_beats_in_use) {
+      parts.push(`cycles every ${beatsLabel(r.cycle_beats_in_use)} (flash limit)`);
+    } else if (r.flash_limit_multiplier === null) {
+      parts.push('held dark: no cycle fits the flash limit');
+    }
+    return `, ${parts.join(', ')}`;
+  };
 
   const chaseDetail = (r: NonNullable<typeof running>) => {
     const parts = [`${beatsLabel(r.speed_beats ?? 1)} per step`, `width ${r.width ?? 1}`];
@@ -179,7 +234,91 @@ export default function GroupDimmerPanel() {
             ))}
           </TextField>
         )}
-        {isChase ? (
+        {isWave ? (
+          <>
+            <TextField select size="small" label="Shape" value={shape} onChange={(e) => setShape(e.target.value as GroupDimmerShape)} sx={{ minWidth: 140 }}>
+              {(Object.keys(SHAPE_LABELS) as GroupDimmerShape[]).map((name) => (
+                <MenuItem key={name} value={name}>
+                  {SHAPE_LABELS[name]}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Speed"
+              value={String(cycle)}
+              onChange={(e) => setCycle(Number(e.target.value) as GroupDimmerCycle)}
+              sx={{ minWidth: 120 }}
+              title="Beats per cycle: the wave follows the tempo"
+            >
+              {CYCLE_ORDER.map((beats) => (
+                <MenuItem key={beats} value={beats}>
+                  {SPEED_LABELS[beats]}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              size="small"
+              type="number"
+              label="Phase spread °"
+              value={spread}
+              onChange={(e) => setSpread(Math.min(3600, Math.max(0, Number(e.target.value) || 0)))}
+              inputProps={{ min: 0, max: 3600, step: 15 }}
+              sx={{ width: 120 }}
+              title="Phase across the fixtures in order: 360 rolls the wave once across them, 0 moves them together"
+            />
+            {shape === 'pulse' && (
+              <TextField
+                size="small"
+                type="number"
+                label="Duty"
+                value={duty}
+                onChange={(e) => setDuty(Math.min(0.95, Math.max(0.05, Number(e.target.value) || 0.05)))}
+                inputProps={{ min: 0.05, max: 0.95, step: 0.05 }}
+                sx={{ width: 80 }}
+                title="Lit part of each cycle"
+              />
+            )}
+            <TextField select size="small" label="Direction" value={waveDirection} onChange={(e) => setDirection(e.target.value as GroupDimmerDirection)} sx={{ minWidth: 130 }}>
+              {WAVE_DIRECTIONS.map((name) => (
+                <MenuItem key={name} value={name}>
+                  {DIRECTION_LABELS[name]}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              size="small"
+              type="number"
+              label="Groups"
+              value={waveGroups}
+              onChange={(e) => setWaveGroups(clampInt(Number(e.target.value), 0, 64))}
+              inputProps={{ min: 0, max: 64, step: 1 }}
+              sx={{ width: 80 }}
+              title="Repeat the spread every this many fixtures; 0 is off"
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="Blocks"
+              value={blocks}
+              onChange={(e) => setBlocks(clampInt(Number(e.target.value), 1, 64))}
+              inputProps={{ min: 1, max: 64, step: 1 }}
+              sx={{ width: 80 }}
+              title="Adjacent fixtures that share one phase"
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="Wings"
+              value={wings}
+              onChange={(e) => setWings(clampInt(Number(e.target.value), 1, 16))}
+              inputProps={{ min: 1, max: 16, step: 1 }}
+              sx={{ width: 80 }}
+              title="Mirrored parts that run together"
+            />
+          </>
+        ) : isChase ? (
           <>
             <TextField select size="small" label="Direction" value={direction} onChange={(e) => setDirection(e.target.value as GroupDimmerDirection)} sx={{ minWidth: 150 }}>
               {(Object.keys(DIRECTION_LABELS) as GroupDimmerDirection[]).map((name) => (
@@ -262,7 +401,7 @@ export default function GroupDimmerPanel() {
             </MenuItem>
           ))}
         </TextField>
-        {!isChase && (
+        {!isChase && !isWave && (
           <FormControlLabel
             control={<Switch checked={downbeatOnly} onChange={(e) => setDownbeatOnly(e.target.checked)} />}
             label="Downbeat only"
@@ -282,7 +421,26 @@ export default function GroupDimmerPanel() {
       </Box>
       {running ? (
         <Box component="div" data-testid="group-dimmer-active">
-          {running.effect === 'chase' ? (
+          {running.effect === 'wave' ? (
+            <>
+              <Typography variant="body2">
+                Active: {runningName} on <b>{running.group}</b>
+                {waveDetail(running)}
+                {running.beat_source_in_use ? ` · ${running.beat_source_in_use}` : ' · no beat yet'}
+              </Typography>
+              <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} aria-label="Wave phases">
+                {(running.slots ?? running.order.map((id) => [id])).map((slot, i) => (
+                  <Chip
+                    key={slot.join('+')}
+                    size="small"
+                    variant="outlined"
+                    label={`${slot.join(' + ')} · ${Math.round(running.slot_phase_deg?.[i] ?? 0)}°`}
+                    data-phase={running.slot_phase_deg?.[i] ?? 0}
+                  />
+                ))}
+              </Box>
+            </>
+          ) : running.effect === 'chase' ? (
             <>
               <Typography variant="body2">
                 Active: {runningName} on <b>{running.group}</b>

@@ -1396,9 +1396,21 @@ export interface GroupDimmerEffect {
   step_beats_in_use?: number | null;
   flash_limit_multiplier?: number | null;
   lit?: string[];
+  // wave only (D4). slots, high, low and flash_limit_multiplier are shared with the chase.
+  shape?: GroupDimmerShape;
+  cycle_beats?: GroupDimmerCycle;
+  spread_deg?: number;
+  duty?: number;
+  groups?: number;
+  slot_phase_deg?: number[];
+  cycle?: number | null;
+  cycle_beats_in_use?: number | null;
 }
 
-export type GroupDimmerEffectName = 'beat_bump' | 'odd_even' | 'chase';
+export type GroupDimmerEffectName = 'beat_bump' | 'odd_even' | 'chase' | 'wave';
+export type GroupDimmerShape = 'sine' | 'saw' | 'ramp' | 'square' | 'pulse';
+/** Beats per wave cycle. Always tied to the beat, never a fixed rate. */
+export type GroupDimmerCycle = 0.25 | 0.5 | 1 | 2 | 4 | 8;
 export type GroupDimmerSplit = 'odd_even' | 'left_right' | 'inside_outside';
 export type GroupDimmerDirection = 'forward' | 'reverse' | 'bounce' | 'centre_out' | 'random';
 /** Beats per step. Always tied to the beat, never a fixed rate. */
@@ -1412,6 +1424,9 @@ export interface GroupDimmerStatus {
   splits?: GroupDimmerSplit[];
   directions?: GroupDimmerDirection[];
   speeds?: GroupDimmerSpeed[];
+  shapes?: GroupDimmerShape[];
+  wave_speeds?: GroupDimmerCycle[];
+  wave_directions?: GroupDimmerDirection[];
   groups?: Record<string, string[]>;
 }
 
@@ -1434,6 +1449,11 @@ export interface GroupDimmerStartRequest {
   phase_deg?: number;
   high?: number;
   low?: number;
+  shape?: GroupDimmerShape;
+  cycle_beats?: GroupDimmerCycle;
+  spread_deg?: number;
+  duty?: number;
+  groups?: number;
 }
 
 export const groupDimmerApi = {
