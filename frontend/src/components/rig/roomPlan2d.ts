@@ -25,7 +25,8 @@ import { pickDjBooth } from './previs/boothPick';
 import type { BoothSource } from './previs/boothPick';
 import { boxCorners, boxHeading, headingText } from './previs/raisedArea';
 import { scanRings, scanRisers, usableLine } from './previs/roomShell';
-import { pillarCorners, pillarWords, scanPillars } from './previs/pillars';
+import { clearOfPillars, pillarAt, pillarCorners, pillarWords, scanPillars } from './previs/pillars';
+import type { DrawnPillar } from './previs/pillars';
 
 export type PlanPoint = { x: number; z: number };
 export type PlanBounds = { xMin: number; xMax: number; zMin: number; zMax: number };
@@ -487,28 +488,42 @@ function floorCentre(points: PlanPoint[]): PlanPoint {
  * walls where it is nearer than that (the middle of an L's floor can fall
  * close to its notch, or in it). Then stepped clear of other fixtures the
  * same way, each step held to the walls and not to the deck.
+ *
+ * Slice 46: a room's pillars are kept clear of too. A place inside one (its
+ * footprint grown by `PILLAR_CLEARANCE`) is moved to the nearest place outside
+ * it, and no step lands in one; `clearOf` then names the pillar, so the
+ * notice can say so. It is left out when no pillar was in the way.
  */
 export function paletteClickSpot(
   stageWidth: number, stageDepth: number, walls: PlanWalls | null | undefined,
-  fixtures: PlanPoint[], clearance: number,
-): PlanPoint {
+  fixtures: PlanPoint[], clearance: number, pillars: readonly DrawnPillar[] = [],
+): PlanPoint & { clearOf?: string } {
   let start: PlanPoint = { x: 0, z: 0 };
   if (walls && !insideWalls(walls, 0, 0)) {
     const centre = floorCentre(walls.points);
     start = walls.outlined ? insetPoint(walls.points, centre.x, centre.z, clearance) : holdToWalls(walls, centre.x, centre.z);
   }
+  let clearOf: string | undefined;
+  const inPillar = pillars.length > 0 ? pillarAt(start.x, start.z, pillars) : null;
+  if (inPillar) {
+    clearOf = inPillar.name;
+    const out = clearOfPillars(start.x, start.z, pillars);
+    if (out && out.clear && (!walls || insideWalls(walls, out.x, out.z))) start = { x: out.x + 0, z: out.z + 0 };
+  }
+  const named = (spot: PlanPoint) => (clearOf ? { ...spot, clearOf } : spot);
   const taken = (x: number, z: number) =>
-    fixtures.some((fixture) => Math.hypot(fixture.x - x, fixture.z - z) < clearance);
-  if (!taken(start.x, start.z)) return start;
+    fixtures.some((fixture) => Math.hypot(fixture.x - x, fixture.z - z) < clearance)
+    || (pillars.length > 0 && pillarAt(x, z, pillars) !== null);
+  if (!taken(start.x, start.z)) return named(start);
 
   for (let ring = 1; ring <= 6; ring += 1) {
     const step = ring * clearance;
     for (const [dx, dz] of [[step, 0], [-step, 0], [0, step], [0, -step], [step, step], [-step, -step]]) {
       const spot = holdOnPlan(start.x + dx, start.z + dz, stageWidth, stageDepth, walls);
-      if (!taken(spot.x, spot.z)) return spot;
+      if (!taken(spot.x, spot.z)) return named(spot);
     }
   }
-  return start;
+  return named(start);
 }
 
 // ---------------------------------------------------------------------------

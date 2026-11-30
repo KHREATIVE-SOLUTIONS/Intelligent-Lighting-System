@@ -106,6 +106,92 @@ export function pillarCorners(pillar: DrawnPillar): Array<[number, number]> {
   ]);
 }
 
+/**
+ * How far clear of a pillar's face a place the app chooses for a fixture is
+ * kept (slice 46): enough for a clamp or a stand beside it. The server's
+ * scan placement keeps the same (suggest.py, PILLAR_CLEARANCE).
+ */
+export const PILLAR_CLEARANCE = 0.15;
+/** A nudge goes this little further than the edge, so rounding to the millimetre does not put it back. */
+const PAST_EDGE = 0.002;
+
+/** The pillar whose footprint, grown by `margin`, holds (x, z) on the plan; null for none. */
+export function pillarAt(
+  x: number, z: number, pillars: readonly DrawnPillar[], margin = PILLAR_CLEARANCE,
+): DrawnPillar | null {
+  for (const pillar of pillars) {
+    const dx = x - pillar.x;
+    const dz = z - pillar.z;
+    if (pillar.shape === 'round') {
+      if (Math.hypot(dx, dz) < pillar.radius + margin) return pillar;
+      continue;
+    }
+    const radians = (pillar.heading * Math.PI) / 180;
+    const u = dx * Math.cos(radians) + dz * Math.sin(radians);
+    const v = -dx * Math.sin(radians) + dz * Math.cos(radians);
+    if (Math.abs(u) < pillar.halfWidth + margin && Math.abs(v) < pillar.halfDepth + margin) return pillar;
+  }
+  return null;
+}
+
+/** The nearest place to (x, z) outside one pillar's footprint grown by `margin`. */
+function outsideOne(x: number, z: number, pillar: DrawnPillar, margin: number): { x: number; z: number } {
+  const dx = x - pillar.x;
+  const dz = z - pillar.z;
+  if (pillar.shape === 'round') {
+    const away = Math.hypot(dx, dz);
+    const reach = pillar.radius + margin + PAST_EDGE;
+    // Dead on its middle: out towards the audience (+Z), as good as any way.
+    if (away < 1e-9) return { x: pillar.x, z: pillar.z + reach };
+    return { x: pillar.x + (dx / away) * reach, z: pillar.z + (dz / away) * reach };
+  }
+  const radians = (pillar.heading * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  let u = dx * cos + dz * sin;
+  let v = -dx * sin + dz * cos;
+  const halfU = pillar.halfWidth + margin;
+  const halfV = pillar.halfDepth + margin;
+  // Out through the nearer side.
+  if (halfU - Math.abs(u) <= halfV - Math.abs(v)) u = (u >= 0 ? 1 : -1) * (halfU + PAST_EDGE);
+  else v = (v >= 0 ? 1 : -1) * (halfV + PAST_EDGE);
+  return { x: pillar.x + u * cos - v * sin, z: pillar.z + u * sin + v * cos };
+}
+
+/**
+ * A place the app chose for a fixture, moved to the nearest place outside any
+ * pillar it falls in (its footprint grown by `margin`). Null when it falls in
+ * none. `pillar` is the one it was in.
+ *
+ * Pillars standing close together can push it from one into the next, so it
+ * is asked again a few times; if it is still in one, the nearest clear place
+ * on rings round where it was (every 5 cm out to 3 m, 32 ways round) is taken.
+ * `clear` is false only when there is none.
+ */
+export function clearOfPillars(
+  x: number, z: number, pillars: readonly DrawnPillar[], margin = PILLAR_CLEARANCE,
+): { x: number; z: number; pillar: DrawnPillar; clear: boolean } | null {
+  const first = pillarAt(x, z, pillars, margin);
+  if (!first) return null;
+  let at = outsideOne(x, z, first, margin);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = pillarAt(at.x, at.z, pillars, margin);
+    if (!next) return { x: at.x, z: at.z, pillar: first, clear: true };
+    at = outsideOne(at.x, at.z, next, margin);
+  }
+  if (!pillarAt(at.x, at.z, pillars, margin)) return { x: at.x, z: at.z, pillar: first, clear: true };
+  for (let ring = 1; ring <= 60; ring += 1) {
+    const reach = ring * 0.05;
+    for (let way = 0; way < 32; way += 1) {
+      const angle = (way * Math.PI) / 16;
+      const px = x + reach * Math.cos(angle);
+      const pz = z + reach * Math.sin(angle);
+      if (!pillarAt(px, pz, pillars, margin)) return { x: px, z: pz, pillar: first, clear: true };
+    }
+  }
+  return { x, z, pillar: first, clear: false };
+}
+
 /** Words for a tooltip: "Pillar 1: round, 0.5 m across, floor to ceiling (5 m)". */
 export function pillarWords(pillar: DrawnPillar, ceiling?: number | null): string {
   const metres = (value: number) => `${Math.round(value * 100) / 100} m`;

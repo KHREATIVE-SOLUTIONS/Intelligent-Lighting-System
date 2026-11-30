@@ -12,6 +12,7 @@ import type { PositionSaveState } from './RigEditorToolbar';
 import FixturePalette from './FixturePalette';
 import StageView2D from './StageView2D';
 import { paletteClickSpot, planTrussTargets, roomPlan } from './roomPlan2d';
+import { scanPillars } from './previs/pillars';
 import {
   heightIdsOf, heightsBefore, nearestTruss, rowOf, snapshotPositions, withMoves, withSnapshot,
 } from './rowMove2d';
@@ -721,7 +722,7 @@ export default function RigBuilder() {
    * inside the deck; in a rig with a scanned room, inside the room's walls
    * (`paletteClickSpot`, docs/ROOM_SCAN.md).
    */
-  const paletteSpot = (): { x: number; z: number } => {
+  const paletteSpot = (): { x: number; z: number; clearOf?: string } => {
     const current = rigRef.current;
     if (!current) return { x: 0, z: 0 };
     return paletteClickSpot(
@@ -731,11 +732,14 @@ export default function RigBuilder() {
       roomPlan(current.room_shell)?.walls ?? null,
       current.fixtures.map((f) => ({ x: f.position_x, z: f.position_z })),
       ICON_CLEARANCE_M,
+      // And clear of the room's pillars (slice 46).
+      scanPillars(current.room_shell),
     );
   };
 
   // `y` comes with a drop onto scanned truss: the height the truss hangs at.
-  const addFixtureAt = useCallback(async (fixtureId: number, x: number, z: number, y?: number) => {
+  // `note` is said after the success words: where the app moved the place it chose, and why.
+  const addFixtureAt = useCallback(async (fixtureId: number, x: number, z: number, y?: number, note?: string) => {
     const current = rigRef.current;
     if (!current) return;
     await flushPositions();
@@ -769,7 +773,7 @@ export default function RigBuilder() {
       await fetchRig();
       setNotice({
         severity: 'success',
-        text: `Added ${fixture.model} at address ${next.address} (universe ${next.universe}).`,
+        text: `Added ${fixture.model} at address ${next.address} (universe ${next.universe}).${note ? ` ${note}` : ''}`,
       });
     } catch {
       setNotice({ severity: 'error', text: 'Could not add that fixture to the rig.' });
@@ -906,7 +910,10 @@ export default function RigBuilder() {
             onFixtureClick={(fixture) => {
               paletteDragRef.current = fixture;
               const spot = paletteSpot();
-              void addFixtureAt(fixture.id, spot.x, spot.z);
+              void addFixtureAt(
+                fixture.id, spot.x, spot.z, undefined,
+                spot.clearOf ? `Placed clear of ${spot.clearOf}.` : undefined,
+              );
             }}
           />
         </Paper>
