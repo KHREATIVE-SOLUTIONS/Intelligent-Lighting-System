@@ -13,7 +13,9 @@ import {
   DEFAULT_SCAN_OPTIONS,
   ROOM_SCAN_ACCEPT,
   ROOM_SCAN_MAX_BYTES,
+  chosenFilesText,
   fileProblem,
+  filesProblem,
   fixtureMoveText,
   foundLines,
   moveText,
@@ -200,6 +202,24 @@ describe('room scan requests', () => {
     expect(fileProblem({ name: 'club.obj', size: 0 })).toContain('empty');
   });
 
+  it('checks files chosen together one by one and against the limit together (slice 41)', () => {
+    const half = ROOM_SCAN_MAX_BYTES / 2;
+    expect(filesProblem([{ name: 'club.obj', size: 1024 }])).toBeNull();
+    expect(filesProblem([{ name: 'club.obj', size: half }, { name: 'club.png', size: half }])).toBeNull();
+    expect(filesProblem([{ name: 'club.obj', size: half }, { name: 'club.png', size: half + 1 }]))
+      .toBe('The 2 files come to 200 MB together. The limit is 200 MB: export the scan at a lower detail.');
+    expect(filesProblem([{ name: 'club.obj', size: 1024 }, { name: 'club.mtl', size: 0 }])).toBe('club.mtl is empty.');
+    expect(filesProblem([])).toBe('No file was chosen.');
+  });
+
+  it('names the files chosen with their size together', () => {
+    const mb = 1024 * 1024;
+    expect(chosenFilesText([{ name: 'club.obj', size: 1.25 * mb }])).toBe('club.obj (1.3 MB)');
+    expect(chosenFilesText([
+      { name: 'club.obj', size: mb }, { name: 'club.mtl', size: 0.1 * mb }, { name: 'wall.png', size: 2 * mb },
+    ])).toBe('club.obj, club.mtl and wall.png (3.1 MB)');
+  });
+
   it('lets the file picker choose a glTF, which is what most scanning apps export', () => {
     const endings = ROOM_SCAN_ACCEPT.split(',');
     expect(endings).toEqual(expect.arrayContaining(['.glb', '.gltf', '.obj', '.ply', '.usdz', '.usda', '.json']));
@@ -316,9 +336,9 @@ describe('room scan wording', () => {
     })).toBe('(-3.00, 6.00, -1.50) to (-3.00, 4.00, 0.50)');
   });
 
-  it('offers every ending the server reads, glTF and binary USD among them, and a zip of a scan last', () => {
+  it('offers every ending the server reads, glTF and binary USD among them, then a zip, then an OBJ\'s own files', () => {
     expect(ROOM_SCAN_ACCEPT.split(',')).toEqual([
-      '.obj', '.ply', '.glb', '.gltf', '.usdz', '.usdc', '.usda', '.json', '.zip',
+      '.obj', '.ply', '.glb', '.gltf', '.usdz', '.usdc', '.usda', '.json', '.zip', '.mtl', '.png', '.jpg', '.jpeg',
     ]);
     expect(fileProblem({ name: 'polycam-export.zip', size: 1024 })).toBeNull();
   });

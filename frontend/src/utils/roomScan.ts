@@ -21,8 +21,9 @@ export const DEFAULT_SCAN_OPTIONS: RoomScanOptions = { units: 'auto', upAxis: 'a
  * RoomPlan JSON; a .gltf sent on its own must hold its data inside it (a .glb always does). A .zip is
  * what a scan app shares when the scan is several files: a .gltf with its .bin, or an .obj with its
  * .mtl and textures. The server reads the one model in it, and a .gltf's .bin from beside it.
+ * Slice 41: an .obj may also be chosen together with its .mtl and its .png or .jpg, not zipped.
  */
-export const ROOM_SCAN_ACCEPT = '.obj,.ply,.glb,.gltf,.usdz,.usdc,.usda,.json,.zip';
+export const ROOM_SCAN_ACCEPT = '.obj,.ply,.glb,.gltf,.usdz,.usdc,.usda,.json,.zip,.mtl,.png,.jpg,.jpeg';
 
 /** The server's own limit (room_scan.MAX_UPLOAD_BYTES). Checked here first so a huge file is not sent to be refused. */
 export const ROOM_SCAN_MAX_BYTES = 200 * 1024 * 1024;
@@ -709,6 +710,33 @@ export function fileProblem(file: { name: string; size: number }): string | null
       + `${ROOM_SCAN_MAX_BYTES / (1024 * 1024)} MB: export the scan at a lower detail.`;
   }
   return null;
+}
+
+/**
+ * Why the files chosen together cannot be sent (slice 41), or null when they can: the first one that
+ * cannot be sent at all, or all of them past the server's limit together. One file is fileProblem's.
+ */
+export function filesProblem(files: { name: string; size: number }[]): string | null {
+  if (files.length === 0) return 'No file was chosen.';
+  for (const file of files) {
+    const problem = fileProblem(file);
+    if (problem) return problem;
+  }
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (files.length > 1 && total > ROOM_SCAN_MAX_BYTES) {
+    return `The ${files.length} files come to ${(total / (1024 * 1024)).toFixed(0)} MB together. The limit is `
+      + `${ROOM_SCAN_MAX_BYTES / (1024 * 1024)} MB: export the scan at a lower detail.`;
+  }
+  return null;
+}
+
+/** The files chosen, by name, with their size: "club.obj (1.2 MB)" or "club.obj, club.mtl and wall.png (3.4 MB)". */
+export function chosenFilesText(files: { name: string; size: number }[]): string {
+  const names = files.map((file) => file.name);
+  const listed = names.length <= 1 ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  return `${listed} (${(total / (1024 * 1024)).toFixed(1)} MB)`;
 }
 
 /**

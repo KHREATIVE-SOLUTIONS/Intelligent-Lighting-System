@@ -52,7 +52,9 @@ import {
   handEditWarningEntries,
   handEditsLine,
   keepAllButtonText,
+  chosenFilesText,
   fileProblem,
+  filesProblem,
   fixtureMoveText,
   foundLines,
   fixtureCountText,
@@ -111,7 +113,8 @@ export default function RoomScanDialog({
   onView3D,
   pendingCarryOver = [],
 }: RoomScanDialogProps) {
-  const [file, setFile] = useState<File | null>(null);
+  // One file as it always was, or (slice 41) the files of one scan chosen together, sent together.
+  const [file, setFile] = useState<File | File[] | null>(null);
   const [options, setOptions] = useState<RoomScanOptions>(DEFAULT_SCAN_OPTIONS);
   const [preview, setPreview] = useState<RoomScanPreview | null>(null);
   const [applied, setApplied] = useState<RoomScanPreview | null>(null);
@@ -150,7 +153,7 @@ export default function RoomScanDialog({
     setCarrying(null);
   }, [open, rigId]);
 
-  const runPreview = useCallback(async (chosen: File, using: RoomScanOptions) => {
+  const runPreview = useCallback(async (chosen: File | File[], using: RoomScanOptions) => {
     const request = requestRef.current + 1;
     requestRef.current = request;
     setPreview(null);
@@ -172,10 +175,12 @@ export default function RoomScanDialog({
   }, [rigId]);
 
   const handleFile = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const chosen = event.target.files?.[0] ?? null;
+    const picked = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!chosen) return;
-    const problem = fileProblem(chosen);
+    if (picked.length === 0) return;
+    // One file is sent exactly as before; several (an .obj, its .mtl and its image) together.
+    const chosen: File | File[] = picked.length === 1 ? picked[0] : picked;
+    const problem = picked.length === 1 ? fileProblem(picked[0]) : filesProblem(picked);
     if (problem) {
       requestRef.current += 1;
       setFile(null);
@@ -346,6 +351,7 @@ export default function RoomScanDialog({
           Scan the room with a phone (Polycam, Scaniverse, Apple RoomPlan) and export it as OBJ, PLY or
           glTF (.glb or .gltf), as USDZ, USDC or USDA (binary USD is read as well as text), or as RoomPlan JSON.
           If the app shares a zip (a glTF with its .bin, or an OBJ with its textures), choose the zip as it is.
+          If it shares an OBJ as separate files, choose the .obj, its .mtl and its image together.
           The scan is read for the floor,
           walls and ceiling, any stage, riser or booth, and trusses or bars overhead. Everything it
           finds is a suggestion: you see it here first, and nothing is stored until you apply it.
@@ -356,6 +362,7 @@ export default function RoomScanDialog({
             ref={fileInputRef}
             type="file"
             accept={ROOM_SCAN_ACCEPT}
+            multiple
             onChange={handleFile}
             style={{ display: 'none' }}
           />
@@ -368,8 +375,8 @@ export default function RoomScanDialog({
             {file ? 'Choose another file' : 'Choose a scan file'}
           </Button>
           {file && (
-            <Typography variant="body2">
-              {file.name} ({(file.size / (1024 * 1024)).toFixed(1)} MB)
+            <Typography variant="body2" data-testid="room-scan-chosen">
+              {chosenFilesText(Array.isArray(file) ? file : [file])}
             </Typography>
           )}
         </Stack>

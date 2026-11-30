@@ -1489,15 +1489,29 @@ export const importExportApi = {
 // Back to the console: grandMA2 and MVR, for a database rig or a demo preset.
 // Fetched through `api` so the operator's session token goes with the request.
 /**
+ * The upload for a room scan: one file in the `file` field, as it always was, or (slice 41) the files
+ * of one scan chosen together, each in the repeated `files` field. One file in an array is sent as `file`.
+ */
+export function roomScanFormData(file: File | File[]): FormData {
+  const formData = new FormData();
+  const files = Array.isArray(file) ? file : [file];
+  if (files.length === 1) {
+    formData.append('file', files[0]);
+  } else {
+    for (const each of files) formData.append('files', each);
+  }
+  return formData;
+}
+
+/**
  * Room scan (docs/ROOM_SCAN.md). The file is sent for the preview and again to
  * apply: the server keeps nothing between the two, so what is applied is what
  * that file says, read with those options.
  */
 export const roomScanApi = {
   /** Reads the scan against the rig and writes nothing. */
-  preview: async (rigId: number, file: File, options: RoomScanOptions): Promise<RoomScanPreview> => {
-    const formData = new FormData();
-    formData.append('file', file);
+  preview: async (rigId: number, file: File | File[], options: RoomScanOptions): Promise<RoomScanPreview> => {
+    const formData = roomScanFormData(file);
     const response = await api.post(roomScanPath(rigId), formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: roomScanParams(options),
@@ -1508,12 +1522,11 @@ export const roomScanApi = {
   /** Stores the suggested room on the rig and, when asked, moves its unconfirmed template guesses. */
   apply: async (
     rigId: number,
-    file: File,
+    file: File | File[],
     options: RoomScanOptions,
     moveFixtures: boolean,
   ): Promise<RoomScanPreview> => {
-    const formData = new FormData();
-    formData.append('file', file);
+    const formData = roomScanFormData(file);
     const response = await api.post(roomScanPath(rigId), formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       params: roomScanParams(options, { moveFixtures }),
