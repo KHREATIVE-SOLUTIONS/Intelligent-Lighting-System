@@ -2608,6 +2608,7 @@ class EffectsEngine:
             bar_offset=int(self._clock_bar_offset),
             bpm=60.0 / period,
             flash_hz=group_dimmer.stage_flash_hz(allowed, cap),
+            rig_size=len(self.fixtures.fixtures),
         )
 
     def _apply_group_dimmers(self) -> None:

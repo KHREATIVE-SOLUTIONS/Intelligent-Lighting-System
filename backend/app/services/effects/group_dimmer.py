@@ -32,6 +32,12 @@ still alternate (A on beat 1, B on beat 3) instead of B never firing. Every
 hit of either side is one flash to the output stage, which counts per rig, so
 the stride and the runtime guard are the bump's own.
 
+D3, **chase** (`effect="chase"`): intensity steps through the ordered list
+on the beat, forward, reverse, bounce, centre-out or seeded random, at 1/4 to
+4 beats per step, with MA-style width, fade, blocks, wings and phase, `level`
+and `floor` as its high and low. The pattern is `dimmer_chase`; here it gets
+its own `ChaseClock` from the same beat source, and none of the hit path below.
+
 Two hard rules
 --------------
 **Full black.** Between hits the group is at exactly 0.0, not "nearly dark".
@@ -78,9 +84,16 @@ from dataclasses import dataclass, field, asdict
 from typing import Deque, Dict, Hashable, Iterable, List, Optional, Sequence, Tuple
 
 from . import live_dimmer
+from .dimmer_chase import (
+    BLOCKS_MAX, DIRECTIONS, PHASE_MAX_DEG, SPEEDS, WIDTH_MAX, WINGS_MAX,
+    ChaseClock, ChasePattern, normalise_direction, normalise_speed,
+)
 from .selection_order import _position_of as position_of, normalise_mode, ordered_ids
 
-EFFECTS = ("beat_bump", "odd_even")
+EFFECTS = ("beat_bump", "odd_even", "chase")
+# A shorter chase step is taken back only once it fits this much faster tempo,
+# so a BPM that hovers on the line does not flip the step length every beat.
+CHASE_SPEEDUP_MARGIN = 1.03
 SPLITS = ("odd_even", "left_right", "inside_outside")
 _EFFECT_ALIASES = {"alternate": "odd_even", "alternating": "odd_even", "odd-even": "odd_even", "bump": "beat_bump"}
 _SPLIT_ALIASES = {"odd-even": "odd_even", "left-right": "left_right", "inside-outside": "inside_outside",
@@ -243,6 +256,14 @@ class BumpSettings:
     level: float = 1.0
     beat_source: str = "auto"
     split: str = "odd_even"   # odd_even effect only: how the two sides are chosen
+    # chase only (D3). `level` and `floor` are the chase's high and low.
+    direction: str = "forward"
+    speed_beats: float = 1.0  # beats per step: 1/4, 1/2, 1, 2 or 4
+    width: int = 1            # steps a slot stays lit: how many are on at once
+    fade: float = 0.0         # fraction of a step a change takes; 0 snaps
+    blocks: int = 1           # adjacent fixtures that act as one slot
+    wings: int = 1            # mirrored parts that run together
+    phase_deg: float = 0.0    # each slot this much of a step behind the one before
 
     def cleaned(self) -> "BumpSettings":
         effect = str(self.effect or "beat_bump").strip().lower()
@@ -267,7 +288,18 @@ class BumpSettings:
             level=min(1.0, max(floor, _finite(self.level, 1.0))),
             beat_source=source,
             split=split,
+            direction=normalise_direction(self.direction),
+            speed_beats=normalise_speed(self.speed_beats),
+            width=int(min(WIDTH_MAX, max(1, _finite(self.width, 1.0)))),
+            fade=min(1.0, max(0.0, _finite(self.fade, 0.0))),
+            blocks=int(min(BLOCKS_MAX, max(1, _finite(self.blocks, 1.0)))),
+            wings=int(min(WINGS_MAX, max(1, _finite(self.wings, 1.0)))),
+            phase_deg=min(PHASE_MAX_DEG, max(0.0, _finite(self.phase_deg, 0.0))),
         )
+
+    def chase_pattern(self, order: Sequence[Hashable]) -> ChasePattern:
+        return ChasePattern(list(order), direction=self.direction, width=self.width, fade=self.fade,
+                            blocks=self.blocks, wings=self.wings, phase_deg=self.phase_deg, seed=self.seed)
 
 
 @dataclass
@@ -278,6 +310,19 @@ class BeatInput:
     bar_offset: int = 0                    # beat index that is beat 1, mod 4
     bpm: float = 120.0
     flash_hz: float = STAGE_STRICT_HZ      # what the output stage will allow
+    rig_size: int = 0                      # fixtures in the rig, for the rig-wide flash limit
+
+
+@dataclass
+class ChaseRun:
+    """A running chase: its pattern, its clock, and a configuration waiting for a step boundary."""
+
+    pattern: ChasePattern
+    clock: ChaseClock = field(default_factory=ChaseClock)
+    multiplier: Optional[int] = None        # the flash fit's doubling of the chosen speed
+    pending: Optional[ChasePattern] = None
+    fit_key: Optional[Tuple] = None
+    x: Optional[float] = None               # step position on the last frame
 
 
 @dataclass
@@ -296,6 +341,8 @@ class GroupBump:
     # odd_even: which side each fixture is on, and each side's last hit.
     sides: Dict[Hashable, int] = field(default_factory=dict)
     side_hit: List[Optional[float]] = field(default_factory=lambda: [None, None])
+    # chase: its own pattern and clock; never uses the hit path above.
+    chase: Optional[ChaseRun] = None
 
 
 class GroupDimmerEffects:
@@ -318,14 +365,25 @@ class GroupDimmerEffects:
         name = str(group)
         order = ordered_ids(list(selection), positions, clean.order_mode, clean.seed)
         sides = split_sides(order, clean.split, clean.order_mode, positions) if clean.effect == "odd_even" else {}
+        pattern = clean.chase_pattern(order) if clean.effect == "chase" else None
         running = self._groups.get(name)
         if running is not None and running.selection == list(selection):
             # Reconfigure in place: the beat count carries on, no stray hit.
+            if pattern is not None and running.chase is not None:
+                # Chase to chase: the step count carries on and the new
+                # pattern and speed take over on the next step boundary.
+                running.chase.pending = pattern
+                running.chase.fit_key = None
+            elif pattern is not None:
+                running.chase = ChaseRun(pattern=pattern)
+            else:
+                running.chase = None
             running.settings = clean
             running.order = order
             running.sides = sides
             return running
-        bump = GroupBump(group=name, selection=list(selection), settings=clean, order=order, sides=sides)
+        bump = GroupBump(group=name, selection=list(selection), settings=clean, order=order, sides=sides,
+                         chase=ChaseRun(pattern=pattern) if pattern is not None else None)
         self._groups[name] = bump
         return bump
 
@@ -398,10 +456,52 @@ class GroupDimmerEffects:
                 for hit in bump.side_hit)
         return a, b
 
+    def _chase_multiplier(self, run: ChaseRun, settings: BumpSettings, bpm: float, beat: BeatInput) -> Optional[int]:
+        """How many times the chosen step length the flash budget needs at this tempo."""
+        hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
+        allowed, window = flash_allowance(hz)
+        pattern = run.pending or run.pattern
+        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+        if key == run.fit_key:
+            return run.multiplier
+        args = (allowed, window, settings.level, settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+        wanted = pattern.fit_multiplier(settings.speed_beats, bpm, *args)
+        current = run.multiplier
+        if wanted is not None and current is not None and wanted < current:
+            # Speed back up only with some margin, or not past the margin's answer.
+            margin = pattern.fit_multiplier(settings.speed_beats, bpm * CHASE_SPEEDUP_MARGIN, *args)
+            wanted = current if margin is None else max(wanted, min(current, margin))
+        run.fit_key = key
+        run.multiplier = wanted
+        return wanted
+
+    def _chase_step(self, bump: GroupBump, beat: BeatInput, now: float) -> Dict[Hashable, float]:
+        """Advance a chase one frame. Returns its fixtures' levels."""
+        run = bump.chase
+        settings = bump.settings
+        source, position, _offset = self._beat_position(bump, beat, now)
+        bump.source = source
+        bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
+        multiplier = self._chase_multiplier(run, settings, bpm, beat)
+        wanted = None if multiplier is None else settings.speed_beats * multiplier
+        if multiplier is None:
+            # No step length fits the flash budget: hold the group at low.
+            position = None
+        x, crossed = run.clock.position(position, source, wanted)
+        if crossed and run.pending is not None:
+            run.pattern, run.pending = run.pending, None
+        run.x = x
+        return run.pattern.levels(x, settings.level, settings.floor)
+
     def render(self, beat: BeatInput, now: float) -> Dict[Hashable, float]:
         """Every affected fixture's intensity on this frame. A fixture in two groups takes the higher."""
         out: Dict[Hashable, float] = {}
         for bump in self._groups.values():
+            if bump.chase is not None:
+                for fid, level in self._chase_step(bump, beat, now).items():
+                    if level > out.get(fid, -1.0):
+                        out[fid] = level
+                continue
             levels = self._step(bump, beat, now)
             sides = bump.sides
             for fid in bump.order:
@@ -427,10 +527,33 @@ class GroupDimmerEffects:
                         "a": [str(fid) for fid in bump.order if bump.sides.get(fid) == SIDE_A],
                         "b": [str(fid) for fid in bump.order if bump.sides.get(fid) == SIDE_B],
                     }} if bump.settings.effect == "odd_even" else {}),
+                    **(self._chase_status(bump) if bump.chase is not None else {}),
                 }
                 for bump in self._groups.values()
             ],
             "tap_bpm": round(self.tap_clock.bpm, 2) if self.tap_clock.bpm else None,
             "available_effects": list(EFFECTS),
             "splits": list(SPLITS),
+            "directions": list(DIRECTIONS),
+            "speeds": list(SPEEDS),
+        }
+
+    @staticmethod
+    def _chase_status(bump: GroupBump) -> Dict:
+        run = bump.chase
+        pattern = run.pattern
+        step_len = run.clock.step_len
+        x = run.x
+        return {
+            "high": bump.settings.level,
+            "low": bump.settings.floor,
+            # The D1 stride and hit count say nothing about a chase.
+            "stride_beats": None,
+            "slots": [[str(fid) for fid in slot] for slot in pattern.slots],
+            "period_steps": pattern.period,
+            "width_in_use": pattern.width,
+            "step": int(math.floor(x + 1e-9)) if x is not None and x >= 0 else None,
+            "step_beats_in_use": step_len if x is not None else None,
+            "flash_limit_multiplier": run.multiplier,
+            "lit": [str(fid) for fid in pattern.lit_at(x)],
         }
