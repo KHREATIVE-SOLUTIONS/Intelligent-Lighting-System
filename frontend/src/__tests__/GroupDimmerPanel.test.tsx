@@ -103,8 +103,12 @@ describe('GroupDimmerPanel', () => {
     expect(screen.queryByText('Downbeat only')).toBeNull();
     fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Direction' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Bounce' }));
-    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Speed' }));
-    fireEvent.click(await screen.findByRole('option', { name: '1/2 beat' }));
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Speed' }));
+    await screen.findByRole('option', { name: '1/4 beat' });
+    // Only this menu's options: the Direction menu may still be closing.
+    const speeds = screen.getAllByRole('option').map((o) => o.textContent).filter((t) => /beat/.test(t ?? ''));
+    expect(speeds).toEqual(['1/4 beat', '1/2 beat', '1 beat', '2 beats', '4 beats']);
+    fireEvent.click(screen.getByRole('option', { name: '1/2 beat' }));
     fireEvent.change(screen.getByLabelText('Width'), { target: { value: '2' } });
     fireEvent.change(screen.getByLabelText('Fade'), { target: { value: '0.25' } });
     fireEvent.change(screen.getByLabelText('Blocks'), { target: { value: '2' } });

@@ -376,6 +376,7 @@ class ChaseClock:
         self.source: Optional[str] = None
         self.last_beats: Optional[float] = None
         self.last_x: Optional[float] = None
+        self.dark_until_anchor = False
 
     def _anchor(self, beats: float, step: int, step_len: float) -> None:
         self.anchor_beat = float(math.ceil(beats - 1e-6))
@@ -391,6 +392,14 @@ class ChaseClock:
             return None, False
         if self.anchor_beat is None:
             self._anchor(beats, 0, wanted_len)
+        elif self.source is None:
+            # Back from a gap with no beat, when the group was held dark: stay
+            # dark and carry on with the next step on the next whole beat.
+            step = int(math.floor(self.last_x + _EPS)) + 1 if self.last_x is not None and self.last_x >= 0 \
+                else self.anchor_step
+            self._anchor(beats, step, wanted_len)
+            self.last_x = None
+            self.dark_until_anchor = True
         elif source != self.source or (self.last_beats is not None and beats < self.last_beats - 1.0):
             # Carry on from the step after the one shown, on the next whole beat.
             step = int(math.floor(self.last_x + _EPS)) + 1 if self.last_x is not None and self.last_x >= 0 \
@@ -411,9 +420,14 @@ class ChaseClock:
                 x = self.anchor_step + (beats - self.anchor_beat) / self.step_len
 
         if x < self.anchor_step - _EPS:
-            # Waiting for the anchor beat: before the first step everything is
-            # off; after a re-anchor the current step holds.
-            x = self.anchor_step - self.HOLD if self.anchor_step > 0 else -1.0
+            # Waiting for the anchor beat: before the first step, and after a
+            # gap with no beat, everything is off; after a clock reset or a
+            # source switch the current step holds.
+            if self.anchor_step == 0 or self.dark_until_anchor:
+                return None, False
+            x = self.anchor_step - self.HOLD
+        else:
+            self.dark_until_anchor = False
         if self.last_x is not None and x < self.last_x:
             x = self.last_x
         self.last_x = x

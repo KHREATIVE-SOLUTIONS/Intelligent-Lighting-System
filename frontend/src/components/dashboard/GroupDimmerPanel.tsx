@@ -42,7 +42,9 @@ export const SPEED_LABELS: Record<string, string> = {
   '4': '4 beats',
 };
 
-const beatsLabel = (beats: number) => SPEED_LABELS[String(beats)] ?? `${beats} beats`;
+// Explicit: object keys that look like integers ('1', '2', '4') iterate before '0.25'.
+const SPEED_ORDER = ['0.25', '0.5', '1', '2', '4'];
+const beatsLabel =(beats: number) => SPEED_LABELS[String(beats)] ?? `${beats} beats`;
 const clampInt = (value: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Math.round(Number.isFinite(value) ? value : lo)));
 
@@ -195,7 +197,7 @@ export default function GroupDimmerPanel() {
               sx={{ minWidth: 120 }}
               title="Beats per step: the chase follows the tempo"
             >
-              {Object.keys(SPEED_LABELS).map((beats) => (
+              {SPEED_ORDER.map((beats) => (
                 <MenuItem key={beats} value={beats}>
                   {SPEED_LABELS[beats]}
                 </MenuItem>

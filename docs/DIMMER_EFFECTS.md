@@ -156,6 +156,8 @@ higher level. Swapping the live rig stops every group effect.
     that lies on the new length's beat grid.
   - The position never runs backwards. A clock reset or a switch between audio and tap holds the
     current step, and the next step starts on the next whole beat.
+  - With no beat at all (audio lost and no tap tempo), the group holds at `low`. When the beat
+    returns, the group stays dark until the next whole beat and then carries on from the next step.
   - Reconfiguring a running chase keeps the step count. The new pattern takes over on the next step.
 - **API:** `POST /api/effects/group-dimmer/start` with `"effect": "chase"` and any of `direction`,
   `speed_beats`, `width`, `fade`, `blocks`, `wings`, `phase_deg`, `high`, `low`.
@@ -187,7 +189,9 @@ It slows a rise over budget into a fade.
   lets the stage smear it. As D1 does, it doubles the step (x2, x4...) until no fixture has more
   rises in any window than the stage allows, with 5% tempo headroom, and it stays on the beat grid.
   A shorter step is only taken back once it fits a 3% faster tempo, so a BPM on the line does not
-  flip the step length back and forth.
+  flip the step length back and forth. One exception: when the tempo jumps up past a limit, the
+  longer step waits for a boundary on its own beat grid. A step or two can therefore still run at
+  the old rate, and the stage may soften those few into a fade.
 - **What that means at the default limit (2 a second):**
   - A forward chase of N fixtures needs a step of at least about 1.16 s / 2N.
   - 4 fixtures at 1/4 beat run as set up to about 103 BPM. Above that they step every 1/2 beat.

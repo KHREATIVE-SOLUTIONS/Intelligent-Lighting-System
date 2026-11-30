@@ -284,12 +284,35 @@ def test_a_clock_reset_holds_the_step_and_carries_on_from_the_next_one():
 def test_reconfiguring_a_running_chase_keeps_the_step_count():
     fx = GroupDimmerEffects()
     fx.start("g", list("abcd"), chase())
-    drive(fx, 3.0, bpm=90)
-    before = fx._groups["g"].chase.x
+    _, beats = drive(fx, 3.0, bpm=90)  # beats 0.3 .. ~4.8: steps 0..2 shown, forward
+    step_before = int(math.floor(fx._groups["g"].chase.x))
     fx.start("g", list("abcd"), chase(direction="reverse"))
-    assert fx._groups["g"].chase.x == before
+    frames, end = drive(fx, 3.0, bpm=90, beats=beats, t0=3.0)
+    onsets = on_beats(frames)
+    # Counted on through the change, no restart: step n is still beat n + 1.
+    assert int(math.floor(fx._groups["g"].chase.x + 1e-9)) == int(math.floor(end - 1.0 + 1e-9))
+    # From the next step boundary on, the reverse lap is shown at the carried-on step count.
+    reverse = list("dcba")
+    for n, (beat_no, levels) in enumerate(onsets):
+        assert lit(levels) == (reverse[(step_before + 1 + n) % 4],)
     fx.start("g", list("abcd"), BumpSettings(effect="beat_bump"))
     assert fx._groups["g"].chase is None
+
+
+def test_after_an_audio_dropout_the_group_stays_dark_until_the_next_beat():
+    fx = GroupDimmerEffects()
+    fx.start("g", list("abcd"), chase())
+    _, beats = drive(fx, 2.0, bpm=120)  # steps 0..2 shown
+    shown = int(math.floor(fx._groups["g"].chase.x))
+    dark = fx.render(BeatInput(audio_beats=None, bpm=120), 2.1)
+    assert set(dark.values()) == {0.0}  # no beat: the group holds black
+    # The beat comes back mid-beat: still black until the next whole beat, then the next step.
+    frames, _ = drive(fx, 1.0, bpm=120, beats=10.4, t0=2.2)
+    for _, b, levels in frames:
+        if b < 11.0 - 1e-6:
+            assert set(levels.values()) == {0.0}
+        elif b < 12.0 - 1e-6:
+            assert lit(levels) == ("abcd"[(shown + 1) % 4],)
 
 
 def test_unknown_direction_and_speed_are_refused():
