@@ -52,6 +52,11 @@ class ScanMesh:
     notes: List[str] = field(default_factory=list)
     # Things the file names outright (RoomPlan's objects), for the report.
     objects: List[Dict[str, Any]] = field(default_factory=list)
+    # How the scan looks, kept only for its display copy (display_mesh.py); the room is read without them.
+    colors: Optional[np.ndarray] = None        # (N, 3) float32 linear 0..1, per vertex (PLY colours, glTF COLOR_0)
+    uvs: Optional[np.ndarray] = None           # (N, 2) float32 glTF TEXCOORD_0, as the file has them
+    texture: Optional[bytes] = None            # the one base-colour image those UVs go with (PNG or JPEG)
+    texture_mime: Optional[str] = None
 
     @property
     def is_point_cloud(self) -> bool:
@@ -87,12 +92,24 @@ def _checked(mesh: ScanMesh) -> ScanMesh:
     else:
         faces = None
 
+    # Colours and UVs are kept only where there is one for every point.
+    if mesh.colors is not None and len(mesh.colors) != len(vertices):
+        mesh.colors = None
+    if mesh.uvs is not None and len(mesh.uvs) != len(vertices):
+        mesh.uvs = None
+    if mesh.uvs is None:
+        mesh.texture = mesh.texture_mime = None
+
     if faces is None:
         # A point cloud: only the readable points count.
         if mesh.normals is not None and len(mesh.normals) == len(vertices):
             mesh.normals = np.asarray(mesh.normals, dtype=np.float64)[finite]
         else:
             mesh.normals = None
+        if mesh.colors is not None:
+            mesh.colors = mesh.colors[finite]
+        if mesh.uvs is not None:
+            mesh.uvs = mesh.uvs[finite]
         vertices = vertices[finite]
     elif mesh.normals is not None and len(mesh.normals) != len(vertices):
         mesh.normals = None
@@ -233,8 +250,37 @@ def _vertex_columns(element: _PlyElement, table: np.ndarray) -> Tuple[np.ndarray
     return positions, normals
 
 
+_PLY_COLOUR_NAMES = (("red", "green", "blue"), ("diffuse_red", "diffuse_green", "diffuse_blue"), ("r", "g", "b"))
+
+
+def srgb_to_linear(values: np.ndarray) -> np.ndarray:
+    """sRGB 0..1 to linear 0..1, as glTF's COLOR_0 is."""
+    values = np.clip(values, 0.0, 1.0)
+    return np.where(values <= 0.04045, values / 12.92, ((values + 0.055) / 1.055) ** 2.4)
+
+
+def _vertex_colours(element: _PlyElement, table: Any) -> Optional[np.ndarray]:
+    """(N, 3) linear 0..1 colours out of a PLY vertex table, or None where it has none.
+
+    PLY colours are sRGB as a camera saw them: bytes 0..255, or now and then
+    whole numbers to 65535 or floats 0..1.
+    """
+    by_name = {p.name: p for p in element.properties}
+    for names in _PLY_COLOUR_NAMES:
+        if all(n in by_name for n in names):
+            kind = np.dtype(by_name[names[0]].dtype)
+            rgb = np.stack([np.asarray(table[n], dtype=np.float64) for n in names], axis=1)
+            if kind.kind == "f":
+                top = 255.0 if np.nanmax(rgb, initial=0.0) > 1.0 else 1.0
+            else:
+                top = float(np.iinfo(kind).max) if kind.itemsize > 1 else 255.0
+            rgb = np.nan_to_num(rgb / top)
+            return srgb_to_linear(rgb).astype(np.float32)
+    return None
+
+
 def _ply_binary(content: bytes, offset: int, elements: List[_PlyElement], order: str):
-    positions = normals = None
+    positions = normals = colours = None
     faces: Optional[np.ndarray] = None
     for element in elements:
         if not element.has_list:
@@ -245,13 +291,14 @@ def _ply_binary(content: bytes, offset: int, elements: List[_PlyElement], order:
             if element.name == "vertex":
                 table = np.frombuffer(content, dtype=dtype, count=element.count, offset=offset)
                 positions, normals = _vertex_columns(element, table)
+                colours = _vertex_colours(element, table)
             offset += size
             continue
 
         triangles, offset = _ply_binary_lists(content, offset, element, order)
         if element.name == "face":
             faces = triangles
-    return positions, normals, faces
+    return positions, normals, faces, colours
 
 
 def _ply_binary_lists(content: bytes, offset: int, element: _PlyElement, order: str):
@@ -304,7 +351,7 @@ def _ply_binary_lists(content: bytes, offset: int, element: _PlyElement, order: 
 
 def _ply_ascii(content: bytes, offset: int, elements: List[_PlyElement]):
     lines = content[offset:].decode("ascii", errors="replace").splitlines()
-    positions = normals = None
+    positions = normals = colours = None
     faces: List[Tuple[int, int, int]] = []
     at = 0
     for element in elements:
@@ -323,6 +370,7 @@ def _ply_ascii(content: bytes, offset: int, elements: List[_PlyElement]):
                 raise RoomScanError("The PLY's vertex rows do not match its header.")
             table = {p.name: table_rows[:, i] for i, p in enumerate(element.properties)}
             positions, normals = _vertex_columns(element, table)  # type: ignore[arg-type]
+            colours = _vertex_colours(element, table)
         elif element.name == "face":
             # The first list on the row is the corners; that is how every exporter writes it.
             lead = 0
@@ -339,7 +387,7 @@ def _ply_ascii(content: bytes, offset: int, elements: List[_PlyElement]):
                     continue
                 if len(corners) >= 3:
                     faces.extend(fan(corners))
-    return positions, normals, (np.array(faces, dtype=np.int64) if faces else None)
+    return positions, normals, (np.array(faces, dtype=np.int64) if faces else None), colours
 
 
 def parse_ply(content: bytes, source_file: str = "") -> ScanMesh:
@@ -352,16 +400,16 @@ def parse_ply(content: bytes, source_file: str = "") -> ScanMesh:
             raise RoomScanError(f"The PLY says it holds {element.count:,} '{element.name}' rows, which this cannot read.")
 
     if fmt == "ascii":
-        positions, normals, faces = _ply_ascii(content, offset, elements)
+        positions, normals, faces, colours = _ply_ascii(content, offset, elements)
     else:
         order = "<" if fmt == "binary_little_endian" else ">"
-        positions, normals, faces = _ply_binary(content, offset, elements, order)
+        positions, normals, faces, colours = _ply_binary(content, offset, elements, order)
 
     if positions is None or not len(positions):
         raise RoomScanError("The PLY holds no points.")
     mesh = ScanMesh(
         vertices=positions, faces=faces, normals=normals,
-        format="ply", source_file=source_file,
+        format="ply", source_file=source_file, colors=colours,
     )
     if faces is None:
         mesh.notes.append("The PLY has no faces: it was read as a point cloud.")

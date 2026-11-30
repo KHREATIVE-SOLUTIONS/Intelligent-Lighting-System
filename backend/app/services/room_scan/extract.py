@@ -109,10 +109,41 @@ class ScanOptions:
 
 
 @dataclass
+class RoomFrame:
+    """How the file's own axes were taken to the room's, exactly, in the order they were applied.
+
+    The shell keeps only rounded parts of this (`scan.wall_turn_deg`) and not the floor level or
+    the centre at all, so anything else put in the room's frame (the display copy of the mesh,
+    display_mesh.py) has to come from here and not be worked back out of the shell.
+    """
+
+    up: str = "y"             # the file's up axis, taken to Y-up first (to_y_up)
+    scale: float = 1.0        # then metres per file unit
+    floor: float = 0.0        # then this is taken off Y, so the floor is at 0
+    turn: float = 0.0         # then turned about the vertical by this many radians (turn_about_vertical)
+    cx: float = 0.0           # then the room's middle taken off X and Z
+    cz: float = 0.0
+    turns: int = 0            # then this many quarter turns clockwise seen from above (quarter_turn)
+
+    def apply(self, vertices: np.ndarray) -> np.ndarray:
+        """(N, 3) points in the file's axes and units, in the room's: metres, Y up, centred, upstage -Z."""
+        points = to_y_up(np.asarray(vertices, dtype=np.float64).reshape(-1, 3), self.up) * self.scale
+        points = points - np.array([0.0, self.floor, 0.0])
+        points = turn_about_vertical(points, self.turn)
+        points = points - np.array([self.cx, 0.0, self.cz])
+        x, z = points[:, 0].copy(), points[:, 2].copy()
+        for _ in range(self.turns % 4):
+            x, z = -z, x
+        return np.stack([x, points[:, 1], z], axis=1)
+
+
+@dataclass
 class RoomExtraction:
     shell: Dict[str, Any]
     assumptions: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    # The exact transform from the file to the shell's frame (None only where a caller built one by hand).
+    frame: Optional[RoomFrame] = None
 
 
 def _r(value: float, places: int = 2) -> float:
@@ -1411,4 +1442,6 @@ def extract_room(mesh: ScanMesh, options: Optional[ScanOptions] = None) -> RoomE
             "No truss or bar was found overhead, so overhead fixtures keep their height unless the "
             "layout had them above the ceiling."
         )
-    return RoomExtraction(shell=shell, assumptions=assumptions + list(mesh.notes), warnings=warnings)
+    frame = RoomFrame(up=up, scale=float(scale), floor=float(floor), turn=float(turn),
+                      cx=float(cx), cz=float(cz), turns=int(turns))
+    return RoomExtraction(shell=shell, assumptions=assumptions + list(mesh.notes), warnings=warnings, frame=frame)

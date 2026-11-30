@@ -104,6 +104,9 @@ class _Reader:
         self.parts = 0
         self.line_parts = 0
         self.bad_triangles = 0
+        # How each triangle part looks, row for row with mesh_vertices, for the display copy only.
+        # (colours or None, uvs or None, the base-colour image index or None, the material's colour)
+        self.looks: List[Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[int], Optional[np.ndarray]]] = []
 
     # --- the document -------------------------------------------------------
 
@@ -269,6 +272,110 @@ class _Reader:
         self.mesh_faces.append(triangles + self.mesh_points)
         self.mesh_points += count
         self.parts += 1
+        self.looks.append(self._look(primitive, attributes, count))
+
+    # --- how it looks (the display copy only) ---------------------------------
+
+    def _look(self, primitive: Dict[str, Any], attributes: Dict[str, Any], count: int):
+        """A part's colours, UVs, image and material colour. Never refuses the file: what cannot be read is left out."""
+        colours = uvs = factor = None
+        image = None
+        try:
+            if "COLOR_0" in attributes:
+                colours = self._unit_rows(attributes["COLOR_0"], ("VEC3", "VEC4"), count)
+                colours = colours[:, :3] if colours is not None else None
+            material = primitive.get("material")
+            if material is not None:
+                pbr = self._item("materials", material).get("pbrMetallicRoughness") or {}
+                if isinstance(pbr.get("baseColorFactor"), list) and len(pbr["baseColorFactor"]) == 4:
+                    factor = np.clip(np.array(pbr["baseColorFactor"][:3], dtype=np.float64), 0.0, 1.0)
+                texture = pbr.get("baseColorTexture")
+                if isinstance(texture, dict) and texture.get("texCoord", 0) == 0 and "TEXCOORD_0" in attributes:
+                    source = self._item("textures", texture.get("index")).get("source")
+                    if _whole(source):
+                        uvs = self._unit_rows(attributes["TEXCOORD_0"], ("VEC2",), count)
+                        image = int(source) if uvs is not None else None
+        except (RoomScanError, KeyError, TypeError, IndexError, ValueError, AttributeError):
+            pass
+        return colours, uvs, image, factor
+
+    def _unit_rows(self, index: Any, types: Tuple[str, ...], count: int) -> Optional[np.ndarray]:
+        """An attribute's rows as float32 (floats as they are, normalised whole numbers to 0..1), or None."""
+        accessor = self._item("accessors", index)
+        width = {"VEC2": 2, "VEC3": 3, "VEC4": 4}.get(accessor.get("type"))
+        if accessor.get("type") not in types or width is None or accessor.get("sparse") is not None:
+            return None
+        component = accessor.get("componentType")
+        dtype = {_FLOAT: "<f4", 5121: "u1", 5123: "<u2"}.get(component)
+        if dtype is None:
+            return None
+        rows = self._accessor(index, width, dtype, "colours or texture coordinates")
+        if len(rows) != count:
+            return None
+        rows = rows.astype(np.float32)
+        if component != _FLOAT:
+            rows /= 255.0 if component == 5121 else 65535.0
+        if not np.isfinite(rows).all():
+            return None
+        return rows
+
+    def _image(self, index: int) -> Tuple[Optional[bytes], Optional[str]]:
+        """(the bytes, the MIME type) of a PNG or JPEG image of the file, or (None, None)."""
+        try:
+            entry = self._item("images", index)
+            mime = entry.get("mimeType")
+            if entry.get("bufferView") is not None:
+                view = self._item("bufferViews", entry["bufferView"])
+                data = self._buffer(view.get("buffer"))
+                start = self._size(view, "byteOffset")
+                data = bytes(data[start:start + self._size(view, "byteLength")])
+            elif isinstance(entry.get("uri"), str):
+                uri = entry["uri"]
+                if uri[:5].lower() == "data:":
+                    head, _, body = uri.partition(",")
+                    data = base64.b64decode(body, validate=False)
+                    mime = mime or head[5:].split(";")[0]
+                elif self.resolve is not None:
+                    data = self.resolve(uri)
+                else:
+                    return None, None
+            else:
+                return None, None
+        except (RoomScanError, KeyError, TypeError, IndexError, ValueError, AttributeError, binascii.Error):
+            return None, None
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return data, "image/png"
+        if data[:3] == b"\xff\xd8\xff":
+            return data, "image/jpeg"
+        return None, None
+
+    def _apply_looks(self, found: ScanMesh, notes: List[str]) -> None:
+        """Colours, UVs and one image onto the mesh read, where the file has them."""
+        if not self.looks:
+            return
+        images = {image for _, _, image, _ in self.looks}
+        sizes = [len(v) for v in self.mesh_vertices]
+        if len(images) == 1 and None not in images:
+            data, mime = self._image(next(iter(images)))
+            if data is not None:
+                found.uvs = np.concatenate([uvs for _, uvs, _, _ in self.looks]).astype(np.float32)
+                found.texture, found.texture_mime = data, mime
+        elif len(images - {None}) > 1:
+            notes.append("The glTF has more than one texture image; its display copy is drawn without them.")
+        elif images - {None}:
+            notes.append("Only some parts of the glTF are textured; its display copy is drawn without the texture.")
+        has_colour = any(c is not None for c, _, _, _ in self.looks)
+        tinted = found.texture is None and any(
+            f is not None and not np.allclose(f, 1.0) for _, _, _, f in self.looks
+        )
+        if has_colour or tinted:
+            rows = []
+            for (colours, _, _, factor), size in zip(self.looks, sizes):
+                base = colours if colours is not None else np.ones((size, 3), dtype=np.float32)
+                if factor is not None and found.texture is None:
+                    base = base * factor.astype(np.float32)
+                rows.append(base.astype(np.float32))
+            found.colors = np.concatenate(rows)
 
     def _within(self, total: int, most: int, what: str) -> None:
         # Before anything is copied: a small file can draw one mesh ten thousand times.
@@ -367,6 +474,7 @@ class _Reader:
                 faces=np.concatenate(self.mesh_faces),
                 format=fmt, source_file=source_file,
             )
+            self._apply_looks(found, notes)
             notes.append(
                 f"Read {self.parts} mesh part{'s' if self.parts != 1 else ''} from the {self.kind}, "
                 "each placed by the nodes above it."
