@@ -127,6 +127,15 @@ STAGE_STROBE_OFF_MAX_HZ = 3.0
 # Spacing is chosen for a tempo this much faster than the one measured, so a
 # small upward drift does not bring the runtime guard into play every bar.
 TEMPO_HEADROOM = 0.95
+# A chase or wave runs no faster than this times the tempo, so the spacing the
+# fit chose holds whatever the beat clock does. The clock jumps its phase by up
+# to half a beat when it first locks and slews corrections at up to 1.5 times
+# the tempo; followed directly, either squeezes a fitted cycle past the stage's
+# flash limit. Under 1 / TEMPO_HEADROOM, the speed the fit allows for.
+FOLLOW_MAX_RATE = 1.04
+# A jump this many beats past the tempo is a discontinuity, not a correction:
+# followed as it is, as before.
+_FOLLOW_MAX_LAG = 1.0
 
 # A tap run ends after this long without a tap; the next tap starts a new one.
 TAP_RESET_S = 2.0
@@ -344,12 +353,52 @@ class BeatInput:
     rig_size: int = 0                      # fixtures in the rig, for the rig-wide flash limit
 
 
+class BeatFollower:
+    """The beat position a chase or wave runs on: the clock's, never faster than the tempo allows.
+
+    The beat clock pulls its phase into line with the music by jumping (on
+    first lock) or running fast for a moment. A fitted chase or wave following
+    that would compress a cycle; this one runs at most FOLLOW_MAX_RATE times
+    the tempo and catches up within that, so it never jumps and is back on the
+    clock's grid a few beats later. Going backwards is passed through (the
+    chase clock holds rather than run back). The first frame, a gap, a source
+    switch, a stalled frame or a jump of more than a beat pass the clock's
+    position through unchanged, so starts and re-anchors are the clock's own.
+    """
+
+    __slots__ = ("lag", "last_beats", "last_now", "source")
+
+    def __init__(self) -> None:
+        self.lag = 0.0
+        self.last_beats: Optional[float] = None
+        self.last_now: Optional[float] = None
+        self.source: Optional[str] = None
+
+    def follow(self, beats: Optional[float], source: Optional[str], bpm: float, now: float) -> Optional[float]:
+        last_beats, last_now, last_source, lag = self.last_beats, self.last_now, self.source, self.lag
+        self.last_beats, self.last_now, self.source, self.lag = beats, now, source, 0.0
+        if beats is None or not math.isfinite(beats) or last_beats is None or last_now is None \
+                or source != last_source or not math.isfinite(bpm) or bpm <= 0.0:
+            return beats
+        dt = now - last_now
+        if not (0.0 < dt <= 0.25):
+            return beats
+        allowed = dt * bpm / 60.0 * FOLLOW_MAX_RATE
+        followed = min(beats, last_beats - lag + allowed)
+        new_lag = beats - followed
+        if new_lag > _FOLLOW_MAX_LAG:
+            return beats
+        self.lag = new_lag
+        return followed
+
+
 @dataclass
 class ChaseRun:
     """A running chase: its pattern, its clock, and a configuration waiting for a step boundary."""
 
     pattern: ChasePattern
     clock: ChaseClock = field(default_factory=ChaseClock)
+    follower: BeatFollower = field(default_factory=BeatFollower)
     multiplier: Optional[int] = None        # the flash fit's doubling of the chosen speed
     pending: Optional[ChasePattern] = None
     fit_key: Optional[Tuple] = None
@@ -362,6 +411,7 @@ class WaveRun:
 
     pattern: WavePattern
     clock: ChaseClock = field(default_factory=lambda: ChaseClock(hold_in_place=True))
+    follower: BeatFollower = field(default_factory=BeatFollower)
     multiplier: Optional[int] = None        # the flash fit's doubling of the chosen cycle
     pending: Optional[WavePattern] = None
     fit_key: Optional[Tuple] = None
@@ -577,6 +627,7 @@ class GroupDimmerEffects:
         bump.source = source
         bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
         multiplier = self._chase_multiplier(run, settings, bpm, beat)
+        position = run.follower.follow(position, source, bpm, now)
         wanted = None if multiplier is None else settings.speed_beats * multiplier
         if multiplier is None:
             # No step length fits the flash budget: hold the group at low.
@@ -614,6 +665,7 @@ class GroupDimmerEffects:
         bump.source = source
         bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
         multiplier = self._wave_multiplier(run, settings, bpm, beat)
+        position = run.follower.follow(position, source, bpm, now)
         wanted = None if multiplier is None else settings.cycle_beats * multiplier
         if multiplier is None:
             # No cycle length fits the flash budget: hold the group at low.
