@@ -36,6 +36,15 @@ were left alone, and which were tried and could not be read.
 A .gltf's buffers are fetched from the zip by their `uri`: relative to the
 .gltf's own folder, percent-decoded, and never from outside the zip.
 
+Files sent together (slice 41)
+------------------------------
+Polycam and Scaniverse also share a textured OBJ as its three files, loose.
+`parse_files` puts what was sent into a bundle of the same kind (_Files) and
+reads it with the zip's own loop: the same model order, the same .mtl and
+texture lookup, the same 200 MB and MAX_ZIP_ENTRIES limits. A file is known
+by its name alone. Only LOOSE_ENDINGS are kept; anything else is left alone
+and named in the notes.
+
 Standard library only.
 """
 
@@ -46,7 +55,7 @@ import struct
 import zipfile
 import zlib
 from pathlib import PurePosixPath
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
 from .gltf import looks_like_gltf, parse_glb, parse_gltf
@@ -131,7 +140,66 @@ def _junk(path: str) -> bool:
     return any(part == "__MACOSX" or part.startswith(".") for part in path.split("/"))
 
 
-class _Zip:
+class _Bundle:
+    """The files a scan came with, by path: a zip (_Zip), or files sent together (_Files, slice 41).
+
+    `files` is (path, handle) for each file that may be the scan or part of it;
+    `find` gives a path's handle and `read` its bytes. `where` and `inside` are
+    how the notes name the bundle.
+    """
+
+    where = "the zip"
+    inside = "in the zip"
+    files: List[Tuple[str, Any]]
+
+    def find(self, path: str) -> Any:
+        raise NotImplementedError
+
+    def read(self, handle: Any) -> bytes:
+        raise NotImplementedError
+
+    def nothing_to_read(self) -> RoomScanError:
+        raise NotImplementedError
+
+    def not_read(self, others: List[str]) -> str:
+        raise NotImplementedError
+
+    def resolver(self, model_path: str) -> Callable[[str], bytes]:
+        """How a glTF (or an OBJ) at `model_path` gets the file one of its buffers names."""
+        folder = posixpath.dirname(model_path)
+        where, inside = self.where, self.inside
+
+        def resolve(uri: str) -> bytes:
+            if _SCHEME.match(uri) or uri.startswith(("/", "\\")):
+                raise RoomScanError(
+                    f"It keeps its mesh at '{_shown(uri)}', which is not a file {inside}. "
+                    "Export the scan as .glb, which is the whole scan in one file, or export OBJ."
+                )
+            outside = False
+            # As a URI is meant to be read, then as it is written: some apps do not encode a name.
+            for spelling in (unquote(uri), uri):
+                path = posixpath.normpath(posixpath.join(folder, spelling.replace("\\", "/")))
+                if path == ".." or path.startswith(("../", "/")):
+                    outside = True
+                    continue
+                info = self.find(path)
+                if info is not None:
+                    return self.read(info)
+            if outside:
+                raise RoomScanError(
+                    f"It keeps its mesh at '{_shown(uri)}', which is outside {where}. "
+                    "Zip the .gltf together with its .bin and send that, or export the scan as .glb."
+                )
+            raise RoomScanError(
+                f"It needs '{_shown(unquote(uri))}', and that file is not {inside}. "
+                "Zip the .gltf together with its .bin and send that, or export the scan as .glb, "
+                "which is the whole scan in one file."
+            )
+
+        return resolve
+
+
+class _Zip(_Bundle):
     """An archive that has passed the checks, and the little of it that is unpacked."""
 
     def __init__(self, content: bytes, max_bytes: int, max_entries: int):
@@ -226,43 +294,114 @@ class _Zip:
         self._read[key] = data
         return data
 
-    def resolver(self, model_path: str) -> Callable[[str], bytes]:
-        """How a glTF at `model_path` gets the file one of its buffers names."""
-        folder = posixpath.dirname(model_path)
+    def nothing_to_read(self) -> RoomScanError:
+        if not self.files:
+            return RoomScanError("The zip is empty: there is no scan in it.")
+        return RoomScanError(
+            f"The zip holds no scan this can read: no {MODEL_ENDINGS} was found in it "
+            f"(it holds {_listed([path for path, _ in self.files], most=3)}). "
+            "Zip the model the app exported, with its .bin or .mtl, and send that."
+        )
 
-        def resolve(uri: str) -> bytes:
-            if _SCHEME.match(uri) or uri.startswith(("/", "\\")):
-                raise RoomScanError(
-                    f"It keeps its mesh at '{_shown(uri)}', which is not a file in the zip. "
-                    "Export the scan as .glb, which is the whole scan in one file, or export OBJ."
-                )
-            outside = False
-            # As a URI is meant to be read, then as it is written: some apps do not encode a name.
-            for spelling in (unquote(uri), uri):
-                path = posixpath.normpath(posixpath.join(folder, spelling.replace("\\", "/")))
-                if path == ".." or path.startswith(("../", "/")):
-                    outside = True
-                    continue
-                info = self.find(path)
-                if info is not None:
-                    return self.read(info)
-            if outside:
-                raise RoomScanError(
-                    f"It keeps its mesh at '{_shown(uri)}', which is outside the zip. "
-                    "Zip the .gltf together with its .bin and send that, or export the scan as .glb."
-                )
+    def not_read(self, others: List[str]) -> str:
+        return (
+            f"The zip also holds {_listed(others)}, which {'was' if len(others) == 1 else 'were'} "
+            "not read: one scan is read from a zip. Check the room against the venue."
+        )
+
+
+# What may be sent beside a scan as separate files (slice 41): an OBJ's .mtl and its images, and the models.
+LOOSE_ENDINGS = frozenset(("obj", "mtl", "png", "jpg", "jpeg", "usd") + PREFERENCE)
+LOOSE_SHOWN = ".obj, .mtl, .png, .jpg, .jpeg and the scan files listed"
+SEND_AGAIN = "Send the .obj with its .mtl and texture image, or one scan file, or a zip of the scan's files."
+
+
+class _Files(_Bundle):
+    """Files sent together in one upload (slice 41): the .obj, its .mtl and its image, not zipped.
+
+    Held to what a zip is held to: no more than `max_entries` files, and no more
+    than `max_bytes` in all. Each is known by its name alone (a browser sends no
+    folder, and a name is never a path here), so a `map_Kd textures/wall.png`
+    is found as 'wall.png' (mesh._fetch tries the name alone). A file whose
+    ending is not in LOOSE_ENDINGS, one with a hidden name and a second file of
+    the same name are left alone, and named in the notes.
+    """
+
+    where = "the files sent"
+    inside = "among the files sent"
+
+    def __init__(self, sent: List[Tuple[str, bytes]], max_bytes: int, max_entries: int):
+        if len(sent) > max_entries:
             raise RoomScanError(
-                f"It needs '{_shown(unquote(uri))}', and that file is not in the zip. "
-                "Zip the .gltf together with its .bin and send that, or export the scan as .glb, "
-                "which is the whole scan in one file."
+                f"More than {max_entries:,} files were sent, which is not a scan export. {SEND_AGAIN}"
             )
+        if sum(len(data) for _, data in sent) > max_bytes:
+            size = max_bytes / (1024 * 1024)
+            shown = f"{size:.0f} MB" if size >= 1 else f"{max_bytes:,} bytes"
+            raise RoomScanError(
+                f"The files sent come to more than {shown}, the most that is read. "
+                "Export the scan at a lower detail, or send the model without its textures."
+            )
+        self.files = []
+        self._data: Dict[str, bytes] = {}
+        self._by_lower: Dict[str, str] = {}
+        self.ignored: List[str] = []
+        self.twice: List[str] = []
+        for raw, data in sent:
+            name = posixpath.basename((raw or "").replace("\\", "/")).strip()
+            if not name or _junk(name) or _ending(name) not in LOOSE_ENDINGS:
+                self.ignored.append(name or "(a file with no name)")
+                continue
+            if name.lower() in self._by_lower:
+                self.twice.append(name)
+                continue
+            self.files.append((name, name))
+            self._data[name] = data
+            self._by_lower[name.lower()] = name
 
-        return resolve
+    def find(self, path: str) -> Optional[str]:
+        """A file sent, by its name. Capitals are let off when no name matches exactly."""
+        if path in self._data:
+            return path
+        return self._by_lower.get(path.lower())
+
+    def read(self, handle: str) -> bytes:
+        return self._data[handle]
+
+    def notes(self) -> List[str]:
+        """What was left alone of what was sent, for the report."""
+        said = []
+        if self.ignored:
+            said.append(
+                f"{_listed(self.ignored)} {'was' if len(self.ignored) == 1 else 'were'} sent with the scan "
+                f"and left alone: only {LOOSE_SHOWN} are read."
+            )
+        if self.twice:
+            said.append(f"{_listed(self.twice)} {'was' if len(self.twice) == 1 else 'were'} sent twice; the first was read.")
+        return said
+
+    def nothing_to_read(self) -> RoomScanError:
+        if not self.files:
+            return RoomScanError(f"None of the files sent is a scan or part of one. {SEND_AGAIN}")
+        return RoomScanError(
+            f"None of the files sent is a scan this can read: no {MODEL_ENDINGS} was among them "
+            f"(they are {_listed([path for path, _ in self.files], most=3)}). {SEND_AGAIN}"
+        )
+
+    def not_read(self, others: List[str]) -> str:
+        return (
+            f"{_listed(others)} {'was' if len(others) == 1 else 'were'} also sent and not read: "
+            "one scan is read at a time. Check the room against the venue."
+        )
+
+
+def _ending(path: str) -> str:
+    return PurePosixPath(path).suffix.lower().lstrip(".")
 
 
 def _kind(path: str) -> str:
     """Which of PREFERENCE a file is by its ending, or '' for anything else."""
-    ending = PurePosixPath(path).suffix.lower().lstrip(".")
+    ending = _ending(path)
     if ending == "usd":
         # USD lets a layer of either form be called .usd; most are binary. _parse goes by its first bytes.
         return "usdc"
@@ -274,8 +413,10 @@ def _is_a_model(data: bytes) -> bool:
     return b'"walls"' in data or looks_like_gltf(data)
 
 
-def _parse(kind: str, data: bytes, source_file: str, resolve: Callable[[str], bytes]) -> ScanMesh:
-    """One file of the zip through its own reader. Never back through the zip reader."""
+def _parse(
+    kind: str, data: bytes, source_file: str, resolve: Callable[[str], bytes], inside: str = "in the zip",
+) -> ScanMesh:
+    """One file of the zip (or of the files sent) through its own reader. Never back through the zip reader."""
     if not data:
         raise RoomScanError("The file is empty.")
     if kind == "glb":
@@ -290,7 +431,7 @@ def _parse(kind: str, data: bytes, source_file: str, resolve: Callable[[str], by
             return parse_usdc(data, source_file)
         return parse_usda(data.decode("utf-8", errors="replace"), source_file)
     if kind == "obj":
-        return parse_obj(data, source_file, resolve)
+        return parse_obj(data, source_file, resolve, inside)
     if kind == "ply":
         return parse_ply(data, source_file)
     return parse_roomplan_bytes(data, source_file)
@@ -305,47 +446,65 @@ def parse_zip(
     """The scan inside a zip, read like the same file sent on its own."""
     bundle = _Zip(content, max_bytes, max_entries)
     with bundle.archive:
-        models: List[Tuple[int, int, int, str, str, zipfile.ZipInfo]] = []
-        for place, (path, info) in enumerate(bundle.files):
-            kind = _kind(path)
-            if not kind:
-                continue
-            if kind == "json":
-                try:
-                    if not _is_a_model(bundle.read(info)):
-                        continue
-                except RoomScanError:
-                    continue            # a .json that cannot be unpacked is not the scan
-            models.append((PREFERENCE.index(kind), path.count("/"), place, kind, path, info))
-        if not models:
-            if not bundle.files:
-                raise RoomScanError("The zip is empty: there is no scan in it.")
-            raise RoomScanError(
-                f"The zip holds no scan this can read: no {MODEL_ENDINGS} was found in it "
-                f"(it holds {_listed([path for path, _ in bundle.files], most=3)}). "
-                "Zip the model the app exported, with its .bin or .mtl, and send that."
-            )
-        models.sort(key=lambda model: model[:3])
+        return _read_bundle(bundle, source_file)
 
-        failed: List[Tuple[str, RoomScanError]] = []
-        for number, (_, _, _, kind, path, info) in enumerate(models):
+
+def parse_files(
+    sent: List[Tuple[str, bytes]],
+    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_entries: int = MAX_ZIP_ENTRIES,
+) -> ScanMesh:
+    """The scan among files sent together, (name, bytes) each, read as a zip of them would be (slice 41).
+
+    The same model is chosen, by the same order, and an OBJ's .mtl and image are
+    found among the others as they would be in a zip. The scan is named by its own
+    file, there being no zip to name it by.
+    """
+    bundle = _Files(sent, max_bytes, max_entries)
+    mesh = _read_bundle(bundle, None)
+    mesh.notes[1:1] = bundle.notes()
+    return mesh
+
+
+def _read_bundle(bundle: _Bundle, source_file: Optional[str]) -> ScanMesh:
+    """The one scan in a bundle: its models tried in PREFERENCE order, the first that reads is the scan.
+
+    `source_file` names the scan in the room read; None names it by the model's own path.
+    """
+    where, inside = bundle.where, bundle.inside
+    models: List[Tuple[int, int, int, str, str, Any]] = []
+    for place, (path, info) in enumerate(bundle.files):
+        kind = _kind(path)
+        if not kind:
+            continue
+        if kind == "json":
             try:
-                mesh = _parse(kind, bundle.read(info), source_file, bundle.resolver(path))
-            except RoomScanError as error:
-                failed.append((path, error))
-                continue
+                if not _is_a_model(bundle.read(info)):
+                    continue
+            except RoomScanError:
+                continue            # a .json that cannot be unpacked is not the scan
+        models.append((PREFERENCE.index(kind), path.count("/"), place, kind, path, info))
+    if not models:
+        raise bundle.nothing_to_read()
+    models.sort(key=lambda model: model[:3])
 
-            notes = [f"Read '{_shown(path)}' from the zip."]
-            for name, error in failed:
-                notes.append(f"'{_shown(name)}' in the zip was tried first and could not be read. {error}")
-            others = [other[4] for other in models[number + 1:]]
-            if others:
-                notes.append(
-                    f"The zip also holds {_listed(others)}, which {'was' if len(others) == 1 else 'were'} "
-                    "not read: one scan is read from a zip. Check the room against the venue."
-                )
-            mesh.notes[:0] = notes
-            return mesh
+    failed: List[Tuple[str, RoomScanError]] = []
+    for number, (_, _, _, kind, path, info) in enumerate(models):
+        named = path if source_file is None else source_file
+        try:
+            mesh = _parse(kind, bundle.read(info), named, bundle.resolver(path), inside)
+        except RoomScanError as error:
+            failed.append((path, error))
+            continue
+
+        notes = [f"Read '{_shown(path)}' from {where}."]
+        for name, error in failed:
+            notes.append(f"'{_shown(name)}' {inside} was tried first and could not be read. {error}")
+        others = [other[4] for other in models[number + 1:]]
+        if others:
+            notes.append(bundle.not_read(others))
+        mesh.notes[:0] = notes
+        return mesh
 
     name, error = failed[0]
-    raise RoomScanError(f"'{_shown(name)}' in the zip could not be read. {error}")
+    raise RoomScanError(f"'{_shown(name)}' {inside} could not be read. {error}")

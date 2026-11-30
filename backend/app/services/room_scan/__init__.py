@@ -15,7 +15,7 @@ areas and overhead lines. See docs/ROOM_SCAN.md.
 All of it is pure: nothing here touches the database, the engine or a device.
 """
 
-from .detect import detect_scan_format, read_scan_file
+from .detect import detect_scan_format, read_scan_file, read_scan_files
 from .extract import RoomExtraction, ScanOptions, extract_room
 from .mesh import RoomScanError, ScanMesh
 from .suggest import SuggestedMove, suggest_positions
@@ -29,5 +29,6 @@ __all__ = [
     "detect_scan_format",
     "extract_room",
     "read_scan_file",
+    "read_scan_files",
     "suggest_positions",
 ]

@@ -14,8 +14,9 @@ scan (bundle.py), which reads a USD layer inside it as well.
 """
 
 from pathlib import PurePath
+from typing import List, Tuple
 
-from .bundle import parse_zip
+from .bundle import parse_files, parse_zip
 from .gltf import GLB_MAGIC, looks_like_gltf, parse_glb, parse_gltf
 from .mesh import RoomScanError, ScanMesh, parse_obj, parse_ply
 from .usd import USDA_MAGIC, USDC_MAGIC, parse_roomplan_bytes, parse_usda, parse_usdz
@@ -92,3 +93,12 @@ def read_scan_file(filename: str, content: bytes) -> ScanMesh:
     if fmt == "gltf":
         return parse_gltf(content, name)
     raise RoomScanError(f"This does not look like a room scan this can read. Send {SUPPORTED}.")
+
+
+def read_scan_files(sent: List[Tuple[str, bytes]]) -> ScanMesh:
+    """One file read as read_scan_file reads it; several as the files of one scan (bundle.py, slice 41)."""
+    if not sent:
+        raise RoomScanError("No file was sent.")
+    if len(sent) == 1:
+        return read_scan_file(*sent[0])
+    return parse_files(sent)

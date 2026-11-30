@@ -7,8 +7,9 @@ between them where the file has any, and whatever the file itself says about
 its axes and units.
 
     OBJ    text; `v` and `f` lines. Polygons are cut into triangles. From a
-           zip, its .mtl's one texture (with the `vt` coordinates) or Kd
-           colours are kept for the display copy (slice 40).
+           zip, or sent loose with its .mtl and image (slice 41), its .mtl's
+           one texture (with the `vt` coordinates) or Kd colours are kept for
+           the display copy (slice 40).
     PLY    ASCII, binary little-endian and binary big-endian. A PLY with no
            faces is a point cloud and is read as one.
 
@@ -224,12 +225,13 @@ def _fetch(resolve: Callable[[str], bytes], path: str, folder: str = "") -> Opti
 
 def _obj_looks(
     mesh: ScanMesh, resolve: Callable[[str], bytes], libraries: List[str], material_names: List[str],
-    tri_materials: np.ndarray, tri_uvs: np.ndarray, texcoords: np.ndarray,
+    tri_materials: np.ndarray, tri_uvs: np.ndarray, texcoords: np.ndarray, inside: str = "in the zip",
 ) -> None:
     """The .mtl's texture (or flat Kd colours) onto the mesh read, for its display copy (slice 40).
 
     Never refuses the file: a .mtl or image that is missing or cannot be read is
-    a note, and the mesh is as it would be without one.
+    a note, and the mesh is as it would be without one. `inside` says where the
+    files were looked for: "in the zip", or "among the files sent" (slice 41).
     """
     notes = mesh.notes
     materials: Dict[str, _Material] = {}
@@ -237,7 +239,7 @@ def _obj_looks(
     for library in libraries:
         data = _fetch(resolve, library)
         if data is None:
-            notes.append(f"The OBJ names '{library}', which is not in the zip; the room is drawn without its colours.")
+            notes.append(f"The OBJ names '{library}', which is not {inside}; the room is drawn without its colours.")
             continue
         for name, material in parse_mtl(data.decode("utf-8", errors="replace")).items():
             materials.setdefault(name, material)
@@ -278,7 +280,7 @@ def _obj_looks(
         data = _fetch(resolve, file, folder)
         mime = image_mime(data) if data is not None else None
         if data is None:
-            notes.append(f"The texture '{file}' the .mtl names is not in the zip; the room is drawn without it.")
+            notes.append(f"The texture '{file}' the .mtl names is not {inside}; the room is drawn without it.")
             return
         if mime is None:
             notes.append(f"The texture '{file}' is not a PNG or JPEG image; the room is drawn without it.")
@@ -344,13 +346,17 @@ def _split_for_uvs(mesh: ScanMesh, textured: np.ndarray, tri_uvs: np.ndarray, te
     mesh.uvs = uvs
 
 
-def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[[str], bytes]] = None) -> ScanMesh:
+def parse_obj(
+    content: bytes, source_file: str = "", resolve: Optional[Callable[[str], bytes]] = None,
+    inside: str = "in the zip",
+) -> ScanMesh:
     """Wavefront OBJ: `v x y z` and `f a b c ...` (with or without /vt/vn).
 
-    With `resolve` (how a zip gives the files beside the OBJ, bundle.py), the
-    .mtl it names is read too, and its one texture or its Kd colours kept for the
-    display copy (slice 40). Without it, or with no usable texture, the points
-    and triangles are exactly as they are read without a .mtl.
+    With `resolve` (how a zip, or the files sent with the OBJ, give the files
+    beside it, bundle.py), the .mtl it names is read too, and its one texture or
+    its Kd colours kept for the display copy (slice 40). Without it, or with no
+    usable texture, the points and triangles are exactly as they are read
+    without a .mtl. `inside` is where a missing file is said not to be.
     """
     vertices: List[Tuple[float, float, float]] = []
     texcoords: List[Tuple[float, float]] = []
@@ -427,7 +433,7 @@ def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[
         _obj_looks(
             mesh, resolve, libraries, material_names,
             np.array(tri_materials, dtype=np.int64), np.array(tri_uvs, dtype=np.int64).reshape(-1, 3),
-            np.array(texcoords, dtype=np.float64).reshape(-1, 2),
+            np.array(texcoords, dtype=np.float64).reshape(-1, 2), inside,
         )
     return _checked(mesh)
 
