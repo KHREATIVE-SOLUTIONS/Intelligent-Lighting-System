@@ -1838,6 +1838,104 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 39 built
+
+Backlog #49. **A point-cloud scan now shows in the 3D view too, as points.**
+Before this, a scan with points and no triangles (a PLY with no faces, a glTF
+or GLB with only points or lines, an OBJ of `v` lines alone) cleared the
+display copy, so the Scanned room switch had nothing to show.
+
+- **The copy** (`services/room_scan/display_mesh.py`, `build_display_points`,
+  `decimate_points`):
+  - **in exactly the shell's frame**: the same `RoomFrame.apply` as the mesh
+    (metres, Y up, floor at 0, centred, upstage -Z, the further quarter turn);
+  - **at most 300,000 points** (`MAX_DISPLAY_POINTS`), on a voxel grid: every
+    point in a cube becomes one at their mean. The cube starts at the size
+    that would leave about 300,000 on the bounding box's walls and grows from
+    each round's count, so a room takes two or three rounds. Each cube's
+    number is packed into one int64, so a round is a 1-D sort, and the means
+    come from `np.bincount`. A cloud under the cap is kept as it is. Points
+    that are not finite are dropped;
+  - **colours where the file has them**: PLY `red green blue`, glTF `COLOR_0`.
+    The glTF reader now keeps `COLOR_0` on points and lines parts (before
+    this it read it on triangle parts only). Where only some parts have it,
+    the others are white. With no colour the points are drawn light grey;
+  - **written as a GLB whose one primitive is `mode` 0 (POINTS) with no
+    `indices`**, `POSITION` and, where there is colour, `COLOR_0`.
+- **Stored and served like the mesh.** Same table (`rig_room_meshes`), same
+  endpoint (`GET /api/rigs/{id}/room-scan/mesh`), same stamp check. **No new
+  migration:** the kind goes in the existing `rigs.room_mesh_info` JSON as
+  `"kind": "points"`, with `points`, `source_points`, `decimated`, `colours`
+  and `triangles: 0`. A mesh's summary has no `kind`, as it had none in slice
+  38, and **a mesh's GLB is byte for byte what slice 38 wrote** (checked
+  against the slice 38 module on two rooms). Replace and clear rules are
+  unchanged: a new scan, mesh or points, replaces the copy; removing the room
+  or deleting the rig clears it.
+- **The 3D view.** The same **Scanned room** switch (off by default, only
+  where the rig has a copy, loaded once on the first switch-on).
+  `loadScannedRoom` takes a `THREE.Points` out of the GLB as well as a mesh,
+  and **what it got decides how it is drawn**: points are **one
+  `THREE.Points`** (`ScannedRoomPoints` in `ScannedRoomMesh.tsx`) with a
+  `PointsMaterial`: vertex colours where present, `sizeAttenuation`,
+  transparent, no depth write, **no shadows**, **never hit by a ray** (three
+  picks points by default, so this is set on purpose), drawn before the
+  beams. The opacity slider is the same one. A **point size slider** (0.5 to
+  15 cm, default **2 cm**) is shown only for a points copy (`kind` "points").
+  Both are refs read in the frame loop: moving them re-renders the sliders,
+  not the scene. A mesh is drawn exactly as before.
+- **About the size.** With `sizeAttenuation`, three's `size` is not quite
+  metres: it is scaled by half the canvas height over the distance, so 2 cm
+  draws about half a true 2 cm at a 50 degree field of view. Hence the
+  slider's generous top end. 300,000 points over a club's walls are about 4
+  to 5 cm apart; push the size up until the walls close.
+- **Nothing about DMX, Art-Net or fixture positions changes.** No network
+  call and no new dependency (numpy only).
+
+**How to try it.** Start the backend and frontend as usual. Open a rig, open
+Room Scan, pick a point cloud (a Polycam or Scaniverse "point cloud" PLY
+export, or any `.ply` with no faces), and **Apply**. Open the rig's 3D view
+and switch **Scanned room** on: the room appears as coloured dots over the
+shell. Use the first slider for opacity and the second for point size, until
+the walls read and the beams stay clear. Turn **Venue** off to see the dots
+alone. To check the file, `GET /api/rigs/{id}/room-scan/mesh` and open the
+`.glb` in any glTF viewer: it is a point cloud. Applying a mesh scan
+afterwards puts the mesh back, with no size slider.
+
+- **Tests.** Backend: `tests/unit/test_room_scan_display_points.py` (12): a
+  60,000-point cloud brought under a 5,000 cap with its box kept; a cloud
+  under the cap left as it is; non-finite points dropped (colours with them);
+  the 300k default, 2M points in seconds; colours averaged per cube (red
+  floor, blue ceiling); a cloud turned 15 to 25 degrees, Z-up and in cm
+  landing where `RoomFrame.apply` and the shell put it, stage top included;
+  the GLB's JSON a mode 0 primitive with no indices and its summary; PLY
+  colours kept; glTF points `COLOR_0` read and kept; an OBJ of points alone;
+  a mesh copy still triangles with no `kind`; the points GLB read back by the
+  scan reader. `test_room_scan_display_mesh.py`: "no copy for a point cloud"
+  became "a point cloud's copy is points" (and none without a frame).
+  `tests/integration/test_api_room_scan_mesh.py`: the replace test now goes
+  mesh, mesh, points (served, mode 0), mesh again (the first stamp back, no
+  `kind`); a point cloud served as points where the shell is, moving no
+  fixture, cleared by removing the room; deleting the rig deletes its points.
+  Frontend: `ScannedRoom3d.test.tsx` (+4): hidden without data; off by
+  default, loads once, a point size slider at 2 cm writing its ref; no size
+  slider for a mesh; one `Points` with vertex colours, `PointsMaterial`,
+  `sizeAttenuation`, no depth write, no shadows, no ray hit, and size and
+  opacity taken from the refs on the next frame. The mesh test also checks
+  there is no `Points`.
+- **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
+  tests/ -k "scan or room"` 1502 passed (1488 after slice 38). The full suite
+  was not run. Frontend: `npx vitest run
+  ScannedRoom3d previs` 103 passed; `npx tsc --noEmit -p .` only the 13
+  older errors. **Not run:** `npm run build`. **Nobody has seen it in a
+  browser or loaded a real phone point cloud with it.**
+- **Measured.** `decimate_points` on 2,000,000 surface points: 1.45 s to
+  272,762 points, the same with colours, on the dev machine, inside the
+  apply's worker thread.
+- **What is left.** Seen in a browser with a real LiDAR cloud: whether 2 cm
+  is the right default and 300k points hold the frame rate on the venue
+  laptop. A screen-space size (pixels) might read better than three's
+  attenuated size; and a round point sprite instead of squares.
+
 ## What slice 38 built
 
 Backlog #48. **The 3D view can show the scanned room as it actually looks**,
@@ -1869,7 +1967,8 @@ number was already taken (the DJ booth mark), so it is 38.
     image, or only some parts textured: drawn without the texture, with a note;
   - **written as one-primitive GLB** with an unlit material, which any glTF
     viewer opens.
-  A point cloud has no surface and gets no copy. A copy that cannot be made
+  A point cloud had no copy in this slice; since slice 39 its copy is points
+  (What slice 39 built). A copy that cannot be made
   is logged and the room is stored without it. An appearance the reader cannot
   read never refuses the file.
 - **Stored**: the GLB in a table of its own, `rig_room_meshes` (one row per
@@ -1881,7 +1980,8 @@ number was already taken (the DJ booth mark), so it is 38.
   `format`, `notes`), sent with the rig. Migration `014_rig_room_mesh` (014,
   not 012: other open branches use 012 and 013; it revises 011 and must be
   re-chained when those land). **Applying another scan replaces both;
-  applying a point cloud clears them; `DELETE .../room-shell` clears them;
+  applying a point cloud cleared them (since slice 39 it replaces them with
+  points); `DELETE .../room-shell` clears them;
   deleting the rig deletes the row** (said in the route: SQLite does not
   enforce the foreign key's cascade). A preview stores nothing, and `applied`
   has exactly the keys it had.
@@ -1955,8 +2055,8 @@ the 3D view has the rig again, the switch is gone.
 - **What is left.** Seen in a browser with a real phone scan (that the colour
   space looks right and 150k triangles at 0.6 holds the frame rate on the
   venue laptop). OBJ + MTL textures from a zip, USD colours and textures, and a
-  glTF with several images (an atlas) are not kept yet. A point cloud could be
-  drawn as points. The copy is not updated by Edit Room: walls moved by hand
+  glTF with several images (an atlas) are not kept yet. A point cloud drawn as
+  points: done in slice 39. The copy is not updated by Edit Room: walls moved by hand
   leave the scan where it was, which is the point, but is worth saying in the
   dialog.
 - **Measured.** Decimating a 1,009,212-triangle room (the size of a dense
