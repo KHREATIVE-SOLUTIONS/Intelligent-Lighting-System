@@ -1353,6 +1353,60 @@ export const masterApi = {
   },
 };
 
+/** Group dimmer effects (D1 beat bump): docs/DIMMER_EFFECTS.md. */
+export type GroupDimmerOrderMode =
+  | 'selection'
+  | 'reverse'
+  | 'left_to_right'
+  | 'front_to_back'
+  | 'centre_out'
+  | 'shuffle';
+
+export interface GroupDimmerEffect {
+  group: string;
+  effect: string;
+  decay_ms: number;
+  downbeat_only: boolean;
+  order_mode: GroupDimmerOrderMode;
+  seed: number;
+  floor: number;
+  level: number;
+  beat_source: string;
+  order: string[];
+  beat_source_in_use: string | null;
+  stride_beats: number | null;
+  hits: number;
+  skipped_for_flash_limit: number;
+}
+
+export interface GroupDimmerStatus {
+  effects: GroupDimmerEffect[];
+  tap_bpm: number | null;
+  available_effects: string[];
+  order_modes?: GroupDimmerOrderMode[];
+  groups?: Record<string, string[]>;
+}
+
+export interface GroupDimmerStartRequest {
+  group: string;
+  fixture_ids?: string[];
+  effect?: string;
+  decay_ms?: number;
+  downbeat_only?: boolean;
+  order_mode?: GroupDimmerOrderMode;
+  seed?: number;
+  floor?: number;
+}
+
+export const groupDimmerApi = {
+  status: async (): Promise<GroupDimmerStatus> => (await api.get('/effects/group-dimmer')).data,
+  start: async (body: GroupDimmerStartRequest): Promise<GroupDimmerStatus> =>
+    (await api.post('/effects/group-dimmer/start', body)).data,
+  stop: async (group?: string): Promise<GroupDimmerStatus> =>
+    (await api.post('/effects/group-dimmer/stop', group ? { group } : {})).data,
+  tap: async (): Promise<{ tap_bpm: number | null }> => (await api.post('/effects/group-dimmer/tap')).data,
+};
+
 export const proLightingApi = {
   enable: async (enabled = true) => {
     const response = await api.post('/effects/pro/enable', null, { params: { enabled } });

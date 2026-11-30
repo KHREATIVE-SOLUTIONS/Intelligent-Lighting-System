@@ -25,6 +25,7 @@ import SectionTimeline from './SectionTimeline';
 import AudioDeviceChooser from '../common/AudioDeviceChooser';
 import SetupChecklist from './SetupChecklist';
 import GenreCheckPanel from './GenreCheckPanel';
+import GroupDimmerPanel from './GroupDimmerPanel';
 
 export default function Dashboard() {
   const {
@@ -289,6 +290,18 @@ export default function Dashboard() {
                 <Typography variant="h6">Section Timeline</Typography>
               </Box>
               <SectionTimeline />
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* Group dimmer effects (D1 beat bump) */}
+        <Grid item xs={12}>
+          <Card>
+            <CardContent>
+              <Typography variant="h6" gutterBottom>
+                Group Dimmer Effect
+              </Typography>
+              <GroupDimmerPanel />
             </CardContent>
           </Card>
         </Grid>
