@@ -1723,6 +1723,10 @@ to the room, not to the deck (`holdOnPlan` in `roomPlan2d.ts`):
   nearest point of the walls, by the 3D view's own `holdNearOutline` with no
   margin. The notch of an L is outside the room: a fixture dragged or dropped
   into it stops on the notch's wall.
+- **Clear of pillars** (slice 47): let go inside a pillar (grown by 0.15 m,
+  between its base and top), a dragged, nudged or dropped fixture is slid
+  to the nearest clear place inside the walls and the notice names the
+  pillar. Nothing changes while the drag is under way.
 - **A fixture a scan hung beyond the deck stays where it is when picked up**,
   and can be moved about out in the room.
 - **Grid snap carries on past the deck** (`snapToRoomGrid`): the same
@@ -1953,6 +1957,102 @@ where they were, and a drag or a drop is held to the deck on the deck's grid.
 A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
+
+## What slice 47 built
+
+**No placement path leaves a fixture inside a pillar** (backlog #57). Slice
+46 kept a scan's suggestion and a palette click out of pillars; every other
+way of putting a fixture somewhere could still stand one inside a column.
+
+The rule is the same everywhere: a place on the plan inside a pillar's
+footprint grown by 0.15 m, at a height between the pillar's base and its
+top, is slid to the nearest place clear of every pillar that is inside the
+walls and that the path's own limits would not move. A place already clear
+is left exactly as it is, so doing anything a second time moves nothing. A
+fixture with no clear place is left where it was and said to be.
+
+- **Frontend** (`components/rig/pillarPlace2d.ts`, no React; `pillars.ts`,
+  `clearOfPillars` gains an `allowed` test and `pillarsAtHeight` the height
+  rule):
+  - **A drag or nudge on the 2D plan** (`RigBuilder.tsx`,
+    `handleFixtureDragEnd`): when it is let go, each fixture it moved is
+    asked once. The slide is part of the drag's own undo step. Nothing is
+    asked while the drag is under way, nor for an undo or redo, which put
+    back exactly what was. The notice says "Moved clear of Pillar 1." or "3
+    fixtures moved clear of Pillar 1 and Pillar 2.". In a room with no
+    pillars nothing is done and no notice is shown.
+  - **Lay on truss, Mirror and Space evenly** (`commitMoves`): each move's
+    end is kept clear before it is made, so the count of fixtures moved is
+    of where they end, and the same words follow the button's own. Laid
+    again, a row ends where the first lay left it and nothing is named.
+    Mirror moves a row each time by its nature; a fixture slid clear of a
+    pillar on one side is mirrored from where it was slid to.
+  - **A palette drop** (`addFixtureAt`): a fixture dropped inside a pillar
+    is added beside it: "Placed clear of Pillar 1.".
+  - **The 3D view** (`RigVisualizer.tsx`, `moveFixture`; `dropClearOfPillars`):
+    a drop or arrow key into a pillar is slid clear inside the walls and the
+    drag's limits before it is drawn and sent, and the notice adds "Moved
+    clear of Pillar 1.". Asked once per move: nothing in the drag layer's
+    pointer or frame path changes, and no React state is added there.
+  - **Edit Room** and the plan's item arranging add what the server says of
+    carried fixtures (`carriedPillarText`), and **flash-and-tap** shows the
+    server's `pillar_note` under the plan and on its summary.
+- **Backend** (`services/room_scan/pillars.py`, `place_clear_of_pillars`,
+  `inside_room_walls` and `pillar_notes`, using slice 46's
+  `clear_of_pillars`: along X first, the nearer way):
+  - **The position route** (`PUT .../fixtures/{id}/position`) slides a
+    place inside a pillar clear of it, within the walls and its own hold. A
+    place the 3D view already cleared is stored as it was.
+  - **A flash-and-tap tap** inside a pillar is stored clear of it (and the
+    session's step agrees with what is stored); the state's `pillar_note`
+    says "Spot 1 was put clear of Pillar 1, which the tap was inside.".
+  - **A truss, ring or raised area moved in Edit Room** (and a carry-over)
+    slides any fixture it would carry into a pillar before the edit is
+    checked or stored, so the room's one Undo still puts every fixture back.
+    That move in `fixtures_moved` carries `clear_of` (or `inside_pillar`
+    when there is no clear place) and the message adds "Pillar 1: 1 fixture
+    that would have stood inside it was slid clear of it: Spot 2.".
+  - **Patch from library** slides each new unit clear of a pillar, keeps that
+    place from the next unit, and names it in `notes`. A **duplicate**,
+    put a metre to the right, is slid clear and its message says "Placed
+    clear of Pillar 1.".
+  - The patch sheet's layout and the wizard make a new rig, which has no
+    room and so no pillars, as slice 46 said.
+- **No DMX or output stage change, no new dependency, no migration.**
+
+**How to try it.** Start the backend and frontend as usual and open a rig
+with a scanned room. In **Edit Room** add a round pillar 0.4 m across on
+centre stage. In the **2D layout view** drag a fixture onto the pillar and
+let go: it jumps to beside it and the notice says "Moved clear of Pillar 1.".
+Press an arrow key to nudge it back into the pillar: it is slid out again.
+**Undo** takes the drag back whole. Select a row and **Lay on truss** across
+the pillar: the fixture that would have stood in it is beside it and the
+notice says so; press it again and nothing moves. In the **3D view**, turn
+on Move fixtures and drop a fixture on the pillar: the notice ends "Moved
+clear of Pillar 1.". In Edit Room, move a truss so one of its hung fixtures
+would end inside the pillar: the message names it, and the room's Undo puts
+everything back. In **flash-and-tap**, tap inside the pillar: the next step
+says where the light was put.
+
+- **Tests.** Backend: `tests/unit/test_place_clear_of_pillars.py` (7: a
+  clear place left with no name, a slide along X and a second run moving
+  nothing, over a short pillar, walls and `allowed`, nowhere clear, the
+  walls of an outline and a box, the notes' words) and
+  `tests/integration/test_api_place_clear_of_pillars.py` (6: a drop slid
+  clear and a second save unchanged, over a short pillar and with none, a
+  truss carry slid and named with one undo putting all four back, a library
+  patch and a duplicate, a flash-and-tap tap). Frontend:
+  `pillarPlace2d.test.ts` (14: the place, the height rule, the walls,
+  nowhere clear, `clearOfPillars` with `allowed`, a 2D drop slid and a
+  second check moving nothing, no pillars, a row laid through two pillars
+  and laid again, nowhere clear, the 3D drop, carried fixtures' words).
+- **What was run** (Nov 30 2026, backlog #57). In `backend/`, `pytest tests/
+  -q -k "pillar or room or plan or place"`: **1846 passed, 2 skipped**. In
+  `frontend/`, `npx tsc --noEmit -p .` showed exactly the 13 older errors
+  (the same seven files). **`npx vitest run` and `npx vite build` could not
+  be run** in this session: the sandbox refused them. The frontend tests'
+  expected values were worked out by hand and type-check, but have not been
+  run. **Not seen in a browser.**
 
 ## What slice 46 built
 
@@ -6568,11 +6668,21 @@ Pixar's USD library from the same rooms (slice 24).
   click **keep a fixture out of one** (slice 46). Still left of pillars: a
   pillar does not stop a camera's **sightline** (a camera can stand behind
   one, and nothing says what the audience cannot see); only a beam's centre
-  line is asked, so a wide wash is cut whole at a thin column; a drag in
-  either view, **Lay on truss**, a respace and fixtures carried along by a
-  moved truss can still put a fixture inside one (only a scan's suggestion
-  and a palette click keep out). Walls, the floor and the ceiling already
+  line is asked, so a wide wash is cut whole at a thin column. Since slice
+  47 a drag or nudge in either view, Lay on truss, Mirror, Space evenly, a
+  palette drop, a flash-and-tap tap, fixtures carried by a moved truss or
+  raised area, a library patch and a duplicate keep a fixture out of a
+  pillar too. Still able to leave one inside: **flash-and-tap's row fit**
+  (the lights spaced between two taps) and its mirror of what is left; a
+  **scan's undo**; a **venue file, import or template** loaded onto a rig
+  that already has a room; a position typed in the **properties panel**;
+  and any client that writes through **batch-update** (undo and redo do, and
+  must put back exactly what was). Walls, the floor and the ceiling already
   end a beam (`beamLanding`); raised areas, truss and the booth do not.
+- **Slice 47's frontend tests have not been run.** `pillarPlace2d.test.ts`
+  type-checks, but `npx vitest run` and `npx vite build` were refused by the
+  sandbox in that session. Run them, and the `RigBuilder*`, `previs` and
+  `roomPlan*` files, before a venue.
 - **The drag has not been tried in a browser.** `FixtureDragLayer.tsx` (pointer
   events, the camera held still, the marker and readout) and its wiring in
   `RigVisualizer.tsx` type-check and build, and the geometry under them is
