@@ -7,6 +7,8 @@
  *   copy (another stamp, or another rig) is fetched the next time it is on.
  * - The opacity lives in a ref the mesh reads in the frame loop, so moving the
  *   slider re-renders the slider, not the scene.
+ * - A point cloud's copy (slice 39, `room_mesh_info.kind` "points") also has a
+ *   point size, in a ref the same way.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
@@ -15,6 +17,8 @@ import { loadScannedRoom } from './loadScannedRoom';
 import type { ScannedRoomModel } from './loadScannedRoom';
 
 export const SCANNED_ROOM_OPACITY = 0.6;
+/** A point cloud's point size, in metres (three's PointsMaterial.size with sizeAttenuation). */
+export const SCANNED_ROOM_POINT_SIZE = 0.02;
 
 export type ScannedRoomStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -29,6 +33,12 @@ export interface ScannedRoomState {
   setOpacity: (opacity: number) => void;
   /** What the mesh reads every frame. */
   opacityRef: MutableRefObject<number>;
+  /** Whether the rig's copy is a point cloud's (slice 39), so the point size slider is offered. */
+  points: boolean;
+  pointSize: number;
+  setPointSize: (size: number) => void;
+  /** What the points read every frame. */
+  pointSizeRef: MutableRefObject<number>;
   /** The loaded copy to draw, while the toggle is on; else null. */
   model: ScannedRoomModel | null;
 }
@@ -45,6 +55,8 @@ export default function useScannedRoom(rigId: number | null | undefined, info: R
   const [on, setOnState] = useState(false);
   const [opacity, setOpacityState] = useState(SCANNED_ROOM_OPACITY);
   const opacityRef = useRef(SCANNED_ROOM_OPACITY);
+  const [pointSize, setPointSizeState] = useState(SCANNED_ROOM_POINT_SIZE);
+  const pointSizeRef = useRef(SCANNED_ROOM_POINT_SIZE);
   const [loaded, setLoaded] = useState<{ key: string; model: ScannedRoomModel } | null>(null);
   const [status, setStatus] = useState<ScannedRoomStatus>('idle');
   // Refs, not state, decide whether to fetch: the fetch effect then runs only when on, the rig or the copy change.
@@ -102,7 +114,15 @@ export default function useScannedRoom(rigId: number | null | undefined, info: R
     opacityRef.current = next;
     setOpacityState(next);
   }, []);
+  const setPointSize = useCallback((next: number) => {
+    pointSizeRef.current = next;
+    setPointSizeState(next);
+  }, []);
 
   const model = on && available && loaded?.key === key ? loaded.model : null;
-  return { available, on: on && available, setOn, status, opacity, setOpacity, opacityRef, model };
+  const points = available && info?.kind === 'points';
+  return {
+    available, on: on && available, setOn, status, opacity, setOpacity, opacityRef,
+    points, pointSize, setPointSize, pointSizeRef, model,
+  };
 }

@@ -134,8 +134,9 @@ export interface Rig {
   room_shell_edits?: RoomShellEdits | null;
   /**
    * The applied scan's display copy, where one is stored (GET
-   * /api/rigs/{id}/room-scan/mesh). Null for no scan, a point cloud, or a
-   * room taken off. Read-only (docs/ROOM_SCAN.md, slice 38).
+   * /api/rigs/{id}/room-scan/mesh): a mesh, or points for a point cloud
+   * (slice 39). Null for no scan or a room taken off. Read-only
+   * (docs/ROOM_SCAN.md, slices 38 and 39).
    */
   room_mesh_info?: RoomMeshInfo | null;
 }
@@ -144,7 +145,12 @@ export interface Rig {
 export interface RoomMeshInfo {
   /** Changes whenever the copy does: the 3D view's cache key. */
   stamp: string;
+  /** "points" for a point cloud's copy (slice 39); absent for a mesh. */
+  kind?: 'points';
   triangles: number;
+  /** A points copy: how many points it draws, and how many the scan had. */
+  points?: number;
+  source_points?: number;
   vertices?: number;
   source_triangles?: number;
   decimated?: boolean;
