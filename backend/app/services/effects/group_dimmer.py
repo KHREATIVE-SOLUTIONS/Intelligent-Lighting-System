@@ -362,7 +362,7 @@ class BeatFollower:
     the tempo and catches up within that, so it never jumps and is back on the
     clock's grid a few beats later. Going backwards is passed through (the
     chase clock holds rather than run back). The first frame, a gap, a source
-    switch, a stalled frame or a jump of more than a beat pass the clock's
+    switch or a jump of more than a beat pass the clock's
     position through unchanged, so starts and re-anchors are the clock's own.
     """
 
@@ -381,8 +381,14 @@ class BeatFollower:
                 or source != last_source or not math.isfinite(bpm) or bpm <= 0.0:
             return beats
         dt = now - last_now
-        if not (0.0 < dt <= 0.25):
+        if not math.isfinite(dt):
             return beats
+        if dt <= 0.0:
+            # No time passed: the lag carries, rather than land in one frame.
+            followed = min(beats, last_beats - lag)
+            if beats - followed <= _FOLLOW_MAX_LAG:
+                self.lag = beats - followed
+            return beats - self.lag
         allowed = dt * bpm / 60.0 * FOLLOW_MAX_RATE
         followed = min(beats, last_beats - lag + allowed)
         new_lag = beats - followed
