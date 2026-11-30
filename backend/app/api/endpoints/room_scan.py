@@ -130,6 +130,9 @@ from app.services.room_scan.edit_undo import pop_step, push_step, undo_summary
 from app.services.room_scan.keep_edits import keep_hand_edits
 from app.services.room_scan.keep_mark import keep_dj_booth
 from app.services.room_scan.mesh import MAX_UPLOAD_BYTES
+from app.services.room_scan.pillars import (
+    KIND as PILLARS, add_pillar, delete_pillar, edit_pillar, keep_hand_pillars, pillar_name, pillar_words,
+)
 from app.services.room_scan.outline_edit import (
     corner_points, delete_corner, insert_corner, move_corner, outside_report, outside_words, room_corners, set_outline,
 )
@@ -265,7 +268,8 @@ async def import_room_scan(
     # the new room), and what is kept is flagged where the new ceiling or walls do not hold it.
     edits = keep_hand_edits(rig.room_shell, found.shell)
     mark = keep_dj_booth(rig.room_shell, edits.shell)
-    shell = mark.shell
+    # Slice 45: the pillars a person added, changed or deleted in the room this replaces are kept so.
+    shell, pillar_notes = keep_hand_pillars(rig.room_shell, mark.shell)
     moves, move_notes = suggest_positions(rig.fixtures, shell)
     unconfirmed = sum(1 for rf in rig.fixtures if is_unconfirmed(rf.tags))
     preview: Dict[str, Any] = {
@@ -282,13 +286,14 @@ async def import_room_scan(
             "raised_areas": len(shell["risers"]),
             "overhead_lines": len(shell["truss_lines"]),
             "overhead_rings": len(shell.get("truss_rings") or []),
+            "pillars": len(shell.get(PILLARS) or []),
             # 4 for a box; the number of outline segments for a room that is not one.
             "walls": len(shell["room"].get("outline") or []) or 4,
             "hanging_heights": [band["height"] for band in shell["hanging_bands"]],
             "units": shell["scan"]["units"],
             "up_axis": shell["scan"]["up_axis"],
         },
-        "assumptions": found.assumptions,
+        "assumptions": found.assumptions + pillar_notes,
         "warnings": found.warnings + move_notes,
         "fixtures": {
             "total": len(rig.fixtures),
@@ -563,6 +568,16 @@ class ShellItemEdit(BaseModel):
     # it off this one. Not held to true or false here, for the reason given above: edit.py refuses
     # anything else in a sentence.
     is_dj_booth: Optional[Any] = None
+    # A pillar's (slice 45): "round" (with a radius) or "box" (with a width, a depth and a heading).
+    shape: Optional[str] = Field(default=None, max_length=20)
+
+    def for_kind(self, kind: str, exclude: Optional[set] = None) -> Dict[str, Any]:
+        """The fields as the edit functions take them. `shape` is a pillar's alone, and refused for the rest."""
+        fields = self.model_dump(exclude=exclude or set())
+        if kind != PILLARS:
+            if fields.pop("shape", None) is not None:
+                raise HTTPException(status_code=422, detail="Only a pillar has a shape to set.")
+        return fields
 
 
 class ShellItemPatch(ShellItemEdit):
@@ -809,6 +824,78 @@ def _store_edit(
     return rig.room_shell
 
 
+# ---------------------------------------------------------------------------
+# Pillars (slice 45): the same three routes, through services/room_scan/pillars.py
+# ---------------------------------------------------------------------------
+#
+# A pillar carries nothing and moves nothing: no fixture is looked at, and the
+# answer's `fixtures_moved` is always empty. Each change is one step of the
+# room's Undo, as any other edit is.
+
+def _pillar_fields(body: ShellItemEdit) -> Dict[str, Any]:
+    # Every field, `riser_kind` and the rest included: pillars.py refuses the ones a pillar has not, in a sentence.
+    return body.model_dump(exclude={"carry_fixtures"})
+
+
+def _pillar_answer(rig: Rig, index: int, shell: Dict[str, Any], **more: Any) -> Dict[str, Any]:
+    return {
+        "rig_id": rig.id, "kind": PILLARS, "index": index, "room_shell": shell,
+        "undo": undo_summary(rig.room_shell_undo), "fixtures_moved": [], **more,
+    }
+
+
+async def _edit_pillar(db: AsyncSession, rig: Rig, index: int, body: ShellItemPatch) -> Dict[str, Any]:
+    before = rig.room_shell
+    try:
+        shell, item = edit_pillar(before, index, **_pillar_fields(body))
+    except ShellEditError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    done = pillar_words(before[PILLARS][index], item)
+    if done is not None:
+        rig.room_shell = shell
+        rig.room_shell_undo = push_step(rig.room_shell_undo, before, done)
+        await db.flush()
+        logger.info("Room shell: rig %s '%s': pillar %d: %s", rig.id, rig.name, index, done)
+    return _pillar_answer(
+        rig, index, rig.room_shell, item=item, changed=done is not None,
+        message=f"{done}. No fixture was moved." if done is not None else "Nothing was changed.",
+    )
+
+
+async def _delete_pillar(db: AsyncSession, rig: Rig, index: int) -> Dict[str, Any]:
+    before = rig.room_shell
+    try:
+        shell, removed = delete_pillar(before, index)
+    except ShellEditError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    name = pillar_name(removed)
+    rig.room_shell = shell
+    rig.room_shell_undo = push_step(rig.room_shell_undo, before, f"{name} deleted")
+    await db.flush()
+    logger.info("Room shell: rig %s '%s': pillar %d deleted (%s)", rig.id, rig.name, index, name)
+    return _pillar_answer(
+        rig, index, shell, removed=removed,
+        message=f"{name} was taken out of the stored room. No fixture was moved.",
+    )
+
+
+async def _add_pillar(db: AsyncSession, rig: Rig, body: ShellItemAdd) -> Dict[str, Any]:
+    before = rig.room_shell
+    try:
+        shell, item, index = add_pillar(before, **_pillar_fields(body))
+    except ShellEditError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    name = pillar_name(item)
+    rig.room_shell = shell
+    rig.room_shell_undo = push_step(rig.room_shell_undo, before, f"{name} added")
+    await db.flush()
+    logger.info("Room shell: rig %s '%s': pillar %d added (%s)", rig.id, rig.name, index, name)
+    return _pillar_answer(
+        rig, index, shell, item=item,
+        message=f"{name} was added to the stored room as a pillar. No fixture was moved.",
+    )
+
+
 @router.patch("/rigs/{rig_id}/room-shell/{kind}/{index}")
 async def edit_room_shell_item(
     rig_id: int,
@@ -862,9 +949,11 @@ async def edit_room_shell_item(
     rig = await _rig_with_fixtures(db, rig_id)
     _not_during_locate(rig, "edit the room")
     before = rig.room_shell
+    if kind == PILLARS:
+        return await _edit_pillar(db, rig, index, body)
     carry = body.carry_fixtures is not False
     try:
-        shell, item = edit_item(before, kind, index, **body.model_dump(exclude={"carry_fixtures"}))
+        shell, item = edit_item(before, kind, index, **body.for_kind(kind, exclude={"carry_fixtures"}))
         done = edit_words(kind, before[kind][index], item)
         shell, moves, stacked = _with_what_it_carries(rig, before, kind, index, shell, item, carry and done is not None)
     except ShellEditError as e:
@@ -912,6 +1001,8 @@ async def delete_room_shell_item(
     rig = await _rig(db, rig_id)
     _not_during_locate(rig, "edit the room")
     before = rig.room_shell
+    if kind == PILLARS:
+        return await _delete_pillar(db, rig, index)
     try:
         shell, removed = delete_item(before, kind, index)
     except ShellEditError as e:
@@ -1008,8 +1099,10 @@ async def add_room_shell_item(
     rig = await _rig(db, rig_id)
     _not_during_locate(rig, "add to the room")
     before = rig.room_shell
+    if kind == PILLARS:
+        return await _add_pillar(db, rig, body)
     try:
-        shell, item, index = add_item(before, kind, **body.model_dump())
+        shell, item, index = add_item(before, kind, **body.for_kind(kind))
     except ShellEditError as e:
         raise HTTPException(status_code=e.status, detail=e.detail)
     name = item_name(kind, item)

@@ -563,6 +563,19 @@ def outside_report(
                     "already_outside": (kind, index) in was_items,
                 })
 
+    # Slice 45: a pillar is held to nothing, so a wall moved in past one leaves it outside, and is said.
+    from app.services.room_scan.pillars import KIND as PILLARS, pillar_name, pillar_points, pillar_top
+
+    stored = shell.get(PILLARS)
+    for index, item in enumerate(stored if isinstance(stored, list) else []):
+        found = reasons(_plan_reason(corners, pillar_points(item)),
+                        pillar_top(shell, item) if isinstance(item, dict) else None)
+        if found:
+            items.append({
+                "kind": PILLARS, "index": index, "name": pillar_name(item),
+                "reason": " and ".join(found), "already_outside": (PILLARS, index) in was_items,
+            })
+
     listed: List[Dict[str, Any]] = []
     for fixture in fixtures:
         x, y, z = (getattr(fixture, key, None) for key in ("position_x", "position_y", "position_z"))

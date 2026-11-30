@@ -174,7 +174,7 @@ def _metres(value: float) -> str:
 def _editable(shell: Optional[Dict[str, Any]], kind: str) -> None:
     """Refuse a list that is not one of the three, and a rig with no scanned room."""
     if kind not in KINDS:
-        raise ShellEditError(404, f"'{kind}' is not part of a room that can be edited. Use one of: {', '.join(KINDS)}.")
+        raise ShellEditError(404, f"'{kind}' is not part of a room that can be edited. Use one of: {', '.join(KINDS)}, pillars.")
     if not isinstance(shell, dict) or shell.get("source") != "scan":
         raise ShellEditError(404, "This rig has no scanned room stored, so there is nothing to edit.")
 
