@@ -352,7 +352,8 @@ export default function RoomScanDialog({
           glTF (.glb or .gltf), as USDZ, USDC or USDA (binary USD is read as well as text), or as RoomPlan JSON.
           If the app shares a zip (a glTF with its .bin, or an OBJ with its textures), choose the zip as it is.
           If it shares an OBJ as separate files, choose the .obj, its .mtl and its image together; for a
-          glTF as separate files, choose the .gltf, its .bin and its images together.
+          glTF as separate files, choose the .gltf, its .bin and its images together. A zip that is missing
+          a texture can be chosen together with that image: the zip is unpacked and read with it.
           The scan is read for the floor,
           walls and ceiling, any stage, riser or booth, and trusses or bars overhead. Everything it
           finds is a suggestion: you see it here first, and nothing is stored until you apply it.

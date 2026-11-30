@@ -23,6 +23,7 @@ export const DEFAULT_SCAN_OPTIONS: RoomScanOptions = { units: 'auto', upAxis: 'a
  * .mtl and textures. The server reads the one model in it, and a .gltf's .bin from beside it.
  * Slice 41: an .obj may also be chosen together with its .mtl and its .png or .jpg, not zipped.
  * Slice 42: a .gltf likewise, with its .bin and its textures.
+ * Slice 43: a .zip chosen with other files is unpacked and read together with them.
  */
 export const ROOM_SCAN_ACCEPT = '.obj,.ply,.glb,.gltf,.usdz,.usdc,.usda,.json,.zip,.mtl,.png,.jpg,.jpeg,.bin';
 
