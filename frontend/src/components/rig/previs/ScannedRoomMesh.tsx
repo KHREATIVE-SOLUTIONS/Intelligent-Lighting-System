@@ -16,6 +16,9 @@ import type { ScannedRoomModel } from './loadScannedRoom';
 /** Takes no hits: a ray goes through the room to whatever is in it. */
 const noRaycast = () => undefined;
 
+/** Drawn first of the transparent objects, so a wall at 0.6 never dims a beam in front of it. */
+export const SCANNED_ROOM_RENDER_ORDER = -1;
+
 export const ScannedRoomMesh = memo(function ScannedRoomMesh({ model, opacityRef }: {
   model: ScannedRoomModel;
   opacityRef: MutableRefObject<number>;
@@ -48,7 +51,8 @@ export const ScannedRoomMesh = memo(function ScannedRoomMesh({ model, opacityRef
       castShadow={false}
       receiveShadow={false}
       raycast={noRaycast}
-      renderOrder={2}
+      // Before every other see-through thing: the beams (order 0) blend over the room, not under it.
+      renderOrder={SCANNED_ROOM_RENDER_ORDER}
     />
   );
 });

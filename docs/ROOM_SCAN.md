@@ -1894,7 +1894,9 @@ number was already taken (the DJ booth mark), so it is 38.
   **opacity slider** (default 0.6) so the beams stay readable. It is drawn as
   **one mesh** with one unlit `MeshBasicMaterial` (vertex colours or the
   image), transparent, no depth write, double-sided, **no shadows**, and never
-  hit by a ray, so Move fixtures drags through it. The opacity is a ref read in
+  hit by a ray, so Move fixtures drags through it. It is drawn first of the
+  see-through things (`renderOrder` -1), so the beams blend over a wall and
+  are never dimmed by one behind them. The opacity is a ref read in
   the frame loop, so the slider re-renders the slider and not the scene. The
   DPR cap and the frame loop are unchanged. It draws over the view's own room
   and works with Venue on or off.

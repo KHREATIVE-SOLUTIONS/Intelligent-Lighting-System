@@ -159,6 +159,8 @@ describe('Scanned room mesh', () => {
     expect(mesh.name).toBe('scanned-room');
     expect(mesh.castShadow).toBe(false);
     expect(mesh.receiveShadow).toBe(false);
+    // Drawn before the beams (order 0), so they blend over it and stay readable.
+    expect(mesh.renderOrder).toBeLessThan(0);
     const material = mesh.material as THREE.MeshBasicMaterial;
     expect(material).toBeInstanceOf(THREE.MeshBasicMaterial);
     expect(material.transparent).toBe(true);
