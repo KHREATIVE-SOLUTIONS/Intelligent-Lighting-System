@@ -122,10 +122,11 @@ def test_a_night_picks_sine_in_calm_odd_even_in_a_mid_verse_chases_in_the_build_
     assert {name for name, _ in drop.layers} == {DA.GROUP, DA.ACCENT_GROUP}
 
 
-def test_the_drop_hits_its_first_downbeat_even_inside_the_hold():
+@pytest.mark.parametrize("bar_offset", [0, 1, 3])
+def test_the_drop_hits_its_first_downbeat_even_inside_the_hold(bar_offset):
     auto = AutoDimmer()
     # The build lands, and the drop comes one bar later: the hold does not make it wait.
-    frames = simulate(auto, [(4, "verse", 0.55), (1, "buildup", 0.6), (4, "drop", 0.9)])
+    frames = simulate(auto, [(4, "verse", 0.55), (1, "buildup", 0.6), (4, "drop", 0.9)], bar_offset=bar_offset)
     marks = landings(frames)
     build, drop = [l for l in marks if l.choice.family == "build"][0], [l for l in marks if l.choice.family == "drop"][0]
     assert drop.bar == build.bar + 1
@@ -216,11 +217,14 @@ def test_no_dark_gap_at_a_change():
     """From the first frame a look lands, the new effect is already lighting something."""
     auto = AutoDimmer()
     frames = simulate(auto, night())
+    checked = set()
     for i, (_, _, levels, landing) in enumerate(frames):
         if landing is not None and landing.choice.effect in ("chase", "wave"):
+            # A wave lands already inside its cycle: no bar-long wipe in from black.
             window = frames[i:i + 3]
-            if landing.choice.effect == "chase":
-                assert all(any(v > 0.0 for v in f[2].values()) for f in window), landing
+            assert all(any(v > 0.0 for v in f[2].values()) for f in window), landing
+            checked.add(landing.choice.effect)
+    assert checked == {"chase", "wave"}
 
 
 # --- recall and order -----------------------------------------------------------------------
@@ -386,7 +390,8 @@ def test_the_engine_runs_the_automatic_layer_through_the_output_stage():
     engine.attach_output_stage(stage)
     sent = {}
     engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
-    frames = _play(engine, 12.0, stage=stage, sent=sent)
+    frames = _play(engine, 12.0, stage=stage, sent=sent, bpm=128.0)
+    assert stage.limited_frames == 0, "the stage never had to slow the build's chase"
     status = engine.auto_dimmer.status(True)
     assert status["engaged"] and status["effect"] == "chase" and status["family"] == "build"
     assert status["group"] == "all" and len(status["order"]) == 8
@@ -429,11 +434,21 @@ def test_losing_the_audio_hands_the_rig_back_to_the_look():
 
 
 def test_the_drop_opening_belongs_to_the_look_then_the_drop_groove_takes_over():
+    from app.services.dmx.output_stage import OutputStage
+
     engine = _engine()
-    _play(engine, 6.0, section="chorus")
-    _play(engine, 1.0, section="drop", energy=0.9)
+    stage = OutputStage()
+    engine.attach_output_stage(stage)
+    sent = {}
+    engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
+    _play(engine, 6.0, section="chorus", bpm=128.0, stage=stage, sent=sent)
+    _play(engine, 1.0, section="drop", energy=0.9, bpm=128.0, stage=stage, sent=sent, t0=6.0)
     assert engine.auto_dimmer.yielding, "the look's lift has the drop's first seconds"
-    _play(engine, engine.AUTO_DIMMER_DROP_YIELD_S + 2.0, section="drop", energy=0.9)
+    _play(engine, engine.AUTO_DIMMER_DROP_YIELD_S + 4.0, section="drop", energy=0.9, bpm=128.0,
+          stage=stage, sent=sent, t0=7.0)
+    # Chorus chase, the handover to the look, the handback and the layered drop groove:
+    # the stage never had to slow a rise.
+    assert stage.limited_frames == 0
     status = engine.auto_dimmer.status(True)
     assert not status["yielding_to_drop"] and status["family"] == "drop"
     assert {layer["effect"] for layer in status["layers"]} == {"chase", "beat_bump"}

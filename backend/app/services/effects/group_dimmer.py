@@ -421,7 +421,8 @@ class GroupDimmerEffects:
         beat, as it always has.
 
         `start_full`, for a fresh chase: its first step already has every one
-        of its `width` heads lit, instead of filling up one step at a time.
+        of its `width` heads lit, instead of filling up one step at a time. For
+        a fresh wave: every fixture starts inside its cycle, at its own phase.
         """
         if start_beat is not None:
             self._groups.pop(str(group), None)
@@ -461,6 +462,10 @@ class GroupDimmerEffects:
                          wave=WaveRun(pattern=wave) if wave is not None else None)
         if start_full and bump.chase is not None:
             bump.chase.clock.start_step = max(0, bump.chase.pattern.width - 1)
+        if start_full and bump.wave is not None:
+            # Every fixture already inside its cycle, instead of each waiting
+            # dark for its own phase delay (a bar-long wipe in on a 4-beat sine).
+            bump.wave.clock.start_step = 1
         if start_beat is not None and math.isfinite(float(start_beat)):
             bump.start_beat = float(round(float(start_beat)))
             for run in (bump.chase, bump.wave):
@@ -508,10 +513,12 @@ class GroupDimmerEffects:
         if position is not None and math.isfinite(position):
             index = int(math.floor(position + 1e-9))
             start = bump.start_beat
-            if bump.last_index is None and start is not None and 0.0 <= position - start < 1.0:
-                # Started just after its beat: that beat still gets its hit.
+            if bump.last_index is None and start is not None and -1e-6 <= position - start < 1.0:
+                # Started just after its beat (or a float's width before it):
+                # that beat still gets its hit.
                 bump.last_index = int(start) - 1
                 bump.start_beat = None
+                index = max(index, int(start))
             if bump.last_index is None:
                 bump.last_index = index
             elif index > bump.last_index:

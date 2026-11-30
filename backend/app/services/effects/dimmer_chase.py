@@ -412,7 +412,7 @@ class ChaseClock:
             # Dark until the first step, as a run from step 0 is.
             self.dark_until_anchor = self.anchor_step > 0
             start = self.start_beat
-            if start is not None and 0.0 <= beats - start < 1.0:
+            if start is not None and -1e-6 <= beats - start < 1.0:
                 # Started just after its beat: the grid begins on that beat.
                 self.anchor_beat = self.origin = float(start)
         elif self.source is None:

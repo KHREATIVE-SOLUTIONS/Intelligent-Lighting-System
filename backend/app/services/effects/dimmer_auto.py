@@ -103,11 +103,11 @@ HIGH_BY_FAMILY = {"calm": 0.6, "verse": 0.8, "chorus": 0.9, "build": 0.9, "drop"
 
 # The level also follows the music's loudness: every level is scaled by
 # min(1, envelope / ENERGY_FULL), where the envelope is the energy smoothed with
-# ENVELOPE_TAU_S. Slow enough that a lit fixture never climbs 0.18 of full in
-# 100 ms from the envelope alone (the stage's flash line), and a scale keeps
-# every 0 at exactly 0.
+# ENVELOPE_TAU_S. Slow enough that a lit fixture climbs at most about 0.15 of
+# full in 100 ms from the envelope alone, even from silence to full energy (the
+# stage's flash line is 0.18), and a scale keeps every 0 at exactly 0.
 ENERGY_FULL = 0.7
-ENVELOPE_TAU_S = 0.6
+ENVELOPE_TAU_S = 0.8
 
 
 def family_of(section: Optional[str]) -> str:
