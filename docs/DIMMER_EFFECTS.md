@@ -206,7 +206,127 @@ It slows a rise over budget into a fade.
   five fixtures. Every step arrives unslowed and every dark fixture is byte 0. Without the fit, 1/4
   beat on two fixtures at 174 BPM is limited by the stage and some steps arrive as fades.
 
+## What changed (D4: dimmer waveforms)
+
+- **`dimmer_wave.py`** is the pattern: shapes, phase offsets and the flash fit. **`group_dimmer.py`** runs
+  it as `effect="wave"` with the same start, stop and status, the same beat source (detected beat, tap
+  tempo when no audio arrives) and the same output path (`_apply_group_dimmers`, then the G2 output
+  stage, then the console and the previs).
+- **Shapes** (one cycle, from `low` at the bottom to `high`):
+  - `sine`: starts at the bottom and peaks halfway.
+  - `saw`: a triangle, straight up to the top halfway and straight back down, so it is smooth both
+    ways. A falling sawtooth would snap up once a cycle, which is a flash, so it is not offered as
+    "saw". `triangle` is accepted as another name for it.
+  - `ramp`: rises over the cycle, then drops to the bottom at once. A drop is never a flash.
+  - `square`: `high` for the first half, exactly `low` for the second half.
+  - `pulse`: `high` for the first `duty` of the cycle (default 0.25, from 0.05 to 0.95), exactly `low`
+    for the rest.
+  - Every cycle starts at phase 0 on the beat. Square and pulse open on the beat, and the smooth
+    shapes leave the bottom on it.
+- **Speed** is in beats per cycle: 1/4, 1/2, 1, 2, 4 or 8. Any other value is refused; a wave never
+  runs at a fixed rate in Hz.
+- **Spread (MA2 style):**
+  - `high` (default 1.0) and `low` (default 0.0) are the levels; they are the D1 `level` and `floor`.
+  - `spread_deg` (default 360) is the phase across the ordered fixtures. Slot k lags the first slot by
+    `k x spread / N` of a cycle, with N slots, so 360 rolls the wave once across the selection and the
+    last fixture is one slot behind the first one, not in step with it. 0 moves the whole group
+    together; 720 rolls the wave twice. The cap is 3600.
+  - `groups` (0 is off) repeats the spread every that many slots. With groups 2, every second slot is
+    in step.
+  - `blocks` and `wings` work as in the chase: blocks of adjacent fixtures share a phase, and wings
+    mirror the list so the wave runs from both ends.
+  - Directions:
+    - `forward`: the wave travels from the first fixture to the last.
+    - `reverse`: it travels from the last to the first.
+    - `bounce`: the phase runs forward for one cycle and back for the next, so the wave goes out and
+      back with no jump at the turn. A bounced ramp rises over one cycle and falls over the next.
+    - Centre-out and random are chase directions only, and the API refuses them for a wave.
+- **Order** is always the selection order or the group's stored order from `selection_order`, never
+  the fixture id or DMX address. A selection of 7, 2, 9, 4 at spread 360 puts 7 at 0°, 2 at 90°, 9 at
+  180° and 4 at 270°, and the fixtures peak in that order.
+- **Full black.** The bottom of every shape is exactly `low` (0.0, DMX byte 0) on the frames that go
+  out, not just in the formula:
+  - Square and pulse read exactly 0.0 for their whole off part.
+  - A frame rarely lands on the bottom instant of a sine, saw or ramp. So the first frame after a
+    smooth shape passes its bottom reads exactly `low`, and any level within half a DMX step of
+    `low` is written as `low`.
+  - The tests check that every fixture returns to exactly 0.0, and byte 0 on the wire, on every cycle.
+- **Beat clock.** The cycle count is a `ChaseClock` with one step per cycle, so a wave behaves like
+  the chase:
+  - The position is `anchor + (beats - anchor beat) / cycle length`, read from the integrating beat
+    clock, so a BPM change alters only how fast the phase moves, never where it is.
+  - The first cycle starts on the first whole beat after Start, and the group is black until then.
+    A fixture whose spread delays it is black until its own first cycle starts.
+  - A new cycle length is taken only on a cycle boundary that lies on the new length's beat grid.
+  - One difference from the chase: after a clock reset or a switch between audio and tap, a wave
+    freezes where it is and the next cycle starts on the next whole beat. Parking at the end of the
+    cycle, as the chase does, would be a jump, and on a ramp a snap up to full.
+  - Reconfiguring a running wave keeps the cycle count. The new settings take over at the start of
+    the next cycle.
+- **API:** `POST /api/effects/group-dimmer/start` with `"effect": "wave"` and any of `shape`,
+  `cycle_beats`, `spread_deg`, `duty`, `groups`, `blocks`, `wings`, `direction`, `high`, `low`.
+  - The status adds `slots`, `slot_phase_deg`, `cycle`, `cycle_beats_in_use` and
+    `flash_limit_multiplier`.
+  - The top level lists `shapes`, `wave_speeds` and `wave_directions`.
+- **UI:** the card's **Effect** choice gains **Wave**, with Shape, Speed, Phase spread, Duty (pulse only),
+  Direction, Groups, Blocks and Wings. Each fixture is listed with its phase in degrees, above the
+  fixture order. The card says when the flash limit has lengthened the cycle. There are no hit or
+  flash buttons; the card only configures and observes the show.
+- **Speed of computing a frame:** 200 fixtures with spread 720, blocks and wings take well under a
+  millisecond a frame. The flash fit is built once per tempo; that frame, the slowest, is also tested
+  under 50 ms.
+
+### The G2 flash limit and waves
+
+The output stage is unchanged. Its rule: a rise of 0.18 of full or more inside 100 ms is a flash. It
+allows `floor(hz)` flashes (2 at the default strict limit) per slot, per fixture and per rig in any
+1.1 s, and holds a granted flash open for 75 ms of attack.
+
+- **A smooth wave is not a flash until it is steep.** A sine, saw or ramp that never climbs 0.18 in
+  100 ms needs no flash budget at all. It is never slowed, even with the flash cap at 0. A full-depth
+  sine stays under that line from a cycle of about 2 s.
+- **A steep smooth wave would be softened by the stage.** One fast rise stays over the line for
+  longer than the 75 ms attack, so it needs several grants. A full sine once a beat at 128 BPM climbs
+  0.6 of full in 100 ms. Measured through the real stage, a 1 s full sine came out up to 86 DMX steps
+  low, while a 1 s square passed untouched.
+- **So the fit plays the real curve through the stage's own rule.** It runs one fixture's curve, and
+  the group's swing in the rig's mean light, frame by frame at 60 fps. Then it takes the smallest of
+  x1, x2, x4... on the cycle length at which no rise would be refused, as the chase and the bump do:
+  slow down by doubling and stay on the beat grid.
+  - The fit leaves the usual 5% tempo headroom. It takes a shorter cycle back only once that cycle
+    fits a 3% faster tempo.
+  - Square and pulse fit the same way as a chase step, by doubling on the beat.
+  - With no flash budget, a full square or pulse is held at `low` and the card says "held dark".
+- **What that means at the default limit (strict, 2 a second, full depth):**
+
+  | Shape at 1 beat per cycle | 96 BPM | 128 BPM | 174 BPM |
+  |---|---|---|---|
+  | sine | 4 beats | 8 beats | 8 beats |
+  | saw | 4 beats | 4 beats | 4 beats |
+  | ramp | 2 beats | 2 beats | 2 beats |
+  | square, pulse | 1 beat | 2 beats | 2 beats |
+
+  - A 4-beat sine runs as set up to about 115 BPM.
+  - Smaller swings (a lower `high` or a raised `low`) need less slowing; a swing under 0.18 never
+    needs any.
+  - The fit is checked against the real stage on a single slot. The fit's line for a full sine
+    matches the stage's to 25 ms; for saw and ramp the fit is 25 ms optimistic, which the 5% headroom
+    covers.
+- The tests run every shape at 1/4, 1 and 4 beats per cycle, at 96, 128 and 174 BPM, with spread 0
+  and 360, through the real `OutputStage`. In every case no frame is limited, every byte arrives as
+  sent, and every fixture reaches byte 0 each cycle. Without the fit, a 1-beat sine at 128 BPM is
+  limited by the stage.
+
 ## How to try it
+
+**D4 wave:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Wave**, pick a group, Shape
+**Sine**, Speed **4 beats**, and leave Phase spread at **360**. Press **Start wave**. With music playing,
+a smooth swell rolls across the group in the listed order, one fixture after another, and each
+fixture goes fully dark at the bottom of its cycle. Then try **Square** at 1 beat for a hard on/off on
+the beat, **Pulse** with Duty 0.1 for short blips, Phase spread **0** to move the whole group together,
+or **Bounce** to send the wave out and back. With no audio, tap **Tap** four times. If the card says
+"cycles every 8 beats (flash limit)", the wave is too steep for the venue's flash-safety limit at this
+tempo, and it has slowed itself by doubling instead.
 
 **D3 chase:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Chase**, pick a group, a
 Direction (Forward is a good start) and a Speed (1 beat), and press **Start chase**. With music
