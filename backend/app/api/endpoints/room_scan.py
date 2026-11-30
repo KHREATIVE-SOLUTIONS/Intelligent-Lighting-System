@@ -147,9 +147,9 @@ DOC ="docs/ROOM_SCAN.md"
 def _read_and_extract(filename: str, content: bytes, options: ScanOptions, display: bool = False):
     """Parse and extract in one call, so both run off the event loop together.
 
-    With `display` (an apply), also the display copy of the mesh in the room's frame
-    (display_mesh.py), or None for a point cloud. A display copy that cannot be made
-    never stops the room being stored.
+    With `display` (an apply), also the display copy of the scan in the room's frame
+    (display_mesh.py): a mesh, or points for a point cloud (slice 39). A display copy
+    that cannot be made never stops the room being stored.
     """
     mesh = read_scan_file(filename, content)
     found = extract_room(mesh, options)
@@ -320,7 +320,7 @@ async def import_room_scan(
     # stored now: one edited since the preview was read is matched as it stands at apply).
     # A new dict: the column is plain JSON, so a change made in place is never written.
     rig.room_shell = dict(shell)
-    # The room as it looks (slice 38): this scan's display copy, or none (a point cloud). Never the
+    # The room as it looks (slice 38): this scan's display copy, a mesh or (slice 39) points. Never the
     # last scan's: a copy of another room would stand where this one's walls are not.
     await _store_room_mesh(db, rig, display)
     # The edits made by hand were to the room this one replaces: there is nothing of it to go back to.
@@ -470,6 +470,9 @@ async def remove_room_shell(
 async def get_room_scan_mesh(rig_id: int, db: AsyncSession = Depends(get_db)):
     """The applied scan's display copy as a GLB (slice 38), or 404 where the rig has none.
 
+    A mesh scan's is one triangle primitive; a point cloud's (slice 39) is one primitive of
+    mode 0 (POINTS) with no indices, and the rig's `room_mesh_info.kind` is "points".
+
     Served only where the row's stamp is the rig's `room_mesh_info` stamp, so a row left
     behind (a rig deleted without its copy, its id used again) is never shown as this rig's.
     """
@@ -485,7 +488,7 @@ async def get_room_scan_mesh(rig_id: int, db: AsyncSession = Depends(get_db)):
     return Response(content=bytes(row.data), media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
 
 
-NO_ROOM_MESH = "This rig has no scanned room to show. Apply a scan with a mesh."
+NO_ROOM_MESH = "This rig has no scanned room to show. Apply a scan."
 
 
 async def _store_room_mesh(db: AsyncSession, rig: Rig, display) -> None:

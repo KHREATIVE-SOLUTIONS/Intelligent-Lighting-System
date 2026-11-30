@@ -4,7 +4,8 @@ Room Mesh Model
 
 The applied scan's display copy (a GLB, services/room_scan/display_mesh.py),
 one row per rig, for the 3D view's Scanned room toggle. docs/ROOM_SCAN.md,
-"What slice 38 built".
+"What slice 38 built". A point cloud's copy (points, slice 39) is kept here too;
+`rigs.room_mesh_info.kind` says which it is.
 
 A table of its own, as the stage plot is, not a column on `rigs`: the copy can
 be several megabytes and must never be read with the rig (a rig is read whole

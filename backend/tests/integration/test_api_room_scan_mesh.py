@@ -4,6 +4,9 @@ Stored on apply, in the shell's frame; replaced by the next apply; gone with the
 room; 404 where there is none. No fixture is moved by it.
 """
 
+import json
+import struct
+
 import numpy as np
 import pytest
 from httpx import AsyncClient
@@ -15,6 +18,13 @@ from tests.integration.test_api_room_scan import build_rig, fixtures_by_name, sc
 from tests.unit.room_scan_meshes import (
     BIG_ROOM, STAGE, as_scanned, big_room_mesh, room_mesh, sample_surface, write_obj, write_ply,
 )
+
+
+def points_primitive(glb: bytes) -> dict:
+    """The one primitive of a served GLB, from its JSON chunk."""
+    length, _ = struct.unpack_from("<II", glb, 12)
+    [primitive] = json.loads(glb[20:20 + length])["meshes"][0]["primitives"]
+    return primitive
 
 
 async def mesh_of(client: AsyncClient, rig_id: int):
@@ -82,11 +92,19 @@ class TestRoomScanMesh:
         span = points.max(axis=0) - points.min(axis=0)
         assert sorted(span[[0, 2]]) == pytest.approx(sorted([BIG_ROOM["width"], BIG_ROOM["depth"]]), abs=0.1)
 
-        # A point cloud has no surface to show: the old room's copy does not stay behind.
+        # A point cloud's copy is points (slice 39): it replaces the mesh, and the mesh does not stay behind.
         cloud_v, cloud_f = room_mesh()
         await apply(client, rig_id, "cloud.ply", write_ply(sample_surface(cloud_v, cloud_f, 40_000)))
-        assert (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"] is None
-        assert (await mesh_of(client, rig_id)).status_code == 404
+        third = (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"]
+        assert third["kind"] == "points" and third["file"] == "cloud.ply" and third["stamp"] != second["stamp"]
+        response = await mesh_of(client, rig_id)
+        assert response.status_code == 200 and points_primitive(response.content)["mode"] == 0
+
+        # And a mesh again replaces the points.
+        await apply(client, rig_id, "club.obj", scan_file())
+        fourth = (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"]
+        assert "kind" not in fourth and fourth["stamp"] == first["stamp"]
+        assert "mode" not in points_primitive((await mesh_of(client, rig_id)).content)
 
     @pytest.mark.asyncio
     async def test_removing_the_room_removes_it(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
@@ -127,6 +145,48 @@ class TestRoomScanMesh:
         await db_session.execute(update(RigRoomMesh).where(RigRoomMesh.rig_id == rig_id).values(stamp="left-behind"))
         await db_session.commit()
         assert (await mesh_of(client, rig_id)).status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_a_point_cloud_is_served_as_points_where_the_shell_is(
+        self, client: AsyncClient, sample_rig_data, sample_fixture_data,
+    ):
+        """Slice 39: a PLY of points alone, turned and in cm, served as a mode 0 GLB in the shell's frame."""
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        before = await fixtures_by_name(client, rig_id)
+        vertices, faces = room_mesh()
+        scanned = as_scanned(sample_surface(vertices, faces, 50_000), 15.0, offset=(1.0, 0.0, -2.0), up="z",
+                             units_per_metre=100.0)
+        await apply(client, rig_id, "cloud.ply", write_ply(scanned), move_fixtures="false")
+        rig = (await client.get(f"/api/rigs/{rig_id}")).json()
+        info = rig["room_mesh_info"]
+        assert info["kind"] == "points" and info["triangles"] == 0 and 0 < info["points"] <= 300_000
+        assert info["source_points"] == 50_000 and info["colours"] is False
+
+        response = await mesh_of(client, rig_id)
+        assert response.status_code == 200 and response.headers["content-type"] == "model/gltf-binary"
+        primitive = points_primitive(response.content)
+        assert primitive["mode"] == 0 and "indices" not in primitive
+        points = parse_glb(response.content, "room.glb").vertices
+        room = rig["room_shell"]["room"]
+        assert points.min(axis=0)[[0, 2]] == pytest.approx([-room["width"] / 2, -room["depth"] / 2], abs=0.2)
+        assert points.max(axis=0)[[0, 2]] == pytest.approx([room["width"] / 2, room["depth"] / 2], abs=0.2)
+        assert points.min(axis=0)[1] == pytest.approx(0.0, abs=0.05)
+        assert await fixtures_by_name(client, rig_id) == before
+
+        # Removing the room clears the points as it clears a mesh.
+        assert (await client.delete(f"/api/rigs/{rig_id}/room-shell")).status_code == 200
+        assert (await mesh_of(client, rig_id)).status_code == 404
+        assert (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"] is None
+
+    @pytest.mark.asyncio
+    async def test_deleting_the_rig_deletes_its_points(self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        vertices, faces = room_mesh()
+        await apply(client, rig_id, "cloud.ply", write_ply(sample_surface(vertices, faces, 30_000)), move_fixtures="false")
+        count = select(func.count()).select_from(RigRoomMesh).where(RigRoomMesh.rig_id == rig_id)
+        assert (await db_session.execute(count)).scalar_one() == 1
+        assert (await client.delete(f"/api/rigs/{rig_id}")).status_code in (200, 204)
+        assert (await db_session.execute(count)).scalar_one() == 0
 
     @pytest.mark.asyncio
     async def test_unknown_rig_is_404(self, client: AsyncClient):

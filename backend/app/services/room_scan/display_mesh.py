@@ -22,9 +22,15 @@ slice 38 built").
 - **Written as a one-primitive GLB**, which the browser's GLTFLoader reads and
   any glTF viewer opens.
 
-A point cloud has no surface and gets no display copy. Scenery only: nothing
-here touches a fixture or DMX. numpy and the standard library; Pillow only
-where it is already installed.
+A point cloud (slice 39, "What slice 39 built") has no surface, so its copy is
+points: put through the same frame, thinned on a voxel grid to at most
+`MAX_DISPLAY_POINTS` (every point in a cube becomes one at their mean, its
+colour the mean of theirs), and written as a GLB whose one primitive is mode 0
+(POINTS) with no indices. Its summary says `"kind": "points"`; a mesh's summary
+carries no kind, as it did before.
+
+Scenery only: nothing here touches a fixture or DMX. numpy and the standard
+library; Pillow only where it is already installed.
 """
 
 import hashlib
@@ -40,6 +46,9 @@ from .extract import RoomFrame
 from .mesh import ScanMesh
 
 MAX_DISPLAY_TRIANGLES = 150_000
+MAX_DISPLAY_POINTS = 300_000
+# A point cloud's display copy is marked so in its summary (`info["kind"]`).
+KIND_POINTS = "points"
 MAX_TEXTURE_PX = 2048
 # Without Pillow an image cannot be made smaller; past this it is left out.
 MAX_TEXTURE_BYTES = 16 * 1024 * 1024
@@ -136,6 +145,57 @@ def decimate(
     return _compact(p, f[keep], c, u)
 
 
+def _voxel_labels(positions: np.ndarray, cell: float) -> Tuple[np.ndarray, int]:
+    """(the cube each point is in, numbered from 0; how many cubes have a point) at this cube size."""
+    keys = np.floor((positions - positions.min(axis=0)) / cell).astype(np.int64)
+    dims = [int(d) for d in keys.max(axis=0) + 1]
+    if dims[0] * dims[1] * dims[2] < 2 ** 62:
+        # One whole number per cube: a 1-D sort, several times quicker than sorting rows.
+        packed = keys[:, 0] + dims[0] * (keys[:, 1] + dims[1] * keys[:, 2])
+        _, label = np.unique(packed, return_inverse=True)
+    else:
+        _, label = np.unique(keys, axis=0, return_inverse=True)
+    label = label.reshape(-1)
+    return label, int(label.max()) + 1 if len(label) else 0
+
+
+def decimate_points(
+    positions: np.ndarray, colours: Optional[np.ndarray] = None, cap: Optional[int] = None,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """(positions, colours) with at most `cap` points, on a voxel grid. Pure.
+
+    Every point in a cube becomes one at their mean, with the mean of their colours.
+    The cube starts at the size that would leave about `cap` on the bounding box's
+    walls and grows from the count each round gives, so a room takes two or three.
+    """
+    cap = MAX_DISPLAY_POINTS if cap is None else cap
+    positions = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+    finite = np.isfinite(positions).all(axis=1)
+    positions = positions[finite]
+    if colours is not None:
+        colours = np.asarray(colours, dtype=np.float32).reshape(-1, 3)[finite]
+    if len(positions) <= cap:
+        return positions, colours
+
+    extent = np.maximum(positions.max(axis=0) - positions.min(axis=0), 1e-6)
+    walls = 2.0 * float(extent[0] * extent[1] + extent[0] * extent[2] + extent[1] * extent[2])
+    cell = max(np.sqrt(walls / cap), float(extent.max()) * 1e-6)
+    for _ in range(_MAX_ROUNDS):
+        label, n = _voxel_labels(positions, cell)
+        if n <= cap:
+            counts = np.bincount(label, minlength=n).astype(np.float64)
+
+            def mean(values: np.ndarray) -> np.ndarray:
+                return np.stack([np.bincount(label, weights=values[:, i], minlength=n) for i in range(3)], axis=1) / counts[:, None]
+
+            return mean(positions), mean(colours).astype(np.float32) if colours is not None else None
+        # A surface's count goes with 1 / cube^2: grow by that, and by a little more so it does not stall.
+        cell *= max(float(np.sqrt(n / cap)), 1.0) * 1.05
+    # Not reached for any scan of a room; thinned by lot so the cap always holds.
+    keep = np.sort(np.random.default_rng(0).choice(len(positions), cap, replace=False))
+    return positions[keep], colours[keep] if colours is not None else None
+
+
 # ---------------------------------------------------------------------------
 # The texture
 # ---------------------------------------------------------------------------
@@ -186,10 +246,13 @@ def _pad(data: bytes, fill: bytes = b"\x00") -> bytes:
 
 
 def write_glb(
-    positions: np.ndarray, faces: np.ndarray, colours: Optional[np.ndarray] = None,
+    positions: np.ndarray, faces: Optional[np.ndarray], colours: Optional[np.ndarray] = None,
     uvs: Optional[np.ndarray] = None, texture: Optional[bytes] = None, texture_mime: Optional[str] = None,
 ) -> bytes:
-    """One mesh, one primitive, one unlit material: a GLB any glTF reader opens."""
+    """One mesh, one primitive, one unlit material: a GLB any glTF reader opens.
+
+    `faces` None writes the points alone: the primitive is mode 0 (POINTS) with no indices.
+    """
     blobs = []
     views = []
     accessors = []
@@ -225,13 +288,17 @@ def write_glb(
         doc["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
         doc["textures"] = [{"sampler": 0, "source": 0}]
         pbr["baseColorTexture"] = {"index": 0}
-    indices = accessor(faces.reshape(-1).astype("<u4"), "SCALAR", 5125, 34963)
+    if faces is None:
+        primitive: Dict[str, Any] = {"attributes": attributes, "material": 0, "mode": 0}
+    else:
+        indices = accessor(faces.reshape(-1).astype("<u4"), "SCALAR", 5125, 34963)
+        primitive = {"attributes": attributes, "indices": indices, "material": 0}
 
     doc.update({
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "scanned-room"}],
-        "meshes": [{"name": "scanned-room", "primitives": [{"attributes": attributes, "indices": indices, "material": 0}]}],
+        "meshes": [{"name": "scanned-room", "primitives": [primitive]}],
         "materials": [{
             "name": "scanned-room", "pbrMetallicRoughness": pbr, "doubleSided": True,
             "extensions": {"KHR_materials_unlit": {}},
@@ -255,13 +322,45 @@ def write_glb(
 # The whole of it
 # ---------------------------------------------------------------------------
 
-def build_display_mesh(mesh: ScanMesh, frame: Optional[RoomFrame], cap: Optional[int] = None) -> Optional[DisplayMesh]:
-    """The display copy of a scan read into a room with this frame, or None (a point cloud, no frame).
-
-    `cap` defaults to MAX_DISPLAY_TRIANGLES as it stands when called.
-    """
-    if frame is None or mesh.is_point_cloud:
+def build_display_points(mesh: ScanMesh, frame: RoomFrame, cap: Optional[int] = None) -> Optional[DisplayMesh]:
+    """A point cloud's display copy: its points in the room's frame, at most `cap` of them (slice 39)."""
+    cap = MAX_DISPLAY_POINTS if cap is None else cap
+    positions, colours = decimate_points(frame.apply(mesh.vertices), mesh.colors, cap)
+    if not len(positions):
         return None
+    source_points = int(len(mesh.vertices))
+    glb = write_glb(positions, None, colours)
+    info = {
+        "stamp": hashlib.sha1(glb).hexdigest()[:12],
+        "kind": KIND_POINTS,
+        "triangles": 0,
+        "points": int(len(positions)),
+        "vertices": int(len(positions)),
+        "source_points": source_points,
+        "decimated": int(len(positions)) < source_points,
+        "colours": colours is not None,
+        "textured": False,
+        "texture_px": None,
+        "bytes": len(glb),
+        "file": mesh.source_file,
+        "format": mesh.format,
+        "notes": [],
+    }
+    return DisplayMesh(glb=glb, info=info)
+
+
+def build_display_mesh(
+    mesh: ScanMesh, frame: Optional[RoomFrame], cap: Optional[int] = None, point_cap: Optional[int] = None,
+) -> Optional[DisplayMesh]:
+    """The display copy of a scan read into a room with this frame, or None (no frame, nothing left).
+
+    A point cloud's copy is points (build_display_points). `cap` defaults to
+    MAX_DISPLAY_TRIANGLES and `point_cap` to MAX_DISPLAY_POINTS as they stand when called.
+    """
+    if frame is None:
+        return None
+    if mesh.is_point_cloud:
+        return build_display_points(mesh, frame, point_cap)
     cap = MAX_DISPLAY_TRIANGLES if cap is None else cap
     positions = frame.apply(mesh.vertices)
     source_triangles = int(len(mesh.faces))

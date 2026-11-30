@@ -101,6 +101,8 @@ class _Reader:
         self.faces = 0
         self.cloud: List[np.ndarray] = []
         self.cloud_points = 0
+        # Each points or lines part's COLOR_0, row for row with cloud, or None (the display copy only, slice 39).
+        self.cloud_colours: List[Optional[np.ndarray]] = []
         self.parts = 0
         self.line_parts = 0
         self.bad_triangles = 0
@@ -250,6 +252,7 @@ class _Reader:
             self._within(self.cloud_points, MAX_VERTICES, "points")
             if count:
                 self.cloud.append(_placed(local, world))
+                self.cloud_colours.append(self._cloud_colours(attributes, count))
             return
 
         if primitive.get("indices") is None:
@@ -298,6 +301,16 @@ class _Reader:
         except (RoomScanError, KeyError, TypeError, IndexError, ValueError, AttributeError):
             pass
         return colours, uvs, image, factor
+
+    def _cloud_colours(self, attributes: Dict[str, Any], count: int) -> Optional[np.ndarray]:
+        """A points or lines part's COLOR_0 as (count, 3), or None. Never refuses the file."""
+        if "COLOR_0" not in attributes:
+            return None
+        try:
+            colours = self._unit_rows(attributes["COLOR_0"], ("VEC3", "VEC4"), count)
+        except (RoomScanError, KeyError, TypeError, IndexError, ValueError, AttributeError):
+            return None
+        return colours[:, :3] if colours is not None else None
 
     def _unit_rows(self, index: Any, types: Tuple[str, ...], count: int) -> Optional[np.ndarray]:
         """An attribute's rows as float32 (floats as they are, normalised whole numbers to 0..1), or None."""
@@ -485,6 +498,12 @@ class _Reader:
                 )
         elif self.cloud:
             found = ScanMesh(vertices=np.concatenate(self.cloud), format=fmt, source_file=source_file)
+            if any(c is not None for c in self.cloud_colours):
+                # White where a part has none, so the colours stay row for row with the points.
+                found.colors = np.concatenate([
+                    (c if c is not None else np.ones((len(p), 3), dtype=np.float32)).astype(np.float32)
+                    for c, p in zip(self.cloud_colours, self.cloud)
+                ])
             holds = "lines" if self.line_parts and self.line_parts == len(self.cloud) else "points"
             notes.append(f"The {self.kind} has {holds} and no triangles: it was read as a point cloud.")
         else:

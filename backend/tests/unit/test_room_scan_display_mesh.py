@@ -16,7 +16,8 @@ from app.services.room_scan.extract import RoomFrame, extract_room
 from app.services.room_scan.gltf import parse_glb
 from app.services.room_scan.mesh import parse_obj, parse_ply
 from tests.unit.room_scan_meshes import (
-    ROOM, STAGE, as_scanned, box, gltf_scene, merge, room_mesh, write_glb as scene_glb, write_obj,
+    ROOM, STAGE, as_scanned, box, gltf_scene, merge, room_mesh, sample_surface, write_glb as scene_glb, write_obj,
+    write_ply,
 )
 
 # --- helpers ---------------------------------------------------------------
@@ -197,12 +198,13 @@ class TestFrame:
         out = frame.apply(np.array([[300.0, 100.0, 250.0]]))
         assert out[0] == pytest.approx([-(-1.0 + 1.0), 2.5 - 1.0, 3.0 - 2.0])
 
-    def test_a_point_cloud_has_no_copy(self):
+    def test_a_point_cloud_copy_is_points_since_slice_39(self):
         vertices, faces = room_mesh()
-        from tests.unit.room_scan_meshes import sample_surface, write_ply
         mesh = parse_ply(write_ply(sample_surface(vertices, faces, 30_000)), "cloud.ply")
         found = extract_room(mesh)
-        assert build_display_mesh(mesh, found.frame) is None
+        display = build_display_mesh(mesh, found.frame)
+        assert display is not None and display.info["kind"] == "points"
+        assert build_display_mesh(mesh, None) is None
 
 
 # --- colour, UVs and the image ---------------------------------------------------
