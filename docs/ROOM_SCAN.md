@@ -125,6 +125,12 @@ was run and has only its 13 older errors. **Its tests are written and have
 not been run, and the build was not run**: `npx vitest run` and `npm run
 build` were refused in the session that wrote it (see What is left).
 
+Slice 38 (backlog #48) **shows the scanned room as it looks**: an applied
+scan's mesh is kept as a decimated display copy (at most 150k triangles, with
+its colours or texture) in the shell's frame, and the 3D view has a
+**Scanned room** switch with an opacity slider (see "What slice 38 built").
+Its backend and frontend tests pass; it has not been seen in a browser.
+
 Everything here is free and local. Nothing is uploaded anywhere but this
 system's own backend, and no outside service or model is called.
 
@@ -1559,7 +1565,10 @@ For a rig with a scanned room (`room_shell.source == "scan"`):
   when the room is edited. See "What slice 23 built";
 - **the raised area marked as the DJ's booth has the desk, and the DJ and
   Floor cameras look at the booth that is drawn** (slice 28, `boothPick.ts`,
-  `boothCamera.ts`). See "What slice 28 built".
+  `boothCamera.ts`). See "What slice 28 built";
+- **the scan itself, as it looks**, where the applied scan had a surface:
+  the **Scanned room** switch (off by default) draws its display copy as one
+  unlit, see-through mesh with an opacity slider. See "What slice 38 built".
 
 ## In the 2D layout view
 
@@ -1828,6 +1837,117 @@ where they were, and a drag or a drop is held to the deck on the deck's grid.
 A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
+
+## What slice 38 built
+
+Backlog #48. **The 3D view can show the scanned room as it actually looks**,
+not only the shell read out of it. The brief called this "slice 30"; that
+number was already taken (the DJ booth mark), so it is 38.
+
+- **A display copy on apply** (`services/room_scan/display_mesh.py`). When a
+  scan with a surface (OBJ, PLY with faces, GLB, glTF, a zip of one, USDZ/USD
+  mesh) is applied, the scan's own mesh is kept beside the shell:
+  - **in the shell's frame, exactly.** `extract_room` now returns the
+    `RoomFrame` it read the points in (up axis, scale, floor level, wall
+    turn, the room's middle, the quarter turns) and the mesh goes through the
+    same steps in the same order. It is not worked back out of the shell,
+    which keeps only a rounded wall turn and no floor level or middle. A wall
+    of the copy stands on the shell's wall; the stage stands on its stage;
+  - **at most 150,000 triangles** (`MAX_DISPLAY_TRIANGLES`), by vertex
+    clustering: space is cut into cubes, the points in each cube become one at
+    their mean, and triangles left with fewer than three corners, or twice
+    over, are dropped. The cube grows by 1.3 until the cap holds. A textured
+    mesh also keeps points far apart in the texture apart (a UV bucket of
+    1/64, grown with the cube), so a seam is not smeared;
+  - **colour where the file has it**: PLY `red green blue` (bytes, read as
+    sRGB and stored linear) and glTF `COLOR_0`. An untextured glTF part with a
+    material colour gets that colour;
+  - **a GLB's base-colour image and its UVs**, where every textured part uses
+    the same PNG or JPEG on `TEXCOORD_0`. With Pillow installed (it is, through
+    torchvision) an image wider or taller than 2048 px is made 2048; without it
+    the image is kept as it is up to 16 MB and left out past that. More than one
+    image, or only some parts textured: drawn without the texture, with a note;
+  - **written as one-primitive GLB** with an unlit material, which any glTF
+    viewer opens.
+  A point cloud has no surface and gets no copy. A copy that cannot be made
+  is logged and the room is stored without it. An appearance the reader cannot
+  read never refuses the file.
+- **Stored on the rig**: `rigs.room_mesh` (the GLB, a deferred column, never
+  loaded with the rig) and `rigs.room_mesh_info` (`stamp`, `triangles`,
+  `source_triangles`, `decimated`, `colours`, `textured`, `texture_px`,
+  `bytes`, `file`, `format`, `notes`), sent with the rig as `room_mesh_info`.
+  Migration `014_rig_room_mesh` (014, not 012: other open branches use 012
+  and 013; it revises 011 and must be re-chained when those land). **Applying
+  another scan replaces both; applying a point cloud clears them; `DELETE
+  .../room-shell` clears them.** A preview stores nothing, and `applied` has
+  exactly the keys it had.
+- **`GET /api/rigs/{rig_id}/room-scan/mesh`**: the GLB
+  (`model/gltf-binary`, `no-store`), 404 "Rig not found" or 404 where the rig
+  has no copy.
+- **The 3D view** (`previs/useScannedRoom.ts`, `ScannedRoomToggle.tsx`,
+  `ScannedRoomMesh.tsx`, `loadScannedRoom.ts`, `services/roomMeshApi.ts`). A
+  **Scanned room** switch beside "Show stage plot in 3D", **only where the rig
+  has `room_mesh_info`** (never on the demo rig), **off by default**. Switched
+  on the first time, it fetches the GLB through the operator's authenticated
+  axios instance and reads it with GLTFLoader; off and on again draws the same
+  one with no second fetch, and a new `stamp` fetches the new copy. While on, an
+  **opacity slider** (default 0.6) so the beams stay readable. It is drawn as
+  **one mesh** with one unlit `MeshBasicMaterial` (vertex colours or the
+  image), transparent, no depth write, double-sided, **no shadows**, and never
+  hit by a ray, so Move fixtures drags through it. The opacity is a ref read in
+  the frame loop, so the slider re-renders the slider and not the scene. The
+  DPR cap and the frame loop are unchanged. It draws over the view's own room
+  and works with Venue on or off.
+- **Nothing about DMX or fixture positions changes.** No fixture is moved by
+  the copy; the engine never reads it.
+
+**How to try it.** Start the backend and frontend as usual. Open a rig, open
+Room Scan, pick a phone scan with a mesh (a Polycam or Scaniverse `.glb` is
+the best test, as it carries a texture) and **Apply**. Open the rig's 3D view:
+a **Scanned room** switch is beside the other toggles. Switch it on; the room
+appears over the shell at 0.6. Move the slider down until the beams read
+clearly. Turn **Venue** off to see the scan alone round the rig. To check the
+file itself, `GET /api/rigs/{id}/room-scan/mesh` and open the `.glb` in any
+glTF viewer. Remove the room (Room Scan, "Remove the room only") and, once
+the 3D view has the rig again, the switch is gone.
+
+- **Tests.** Backend: `tests/unit/test_room_scan_display_mesh.py` (17): a
+  19,000-triangle room brought under a 3,000 cap with its box kept and no
+  degenerate or repeated triangle; the 150k default on a 158,700-triangle
+  room; a mesh under the cap left as it is; unused and non-finite points
+  dropped; the copy of a room turned 25 degrees, moved, Z-up and in cm landing
+  on the shell's walls, floor, ceiling and stage; a further quarter turn
+  turning it with the shell; `RoomFrame.apply` worked by hand; no copy for a
+  point cloud; PLY colours through decimation (red floor, blue ceiling), PLY
+  bytes read as sRGB; glTF `COLOR_0` kept; a GLB's image and UVs kept, each UV
+  still with its place in the room; a 3000 px image made 2048; without Pillow
+  kept as it is, or left out past the size limit; an image that is not PNG or
+  JPEG leaving the room read; the GLB read back by the scan reader.
+  `tests/integration/test_api_room_scan_mesh.py` (6): apply stores a copy that
+  lands where the stored shell is, `applied` unchanged; a preview stores
+  nothing; another scan replaces it (new stamp, new room's size) and a point
+  cloud clears it; removing the room removes it and moves no fixture; the copy
+  moves no fixture; 404 for an unknown rig. Frontend:
+  `ScannedRoom3d.test.tsx` (8): hidden without a copy and on the demo rig; off
+  and fetching nothing by default; loads once on first switch-on and keeps it
+  through off and on; a new stamp fetches again (this test caught a double
+  fetch, fixed); the load error shown; the slider writing the ref; one mesh,
+  no shadows, no ray hits, transparent, no depth write, vertex colours, at the
+  ref's opacity.
+- **No existing test was changed.**
+- **What was run** (Nov 29). Backend, main checkout's venv: `pytest tests/ -k
+  "scan or room"` 1463 passed before the slice, 1486 after. Frontend: `npx
+  vitest run ScannedRoom3d RigVisualizer previs` 99 passed (no spec is named
+  RigVisualizer); `npx tsc --noEmit -p .` only the 13 older errors. **Not
+  run:** `npm run build`, and **nobody has seen it in a browser or read a real
+  phone scan with it** (see What is left).
+- **What is left.** Seen in a browser with a real phone scan (that the colour
+  space looks right and 150k triangles at 0.6 holds the frame rate on the
+  venue laptop). OBJ + MTL textures from a zip, USD colours and textures, and a
+  glTF with several images (an atlas) are not kept yet. A point cloud could be
+  drawn as points. The copy is not updated by Edit Room: walls moved by hand
+  leave the scan where it was, which is the point, but is worth saying in the
+  dialog.
 
 ## What slice 37 built
 
