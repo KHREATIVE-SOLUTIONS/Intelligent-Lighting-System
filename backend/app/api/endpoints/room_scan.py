@@ -222,7 +222,7 @@ async def import_room_scan(
     files: List[UploadFile] = File(None, description=(
         "Slice 41: the files of one scan sent together, not zipped (an .obj, its .mtl and its texture "
         "image; slice 42: a .gltf, its .bin and its textures). Read as a zip of them would be. "
-        "One file here is read as `file` is."
+        "Slice 43: a .zip among them is unpacked with them. One file here is read as `file` is."
     )),
     apply: bool = Query(False, description="Store the suggested shell on the rig and move its unconfirmed fixtures"),
     units: str = Query("auto", pattern="^(auto|m|cm|mm)$", description="The scan's units, when the guess is wrong"),

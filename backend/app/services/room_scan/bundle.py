@@ -51,6 +51,19 @@ off and percent-decoded; a web address, an absolute path or any `..` is never
 looked for. A missing .bin refuses that model, naming the file; a missing
 texture is a note naming it, and the room is drawn without it.
 
+Found by name, and a zip among files sent (slice 43)
+----------------------------------------------------
+In a zip, a uri (a glTF's buffer or image, an OBJ's .mtl or map_Kd) is looked
+for from the model's folder exactly as before. Where nothing is there, its file
+name alone is looked for anywhere in the zip (_Resolver): one file of that name
+is the file, several are ambiguous and none is used (mesh.AmbiguousFile), and
+the note says so. A web address, an absolute path or any `..` is never looked
+for that way.
+
+A zip sent among other files is unpacked into the same bundle (_Mixed): its
+files keep their folders, the loose ones sit at the top, and the limits count
+what the zip unpacks to. A zip inside it is not read, and is named.
+
 Standard library only.
 """
 
@@ -510,12 +523,9 @@ class _Files(_Bundle):
         return said
 
     def nothing_to_read(self) -> RoomScanError:
-        # What was left alone is named too: a zip chosen with a thumbnail is otherwise a dead end.
+        # What was left alone is named too. (A zip among the files is unpacked with them: _Mixed, slice 43.)
         alone = (
-            f" {_listed(self.ignored, most=3)} {'was' if len(self.ignored) == 1 else 'were'} left alone: "
-            "a zip is read only when it is sent on its own."
-            if any(_ending(name) == "zip" for name in self.ignored)
-            else f" {_listed(self.ignored, most=3)} {'was' if len(self.ignored) == 1 else 'were'} left alone."
+            f" {_listed(self.ignored, most=3)} {'was' if len(self.ignored) == 1 else 'were'} left alone."
             if self.ignored else ""
         )
         if not self.files:
@@ -530,6 +540,108 @@ class _Files(_Bundle):
             f"{_listed(others)} {'was' if len(others) == 1 else 'were'} also sent and not read: "
             "one scan is read at a time. Check the room against the venue."
         )
+
+
+class _Mixed(_Files):
+    """Files sent together with a zip among them (slice 43): the zip unpacked into the same bundle.
+
+    What is in the zip keeps its folders, as it would sent alone; a loose file
+    sits at the top by its name. So files sent with a zip are found as they
+    would be in one zip of them all: from the model's folder first, then by
+    name anywhere (slice 43), and the model nearest the top is preferred.
+
+    Each zip is opened with _Zip, so it passes every check a zip sent alone
+    does. The limits count what it unpacks to: its files and their sizes, as
+    it gives them, with the loose files, may not pass `max_entries` and
+    `max_bytes`. A zip inside the zip is not read, and is named in the notes.
+    A second file at a path already held (capitals let off) is left alone and
+    said, as a name sent twice is.
+    """
+
+    def __init__(self, sent: List[Tuple[str, bytes]], max_bytes: int, max_entries: int):
+        self.ignored, self.twice = [], []
+        self.unpacked: List[str] = []
+        self.nested: List[str] = []
+        self.zips: List[_Zip] = []
+        self._data: Dict[str, bytes] = {}
+        self._start_index()
+        opened: Dict[int, _Zip] = {}
+        try:
+            count = total = 0
+            for place, (raw, data) in enumerate(sent):
+                name = posixpath.basename((raw or "").replace("\\", "/")).strip()
+                if _ending(name) != "zip":
+                    count += 1
+                    total += len(data)
+                    continue
+                try:
+                    archive = _Zip(data, max_bytes, max_entries)
+                except RoomScanError as error:
+                    raise RoomScanError(f"'{_shown(name)}', sent with the other files, could not be read. {error}")
+                self.zips.append(archive)
+                opened[place] = archive
+                count += archive.count
+                total += archive.unpacked
+            if count > max_entries:
+                raise RoomScanError(
+                    f"More than {max_entries:,} files were sent, counting what is in the zip, "
+                    f"which is not a scan export. {SEND_AGAIN}"
+                )
+            if total > max_bytes:
+                raise RoomScanError(
+                    f"The files sent come to more than {_megabytes(max_bytes)} with the zip unpacked, the most "
+                    "that is read. Export the scan at a lower detail, or send the model without its textures."
+                )
+        except RoomScanError:
+            self.close()
+            raise
+
+        for place, (raw, data) in enumerate(sent):
+            name = posixpath.basename((raw or "").replace("\\", "/")).strip()
+            archive = opened.get(place)
+            if archive is not None:
+                self.unpacked.append(name)
+                for path, info in archive.files:
+                    if _ending(path) == "zip":
+                        self.nested.append(f"{name}/{path}")
+                        continue
+                    self._put(path, (archive, info))
+                continue
+            if not name or _junk(name) or _ending(name) not in LOOSE_ENDINGS:
+                self.ignored.append(name or "(a file with no name)")
+                continue
+            if self._put(name, (None, name)):
+                self._data[name] = data
+
+    def _put(self, path: str, handle: Tuple[Optional[_Zip], Any]) -> bool:
+        if path.lower() in self._by_lower:
+            self.twice.append(path)
+            return False
+        self._add(path, handle)
+        return True
+
+    find = _Bundle.find
+    resolver = _Bundle.resolver
+
+    def read(self, handle: Tuple[Optional[_Zip], Any]) -> bytes:
+        archive, key = handle
+        return self._data[key] if archive is None else archive.read(key)
+
+    def close(self) -> None:
+        for archive in self.zips:
+            archive.archive.close()
+
+    def notes(self) -> List[str]:
+        said = [
+            f"{_listed(self.unpacked)} {'was' if len(self.unpacked) == 1 else 'were'} unpacked "
+            "and read together with the other files sent."
+        ]
+        if self.nested:
+            said.append(
+                f"{_listed(self.nested)} {'is a zip' if len(self.nested) == 1 else 'are zips'} inside a zip, "
+                "which is not read. Unzip it and send what is in it."
+            )
+        return said + super().notes()
 
 
 def _ending(path: str) -> str:
@@ -596,7 +708,17 @@ def parse_files(
     The same model is chosen, by the same order, and an OBJ's .mtl and image are
     found among the others as they would be in a zip. The scan is named by its own
     file, there being no zip to name it by.
+
+    A zip among them is unpacked into the same bundle (_Mixed, slice 43).
     """
+    if any(_ending(posixpath.basename((name or "").replace("\\", "/")).strip()) == "zip" for name, _ in sent):
+        mixed = _Mixed(sent, max_bytes, max_entries)
+        try:
+            mesh = _read_bundle(mixed, None)
+        finally:
+            mixed.close()
+        mesh.notes[1:1] = mixed.notes()
+        return mesh
     bundle = _Files(sent, max_bytes, max_entries)
     mesh = _read_bundle(bundle, None)
     mesh.notes[1:1] = bundle.notes()
