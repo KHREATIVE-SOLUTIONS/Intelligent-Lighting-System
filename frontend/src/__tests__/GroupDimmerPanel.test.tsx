@@ -69,4 +69,36 @@ describe('GroupDimmerPanel', () => {
     await waitFor(() => expect(start).toHaveBeenCalled());
     expect(start.mock.calls[0][0]).toMatchObject({ group: 'Spots', effect: 'beat_bump', decay_ms: 180, downbeat_only: false, order_mode: 'selection' });
   });
+
+  it('offers the odd/even effect with a split and starts it', async () => {
+    status.mockResolvedValue({ ...running, effects: [] });
+    start.mockResolvedValue(running);
+    render(<GroupDimmerPanel />);
+    await screen.findByRole('button', { name: 'Start beat bump' });
+    expect(screen.queryByRole('combobox', { name: 'Split' })).toBeNull();
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Effect' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Odd / even' }));
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Split' }));
+    const splitNames = (await screen.findAllByRole('option')).map((o) => o.textContent);
+    expect(splitNames).toEqual(['Odd / even', 'Left / right', 'Inside / outside']);
+    fireEvent.click(screen.getByRole('option', { name: 'Inside / outside' }));
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Start odd/even' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Start odd/even' }));
+    await waitFor(() => expect(start).toHaveBeenCalled());
+    expect(start.mock.calls[0][0]).toMatchObject({ group: 'Spots', effect: 'odd_even', split: 'inside_outside' });
+  });
+
+  it('tags each fixture of a running odd/even with its side, in selection order', async () => {
+    status.mockResolvedValue({
+      ...running,
+      effects: [{ ...running.effects[0], effect: 'odd_even', split: 'odd_even', sides: { a: ['rf7', 'rf9'], b: ['rf2'] } }],
+    });
+    render(<GroupDimmerPanel />);
+    const active = await screen.findByTestId('group-dimmer-active');
+    expect(active.textContent).toContain('odd/even (odd / even) on Spots');
+    const sides = Array.from(active.querySelectorAll('[data-side]')).map((el) => `${el.textContent}:${el.getAttribute('data-side')}`);
+    expect(sides).toEqual(['1. rf7:A', '2. rf2:B', '3. rf9:A']);
+  });
 });

@@ -11,9 +11,22 @@ import {
 } from '@mui/material';
 import {
   groupDimmerApi,
+  type GroupDimmerEffectName,
   type GroupDimmerOrderMode,
+  type GroupDimmerSplit,
   type GroupDimmerStatus,
 } from '../../services/api';
+
+export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
+  beat_bump: 'Beat bump',
+  odd_even: 'Odd / even',
+};
+
+export const SPLIT_LABELS: Record<GroupDimmerSplit, string> = {
+  odd_even: 'Odd / even',
+  left_right: 'Left / right',
+  inside_outside: 'Inside / outside',
+};
 
 export const GROUP_DIMMER_POLL_MS = 2000;
 
@@ -26,12 +39,16 @@ const ORDER_LABELS: Record<GroupDimmerOrderMode, string> = {
   shuffle: 'Shuffle',
 };
 
-// D1 beat bump on one group: start, stop, decay, downbeat only, order, tap.
-// Shows what is running and the order the group is walked in. The previs
-// shows the bump itself, from the same frames the console gets.
+// Group dimmer effects on one group: D1 beat bump and D2 odd/even (sides
+// alternate, A on beats 1 and 3, B on 2 and 4, split by selection order).
+// Start, stop, decay, downbeat only, order, split, tap. Shows what is running
+// and the order the group is walked in, each fixture tagged with its side.
+// The previs shows the effect itself, from the same frames the console gets.
 export default function GroupDimmerPanel() {
   const [status, setStatus] = useState<GroupDimmerStatus | null>(null);
   const [group, setGroup] = useState('');
+  const [effect, setEffect] = useState<GroupDimmerEffectName>('beat_bump');
+  const [split, setSplit] = useState<GroupDimmerSplit>('odd_even');
   const [decayMs, setDecayMs] = useState(180);
   const [downbeatOnly, setDownbeatOnly] = useState(false);
   const [orderMode, setOrderMode] = useState<GroupDimmerOrderMode>('selection');
@@ -63,7 +80,24 @@ export default function GroupDimmerPanel() {
     call.then(refresh).catch((e) => setError(e?.response?.data?.detail ?? 'Request failed'));
 
   const start = () =>
-    act(groupDimmerApi.start({ group: chosen, effect: 'beat_bump', decay_ms: decayMs, downbeat_only: downbeatOnly, order_mode: orderMode }));
+    act(
+      groupDimmerApi.start({
+        group: chosen,
+        effect,
+        decay_ms: decayMs,
+        downbeat_only: downbeatOnly,
+        order_mode: orderMode,
+        ...(effect === 'odd_even' ? { split } : {}),
+      }),
+    );
+
+  const runningName = running
+    ? running.effect === 'odd_even'
+      ? `odd/even (${SPLIT_LABELS[running.split ?? 'odd_even'].toLowerCase()})`
+      : 'beat bump'
+    : '';
+  const sideOf = (id: string) => (running?.sides?.a.includes(id) ? 'A' : running?.sides?.b.includes(id) ? 'B' : null);
+  const verb = effect === 'odd_even' ? 'odd/even' : 'beat bump';
 
   return (
     <Box component="div" sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
@@ -75,6 +109,22 @@ export default function GroupDimmerPanel() {
             </MenuItem>
           ))}
         </TextField>
+        <TextField select size="small" label="Effect" value={effect} onChange={(e) => setEffect(e.target.value as GroupDimmerEffectName)} sx={{ minWidth: 130 }}>
+          {(Object.keys(EFFECT_LABELS) as GroupDimmerEffectName[]).map((name) => (
+            <MenuItem key={name} value={name}>
+              {EFFECT_LABELS[name]}
+            </MenuItem>
+          ))}
+        </TextField>
+        {effect === 'odd_even' && (
+          <TextField select size="small" label="Split" value={split} onChange={(e) => setSplit(e.target.value as GroupDimmerSplit)} sx={{ minWidth: 150 }}>
+            {(Object.keys(SPLIT_LABELS) as GroupDimmerSplit[]).map((name) => (
+              <MenuItem key={name} value={name}>
+                {SPLIT_LABELS[name]}
+              </MenuItem>
+            ))}
+          </TextField>
+        )}
         <TextField
           size="small"
           type="number"
@@ -98,7 +148,7 @@ export default function GroupDimmerPanel() {
       </Box>
       <Box component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button variant="contained" onClick={start} disabled={!chosen}>
-          {running ? 'Update bump' : 'Start beat bump'}
+          {running ? `Update ${verb}` : `Start ${verb}`}
         </Button>
         <Button variant="outlined" onClick={() => act(groupDimmerApi.stop(chosen))} disabled={!running}>
           Stop
@@ -110,7 +160,8 @@ export default function GroupDimmerPanel() {
       {running ? (
         <Box component="div" data-testid="group-dimmer-active">
           <Typography variant="body2">
-            Active: beat bump on <b>{running.group}</b>, {running.decay_ms} ms decay
+            Active: {runningName} on <b>{running.group}</b>, {running.decay_ms} ms decay
+            {running.sides ? ', A on beats 1 and 3, B on 2 and 4' : ''}
             {running.downbeat_only ? ', downbeats only' : ''}
             {running.stride_beats && running.stride_beats > (running.downbeat_only ? 4 : 1)
               ? `, every ${running.stride_beats} beats (flash limit)`
@@ -118,9 +169,19 @@ export default function GroupDimmerPanel() {
             {running.beat_source_in_use ? ` · ${running.beat_source_in_use}` : ' · no beat yet'}
           </Typography>
           <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} aria-label="Fixture order">
-            {running.order.map((id, i) => (
-              <Chip key={id} size="small" label={`${i + 1}. ${id}`} />
-            ))}
+            {running.order.map((id, i) => {
+              const side = sideOf(id);
+              return (
+                <Chip
+                  key={id}
+                  size="small"
+                  label={`${i + 1}. ${id}`}
+                  color={side === 'A' ? 'primary' : side === 'B' ? 'secondary' : 'default'}
+                  title={side ? `Side ${side}` : undefined}
+                  data-side={side ?? undefined}
+                />
+              );
+            })}
           </Box>
         </Box>
       ) : (

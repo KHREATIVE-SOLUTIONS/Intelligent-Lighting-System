@@ -81,7 +81,45 @@ Intensity used to be eased with `s += (target - s) x min(1, dt x 15)`, which cau
 Fixtures outside the group stay with the running look. A fixture in two running groups takes the
 higher level. Swapping the live rig stops every group effect.
 
+## What changed (D2: odd/even and alternating)
+
+- **`group_dimmer.py`** gains the effect `odd_even`. It splits the ordered list (from
+  `selection_order`) into two sides that take turns:
+  - Side A hits on beats 1 and 3 and side B on beats 2 and 4.
+  - Each hit is the D1 snap and `(1 - t/decay)^2` decay, so it reaches **exactly 0** at `decay_ms`.
+  - When one side hits, the other side is set to exactly 0 at that moment.
+  - The floor still defaults to 0, so between hits every fixture reads 0.0.
+- **`split`** picks the sides. Position in the ordered list decides, never id or DMX address.
+  - `odd_even`: the 1st, 3rd, 5th... fixtures are A (odd) and the 2nd, 4th... are B. Selecting
+    7, 2, 9, 4 makes 7 and 9 odd.
+  - `left_right`: the first half of the list is A and the second half is B (an odd middle fixture
+    goes with A). With order mode `left_to_right` the split is by x instead: left of the rig's
+    centre is A, right of it is B.
+  - `inside_outside`: the fixtures nearest the middle of the list are A (inside) and the outer
+    ones are B. Groups of fewer than 3 fixtures have no inside, so they split odd/even.
+- **Flash limit**: the same as D1. The output stage counts flashes per rig, so every hit of either
+  side counts. The stride and the runtime guard are the bump's own.
+  - The side is chosen per hit slot (`((beat - bar offset) // stride) % 2`), not per beat number.
+  - So when the limit doubles the stride above about 98 BPM, A hits beat 1 and B hits beat 3.
+    Without this, B would never fire.
+  - `downbeat_only` alternates the sides bar by bar.
+- **Output path**: the same as D1. The levels are applied in `_apply_group_dimmers` just before
+  `_emit_dmx`, then go through the G2 output stage to the console and the previs.
+- **API**: `POST /api/effects/group-dimmer/start` with `"effect": "odd_even"` and an optional
+  `"split"` (default `odd_even`). The status includes `split`, and `sides: {a: [...], b: [...]}` in
+  effect order. The top-level `splits` lists the choices.
+- **UI**: the "Group Dimmer Effect" card has an **Effect** choice (Beat bump, Odd / even). Picking
+  Odd / even shows a **Split** choice. The fixture order list colours each fixture by side, A in
+  primary and B in secondary.
+- **Speed**: 200 fixtures render in well under a millisecond per frame. The test's bound is 50 ms.
+
 ## How to try it
+
+**D2 in one line:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Odd / even**,
+pick a Split, and press **Start odd/even**. With music playing, side A flashes on beats 1 and 3,
+side B on beats 2 and 4, and the side not hitting is fully black.
+
+**D1 beat bump:**
 
 Open the Dashboard and find the "Group Dimmer Effect" card. Pick a group, set a decay (180 ms is a
 crisp bump), and press **Start beat bump**. With music playing, the group flashes to full on every

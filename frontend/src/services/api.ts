@@ -1377,25 +1377,33 @@ export interface GroupDimmerEffect {
   stride_beats: number | null;
   hits: number;
   skipped_for_flash_limit: number;
+  split?: GroupDimmerSplit;
+  // odd_even only: side A hits beats 1 and 3, side B beats 2 and 4.
+  sides?: { a: string[]; b: string[] };
 }
+
+export type GroupDimmerEffectName = 'beat_bump' | 'odd_even';
+export type GroupDimmerSplit = 'odd_even' | 'left_right' | 'inside_outside';
 
 export interface GroupDimmerStatus {
   effects: GroupDimmerEffect[];
   tap_bpm: number | null;
   available_effects: string[];
   order_modes?: GroupDimmerOrderMode[];
+  splits?: GroupDimmerSplit[];
   groups?: Record<string, string[]>;
 }
 
 export interface GroupDimmerStartRequest {
   group: string;
   fixture_ids?: string[];
-  effect?: string;
+  effect?: GroupDimmerEffectName;
   decay_ms?: number;
   downbeat_only?: boolean;
   order_mode?: GroupDimmerOrderMode;
   seed?: number;
   floor?: number;
+  split?: GroupDimmerSplit;
 }
 
 export const groupDimmerApi = {
