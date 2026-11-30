@@ -169,8 +169,9 @@ fixture's stored position changes without any DMX being sent.
 | Polycam, Scaniverse, anything that shares several files | a **ZIP** as the app shares it: a `.gltf` with its `.bin`, an `.obj` with its `.mtl`, either with textures | the one model in the zip, read as that file would be on its own |
 
 **A zip** (slice 26) is sent as it is: do not unpack it. The server reads the
-model in it and, for a `.gltf`, the `.bin` files it names; textures and `.mtl`
-files are never opened. If the zip holds more than one model, one is read, in
+model in it and, for a `.gltf`, the `.bin` files it names; for an `.obj`, its
+`.mtl` and the one texture its display copy is drawn with (slice 40). Nothing
+else in it is opened. If the zip holds more than one model, one is read, in
 this order: `.glb`, `.gltf`, `.usdz`, `.usdc`, `.usda`, `.obj`, `.ply`,
 RoomPlan `.json`. The preview's assumptions say which file was read and which
 were left alone. One that cannot be read (a Draco-packed `.glb`, a `.gltf`
@@ -1838,6 +1839,93 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 40 built
+
+Backlog #50. **A textured OBJ from Polycam or Scaniverse now shows its
+texture in the 3D view.** Those apps share a textured OBJ as a zip of an
+`.obj`, a `.mtl` naming `map_Kd`, and a JPG or PNG. Before this, the zip's
+`.mtl` and image were never opened, so the display copy was plain grey.
+
+- **The reader** (`services/room_scan/mesh.py`, `parse_obj` with the zip's
+  `resolve`; `parse_mtl`, `_obj_looks`, `_split_for_uvs`):
+  - reads `vt`, `usemtl` and `mtllib` as well as `v` and `f`. Corners written
+    `v`, `v/vt`, `v//vn` and `v/vt/vn` all read, and negative `vt` numbers
+    count back as `v` numbers do;
+  - reads the `.mtl` from the zip, relative to the OBJ's folder, then the
+    image relative to the `.mtl`'s folder. Where that fails it tries the file's
+    name alone in the same folder, so a `map_Kd C:\Users\...\tex.jpg` written
+    on the scanning PC is still found. `map_Kd` options (`-s 1 1 1`, `-bm`,
+    `-o`, `-clamp on` and the rest) are left off the name, and names may hold
+    spaces;
+  - **one texture**: triangles are counted by the image their material names
+    (two materials that share one image count together). The image with the
+    most triangles is used. Where there are several, the summary says so: *"The
+    OBJ has 2 texture images; its display copy uses 'wall.png', which covers
+    N of its M triangles. The others take one colour of it."* (One
+    GLB primitive carries one image, as in slice 38, so triangles of other
+    materials sample the image at (0, 0) instead of being left out.);
+  - **vertices are split on (point, `vt`) pairs**, as glTF stores them, so a
+    seam in the texture keeps both of its coordinates. This happens only once
+    the image is in hand and is a PNG or JPEG. **`vt`'s v is flipped**
+    (`1 - v`): OBJ counts from the bottom of the image, glTF from the top;
+  - **Kd without a map** is a flat colour: per-vertex `colors` of each
+    material's Kd, read as sRGB and stored linear like PLY colours (Kd 0.5 is
+    0.214). An all-white Kd adds nothing. Kd is ignored where there is a
+    texture, as a glTF's factor is.
+- **Falling back, never failing.** A missing `.mtl`, a missing image, or an
+  image that is not a PNG or JPEG is a note in the apply summary (*"The
+  texture 'textures/wall.png' the .mtl names is not in the zip; the room is
+  drawn without it."*), and the mesh is then exactly what the bare OBJ gives.
+  An image with a PNG header that Pillow cannot read is dropped by
+  `fit_texture` with slice 38's note. **The room read from the scan does not
+  change**: the shell from a textured zip equals the shell from the same OBJ
+  sent alone.
+- **The copy, the GLB, the endpoint and the 3D view are slice 38's,
+  unchanged.** UVs go through the same clustering decimation, the image is
+  shrunk to 2048 px by `fit_texture`, and the GLB carries `TEXCOORD_0` and one
+  `baseColorTexture`. `loadScannedRoom` already takes the material's `map`
+  and `ScannedRoomMesh` draws it in sRGB, so **no frontend change** was
+  needed.
+- **Only from a zip.** The upload route takes one file, and an OBJ sent alone
+  has no `.mtl` beside it, so it reads exactly as before (no notes, no
+  colours).
+- **Nothing about DMX, Art-Net or fixture positions changes.** No network
+  call and no new dependency (numpy; Pillow only where it is installed).
+
+**How to try it.** Start the backend and frontend as usual. In Polycam or
+Scaniverse, export the room as **OBJ** (textured) and share it as the zip the
+app makes (or zip the `.obj`, `.mtl` and image together yourself; do not
+unpack anything). Open a rig, open Room Scan, pick the zip and **Apply**. The
+summary names the OBJ it read, and any texture note. Open the rig's 3D view
+and switch **Scanned room** on: the walls show the photo texture. To check
+the file, `GET /api/rigs/{id}/room-scan/mesh` and open the `.glb` in any glTF
+viewer. Its summary (`room_mesh_info`) says `"textured": true` and the
+`texture_px`.
+
+- **Tests.** Backend: `tests/unit/test_room_scan_obj_texture.py` (17). A
+  zipped OBJ+MTL+PNG keeps the image and UVs and its display copy reads
+  back with that image and UVs still matching their place in the room through
+  decimation, with glTF v = 1 - vt. The room equals the bare OBJ's. A seam
+  gives a point two vertices with the right coordinates. A 4096 x 8 PNG
+  comes out 2048 x 4 with the note. The image with the most triangles is
+  chosen and said, and two materials sharing an image count together.
+  Fallbacks: a missing image (mesh identical to the bare OBJ, with the
+  note), a GIF, an unreadable PNG, and a missing `.mtl`. An OBJ sent alone is
+  unchanged. Kd 1 0.5 0 is linear (1, 0.214, 0) in the mesh and the GLB. A
+  white Kd adds no colours. The `map_Kd` options are left off. `parse_mtl`
+  is tested, and a Windows path in `map_Kd` is found by the file's name. The
+  existing OBJ, zip, GLB and points tests are unchanged.
+- **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
+  tests/ -k "scan or room"` 1519 passed (1502 after slice 39, plus the 17
+  new). The full suite was not run. Frontend: not changed, so not run.
+  **Nobody has loaded a real Polycam or Scaniverse OBJ zip with it or seen it
+  in a browser.**
+- **What is left.** A scan with several texture atlases (big Polycam rooms
+  have several) shows only the largest. Drawing them all needs one primitive
+  per image in the GLB and in `loadScannedRoom`. A real export should be
+  checked to see which way its `vt` runs: this assumes the standard OBJ
+  bottom-left origin, untried against a real export.
+
 ## What slice 39 built
 
 Backlog #49. **A point-cloud scan now shows in the 3D view too, as points.**
@@ -2054,7 +2142,7 @@ the 3D view has the rig again, the switch is gone.
   phone scan with it** (see What is left).
 - **What is left.** Seen in a browser with a real phone scan (that the colour
   space looks right and 150k triangles at 0.6 holds the frame rate on the
-  venue laptop). OBJ + MTL textures from a zip, USD colours and textures, and a
+  venue laptop). OBJ + MTL textures from a zip: done in slice 40. USD colours and textures, and a
   glTF with several images (an atlas) are not kept yet. A point cloud drawn as
   points: done in slice 39. The copy is not updated by Edit Room: walls moved by hand
   leave the scan where it was, which is the point, but is worth saying in the
