@@ -1163,6 +1163,46 @@ Answers `rig_id`, `kind`, `index`, `removed` (the item taken out),
 `room_shell`, `undo` and a `message` ("... was taken out of the stored room.
 No fixture was moved.").
 
+### Pillars: `/api/rigs/{rig_id}/room-shell/pillars`
+
+Slice 45. The same three routes take `pillars` as their `kind`, through
+`services/room_scan/pillars.py` and not the rules above: a pillar carries
+nothing and moves nothing, so `fixtures_moved` is always empty. Each change is
+one step of the room's Undo (`POST .../room-shell/undo`), labelled "Pillar 1
+added", "Pillar 1 moved and resized", "Pillar 1 deleted". Refused with 409
+during a locate walkthrough, as every room edit is.
+
+| Route | Body | What it does |
+| --- | --- | --- |
+| `POST .../room-shell/pillars` | `center_x`, `center_z` (needed), `shape` (`round` when left out), `radius` or `width`, `depth`, `heading_deg`, `height`, `base_height`, `name` | Adds one at the end of the list, `added_by_hand: true`, named "Pillar N" when no name is given. Answers 201 |
+| `PATCH .../room-shell/pillars/{index}` | any of the same | Changes what is sent. A `shape` changed with no size takes the other shape's (radius 0.3 becomes a box 0.6 by 0.6). `changed` false when nothing changed, and no undo step |
+| `DELETE .../room-shell/pillars/{index}` | none | Takes it out; the ones after it move up one place. A scanned one leaves a `deleted_pillars` record |
+
+- **Inside the walls, or refused (422).** Every point of its footprint (a
+  round one's middle and 16 points round its face; a box's middle, corners
+  and the middle of each side, turned to its heading) must be inside the
+  outline, or the box where there is none. Nothing is held: a pillar is where
+  a person says, or nowhere.
+- **Sizes**: `radius` 0.05 m to 1.5 m; `width` and `depth` 0.1 m to 3 m;
+  `heading_deg` -360 to 360, stored folded to over -90 and up to 90;
+  `base_height` 0 to 10 m and at least 0.5 m under the ceiling; `height` from
+  0.5 m to the ceiling less the base. A height that reaches the ceiling (to
+  the millimetre) is stored as none, so the pillar follows the ceiling.
+- A round pillar refuses a `width`, `depth` or `heading_deg`; a box refuses a
+  `radius`. A field a pillar has not (`riser_kind`, `length`, `is_dj_booth`)
+  is refused in a sentence, and `shape` is refused for every other `kind`
+  ("Only a pillar has a shape to set.").
+- Answers `rig_id`, `kind` (`pillars`), `index`, `item` (or `removed`),
+  `room_shell`, `undo`, `fixtures_moved` (empty), `changed` (PATCH) and a
+  `message`.
+- **The walls' list of what is outside** (`outside` on the outline routes)
+  lists a pillar a wall was moved in past, with `kind: "pillars"`.
+- **A scan applied again** (`keep_hand_pillars`) keeps every pillar added or
+  changed by hand, and leaves out the reading's pillar within 0.5 m of one;
+  leaves out the reading's pillar within 0.5 m of a `deleted_pillars` record,
+  and keeps the record; and takes the reading's for every other pillar. What
+  it did is added to `assumptions`. The preview's `summary` has `pillars`.
+
 ### The walls: `/api/rigs/{rig_id}/room-shell/outline`
 
 Five routes on the room's walls (slice 16, `services/room_scan/outline_edit.py`).
@@ -1385,6 +1425,11 @@ truss_lines:   [ { name, x1, z1, x2, z2, height, top, length, across,
 truss_rings:   [ { name, center_x, center_z, radius, height, top, across,
                    suggested, basis } ]
 hanging_bands: [ { height, top, lines, rings, suggested, basis } ]
+pillars:       [ { name, shape: "round" | "box", center_x, center_z,
+                   radius                      (round)
+                   width, depth, heading_deg   (box)
+                   base_height, height?, suggested, basis, added_by_hand? } ]
+deleted_pillars: [ { name, center_x, center_z } ]      only when there is one
 scan:          { file, format, points, triangles, point_cloud, units, up_axis,
                  wall_turn_deg, quarter_turns, walls_found, ... }
 ```
@@ -1415,6 +1460,22 @@ carries `added_by_hand`. A hanging band started by a truss or ring set to a
 height where nothing hung has `suggested: false` and a `basis` beginning "by
 hand:". After any edit every line and ring is counted in one band, and no
 band is empty.
+
+**Pillars** (slice 45) are columns standing in the room. A pillar's place on
+the plan is `center_x` and `center_z`, as a raised area's is: Y is up, so
+there is no plan "y". A `round` pillar has a `radius` to its face. A `box`
+has a `width` along its `heading_deg` and a `depth` square to it, the
+heading as a raised area's (degrees clockwise from across the room, kept over
+-90 and up to 90). `base_height` is how far above the floor it starts (a scan
+writes 0). With no `height` it reaches the ceiling, whatever the ceiling is
+later set to; a `height` is from its base. Pillars never move a fixture, and
+are kept out of the three lists Edit Room's other rules go through
+(`edit.KINDS`), in `services/room_scan/pillars.py`. A scanned pillar a person
+deleted leaves a record in `deleted_pillars`, its own list and not
+`deleted_areas`: a pillar's record would read as a ring's there. A shell
+stored before slice 45 has no `pillars` and needs no migration: every reader
+takes a missing list for none. The venue file carries `room_shell` as one
+JSON column, so pillars go out and come back with it.
 
 A shell stored before slice 4 has no `outline`, `truss_rings`, `heading_deg` or
 `rings`, and needs no migration: every reader goes by a line's two ends, and
@@ -1472,6 +1533,22 @@ room, `suggest.py` moves the guesses. In order:
    at any heading is a line. A patch that keeps to one circle (at least 0.75 m
    in radius) for 315 degrees of the way round is a ring; a square frame of
    truss strays too far from a circle to be one.
+7b. **Pillars** (slice 45, `find_pillars`). Upright faces (every point, for
+   a point cloud) from 0.15 m above the floor to 0.15 m under the ceiling are
+   grouped on a 0.1 m plan grid, walls included, so a column built into a
+   wall joins the wall's group and is too big. A group is a pillar only when
+   all of these hold: every point of it is more than 0.3 m from every wall;
+   at least 85% of its 0.25 m height bins hold points, and it reaches within
+   0.5 m of the floor and of the ceiling; it is clearly **round** (points
+   within 8% of the radius of one circle, on 9 of 12 sectors round it, 0.2 m
+   to 1.5 m across) or clearly a **box** (the smallest box round it at any
+   heading, points within 4 cm of its sides on all four, each side 0.2 m to
+   1.5 m, the long side at most 3 times the short). Otherwise nothing is
+   added. More than 20 found is taken for something else, and none are
+   added. A scan sparser than 30 points per m2 is not looked at, and the
+   assumptions say so. Each pillar found is named in the assumptions. Its
+   points are left out of the overhead search, so it is not an "other
+   object" and does not join a truss beside it.
 8. **Upstage.** The side with the largest raised area becomes upstage (-Z).
    With no raised area the scan's own heading is kept. Turns are rotations,
    never a mirror, so stage left stays stage left.
@@ -1583,7 +1660,10 @@ For a rig with a scanned room (`room_shell.source == "scan"`):
   `boothCamera.ts`). See "What slice 28 built";
 - **the scan itself, as it looks**, where the applied scan had a surface:
   the **Scanned room** switch (off by default) draws its display copy as one
-  unlit, see-through mesh with an opacity slider. See "What slice 38 built".
+  unlit, see-through mesh with an opacity slider. See "What slice 38 built";
+- **pillars** (slice 45) as plain grey columns, from their base to the
+  ceiling or their own height: one InstancedMesh for the round ones and one
+  for the boxes, drawn with the room's walls. See "What slice 45 built".
 
 ## In the 2D layout view
 
@@ -1606,6 +1686,8 @@ it.
   wide as the scan measured, labelled with the height it hangs at. The purple
   dashed TRUSS lines are still the plan's own, worked out from the fixtures.
 - **Rings of truss**: a teal circle, labelled the same way.
+- **Pillars** (slice 45): a solid grey circle, or a box turned to its
+  heading, with a tooltip giving its size and how high it reaches.
 - **Tooltips**: resting the pointer on any of them gives the longer wording
   the Room Scan dialog uses (size, underside height, which way a line runs).
 - **The view grows to take the room in.** The plan used to show the stage
@@ -1852,6 +1934,90 @@ where they were, and a drag or a drop is held to the deck on the deck's grid.
 A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
+
+## What slice 45 built
+
+**Pillars in the room** (backlog #55). A club's columns block beams and
+sightlines, and the room had no way to hold one: "One outline, no holes".
+
+- **Backend**:
+  - **The shell** gains `pillars` (see "The shell"): round or box, a middle
+    on the plan, a base, and the ceiling as its top unless it has a height.
+    No migration: `room_shell` is JSON.
+  - **The scan reader** finds them (`extract.find_pillars`, step 7b of "How
+    the scan is read"), conservatively: a compact group of upright faces
+    clear of every wall, from near the floor to near the ceiling, clearly
+    round or clearly a box, 0.2 m to 1.5 m across. Each is named in the
+    assumptions. Its points are left out of the overhead search.
+  - **Hand edits** go through the room-shell kind routes with `kind`
+    `pillars` (`services/room_scan/pillars.py`; see "Pillars" in The API):
+    refused outside the walls, sizes in range, one undo step each, and
+    `shape` refused for every other kind. A pillar moved past by a wall is
+    in the walls' `outside` list.
+  - **A scan applied again** keeps the pillars added or changed by hand and
+    leaves out the ones a person deleted (`deleted_pillars`).
+  - **Pillars never move a fixture**, and nothing reaches a device.
+- **Frontend**:
+  - `components/rig/previs/pillars.ts`, with no React in it: `scanPillars`
+    reads what can be drawn, `pillarMatrices` the instance matrices,
+    `pillarCorners` and `pillarWords` the plan's shapes and words.
+  - **3D view** (`RoomShellView.tsx`, `ScanPillars`): one InstancedMesh for
+    the round pillars and one for the boxes, so any number is two draw
+    calls. The matrices are written in a layout effect when the pillars
+    change, never in the frame loop, and no React state changes while the
+    view runs. Never hit by a ray. Drawn with the room's walls, so it shows
+    and hides with the room.
+  - **2D plan** (`roomPlan2d.ts`, `StageView2D.tsx`): solid footprints, a
+    circle or a turned box, taken into the plan's bounds.
+  - **Edit Room** (`RoomShellEditDialog.tsx`, `utils/roomPillarEdit.ts`): a
+    Pillars section lists each pillar with a Delete, and has an Add pillar
+    form (Round or Box, across, depth, radius or width, thickness and
+    heading).
+- **Venue file**: the `.ilsvenue` file writes `room_shell` as one JSON column,
+  so pillars go out and come back with the room, and a file without them
+  loads. The venue file is not on the branch this was built on, so this is
+  carried by design and **not yet tested against the venue file itself**:
+  `tests/integration/test_venue_file_pillars.py` has the save-and-load tests,
+  which skip until `services/rig/venue_file.py` is in the checkout.
+- **No DMX or fixture output change, no new dependency.**
+
+**How to try it.** Start the backend and frontend as usual. Open a rig, open
+Room Scan, pick a scan of a room with a column standing clear of the walls
+(any mesh or point cloud; a column 0.2 m to 1.5 m across, floor to ceiling),
+and **Preview**: the assumptions say "Pillar 1 was read as a pillar (round,
+about 0.40 m across) at ...". **Apply**. The 2D plan shows a grey circle
+where it stands, and the 3D view a grey column. Open **Edit Room**: under
+Pillars, Pillar 1 is listed. Add a Box pillar at 1 m across, 2 m in depth,
+0.6 by 0.4 at 30 degrees: it appears in both views, turned. Try one at 50 m
+across: the server refuses it ("outside the walls"). **Undo** takes the add
+back; **Delete** takes Pillar 1 out, and applying the same scan again leaves
+it out.
+
+- **Tests.** Backend: `tests/unit/test_room_shell_pillars.py` (27: add, edit,
+  delete, the walls, the limits, a scan applied again),
+  `tests/unit/test_room_scan_pillars.py` (19: a round and a turned box column
+  found, a point cloud, a turned and Z-up scan in centimetres, a quarter
+  turn; a column built into a wall, one a hand's width from a wall, a speaker,
+  something hanging from the ceiling, a block too big, too thin and a slab
+  not found; none of the rooms the other tests read gains one; a truss
+  beside a pillar comes back as it does without it),
+  `tests/integration/test_api_room_shell_pillars.py` (8: the routes, undo,
+  refusals writing nothing, `shape` refused for a raised area, the walls'
+  `outside` list, a scan applied again) and
+  `tests/integration/test_venue_file_pillars.py` (3, and 2 skipped until the
+  venue file is here). Frontend: `roomPillars.test.ts` (12) and
+  `RoomShellPillarDialog.test.tsx` (2).
+- **What was run** (Nov 30 2026, backlog #55). In `backend/`, `pytest tests/
+  -k "pillar or room or scan or venue or shell"`: **1907 passed, 7 skipped**
+  before the venue-file test was added; that file alone, 3 passed and 2
+  skipped. In `frontend/`, `npx tsc --noEmit -p .` showed exactly the 13
+  older errors (the same seven files as before), and `npx vitest run` on
+  `roomPillars`, `RoomShellPillarDialog`, `RoomShellEditDialog`,
+  `RoomShellWallsDialog`, `roomPlan2d`, `roomPlan2dLayout`, `StageView2D` and
+  `roomWallsEdit` passed. The whole frontend suite and the build were not
+  run. **Not seen in a browser**: the columns in the 3D view, the plan's
+  footprints, and the Pillars section of Edit Room; nor tried on a real scan
+  of a club with columns.
 
 ## What slice 44 built
 
@@ -6251,9 +6417,13 @@ Pixar's USD library from the same rooms (slice 24).
   nearest place.
 - **Part of a ring is not a ring.** An arc of truss under 315 degrees, an
   oval and a square frame are read as lines or not at all.
-- **One outline, no holes.** A pillar or an island wall inside the room is not
-  part of the outline, and walls are straight: a curved wall comes out as a
-  few straight ones or as the box.
+- **One outline, no holes, but pillars now** (slice 45). A pillar inside the
+  room is read from the scan, added by hand and drawn in both views. Still
+  left: an **island wall** (a wall standing in the room, longer than 1.5 m,
+  or a bar back) is not part of the outline and is not found at all; a
+  **curved wall** still comes out as a few straight ones or as the box. A
+  pillar also does not yet stop a beam or a camera's sightline in the 3D
+  view, and the suggestion does not keep a fixture out of one.
 - **The drag has not been tried in a browser.** `FixtureDragLayer.tsx` (pointer
   events, the camera held still, the marker and readout) and its wiring in
   `RigVisualizer.tsx` type-check and build, and the geometry under them is
@@ -6417,8 +6587,8 @@ Pixar's USD library from the same rooms (slice 24).
   - **Walls mode is the 2D plan's.** The 3D view draws the new walls and
     has no handles.
   - **One outline, no holes, straight walls, one height**, as before: a
-    pillar, a curved wall and a sloped ceiling cannot be drawn by hand
-    either.
+    curved wall and a sloped ceiling cannot be drawn by hand either. A pillar
+    can since slice 45 (Edit Room's Pillars section).
   - **Hanging heights are not recounted against new walls.** A truss the
     walls now cut through is listed as outside and still counted in its
     band, so a scan's suggestion can still hang a row along it.
