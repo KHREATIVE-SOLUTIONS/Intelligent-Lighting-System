@@ -368,7 +368,10 @@ class ChaseClock:
 
     HOLD = 1e-6
 
-    def __init__(self) -> None:
+    def __init__(self, hold_in_place: bool = False) -> None:
+        # A chase holds the step it shows by parking at the end of it. A wave
+        # cannot: the end of a cycle is a different level, so it freezes where it is.
+        self.hold_in_place = hold_in_place
         self.origin: Optional[float] = None
         self.anchor_beat: Optional[float] = None
         self.anchor_step = 0
@@ -425,6 +428,8 @@ class ChaseClock:
             # source switch the current step holds.
             if self.anchor_step == 0 or self.dark_until_anchor:
                 return None, False
+            if self.hold_in_place and self.last_x is not None:
+                return self.last_x, False
             x = self.anchor_step - self.HOLD
         else:
             self.dark_until_anchor = False

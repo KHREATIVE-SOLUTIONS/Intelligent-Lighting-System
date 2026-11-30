@@ -38,6 +38,13 @@ on the beat, forward, reverse, bounce, centre-out or seeded random, at 1/4 to
 and `floor` as its high and low. The pattern is `dimmer_chase`; here it gets
 its own `ChaseClock` from the same beat source, and none of the hit path below.
 
+D4, **wave** (`effect="wave"`): a sine, saw (triangle), rising ramp, square or
+pulse on intensity, one cycle per 1/4 to 8 beats, rolled across the ordered list
+by an MA2-style phase spread (default 360: once across the selection) with
+groups, blocks, wings and forward, reverse or bounce. The pattern is
+`dimmer_wave`; its cycle count is a `ChaseClock` with one step per cycle, so the
+phase follows the beat clock and a BPM change never jumps it.
+
 Two hard rules
 --------------
 **Full black.** Between hits the group is at exactly 0.0, not "nearly dark".
@@ -88,14 +95,19 @@ from .dimmer_chase import (
     BLOCKS_MAX, DIRECTIONS, PHASE_MAX_DEG, SPEEDS, WIDTH_MAX, WINGS_MAX,
     ChaseClock, ChasePattern, normalise_direction, normalise_speed,
 )
+from .dimmer_wave import (
+    DUTY_DEFAULT, DUTY_MAX, DUTY_MIN, GROUPS_MAX, SHAPES, SPREAD_DEFAULT_DEG, SPREAD_MAX_DEG,
+    WAVE_DIRECTIONS, WAVE_SPEEDS, WavePattern, normalise_cycle, normalise_shape,
+)
 from .selection_order import _position_of as position_of, normalise_mode, ordered_ids
 
-EFFECTS = ("beat_bump", "odd_even", "chase")
+EFFECTS = ("beat_bump", "odd_even", "chase", "wave")
 # A shorter chase step is taken back only once it fits this much faster tempo,
 # so a BPM that hovers on the line does not flip the step length every beat.
 CHASE_SPEEDUP_MARGIN = 1.03
 SPLITS = ("odd_even", "left_right", "inside_outside")
-_EFFECT_ALIASES = {"alternate": "odd_even", "alternating": "odd_even", "odd-even": "odd_even", "bump": "beat_bump"}
+_EFFECT_ALIASES = {"alternate": "odd_even", "alternating": "odd_even", "odd-even": "odd_even", "bump": "beat_bump",
+                   "waveform": "wave", "phaser": "wave"}
 _SPLIT_ALIASES = {"odd-even": "odd_even", "left-right": "left_right", "inside-outside": "inside_outside",
                   "in_out": "inside_outside", "inside_out": "inside_outside", "inside-out": "inside_outside"}
 SIDE_A, SIDE_B = 0, 1
@@ -264,6 +276,13 @@ class BumpSettings:
     blocks: int = 1           # adjacent fixtures that act as one slot
     wings: int = 1            # mirrored parts that run together
     phase_deg: float = 0.0    # each slot this much of a step behind the one before
+    # wave only (D4). `level` and `floor` are its high and low; `direction`
+    # (forward, reverse or bounce), `blocks` and `wings` are shared with the chase.
+    shape: str = "sine"
+    cycle_beats: float = 1.0  # beats per cycle: 1/4, 1/2, 1, 2, 4 or 8
+    spread_deg: float = SPREAD_DEFAULT_DEG  # phase across the selection; 360 rolls the wave once
+    duty: float = DUTY_DEFAULT  # pulse only: the lit part of the cycle
+    groups: int = 0           # repeat the spread every this many slots; 0 is off
 
     def cleaned(self) -> "BumpSettings":
         effect = str(self.effect or "beat_bump").strip().lower()
@@ -278,6 +297,9 @@ class BumpSettings:
         if split not in SPLITS:
             raise ValueError(f"unknown split {self.split!r}; expected one of {', '.join(SPLITS)}")
         floor = min(1.0, max(0.0, _finite(self.floor, 0.0)))
+        direction = normalise_direction(self.direction)
+        if effect == "wave" and direction not in WAVE_DIRECTIONS:
+            raise ValueError(f"wave direction {self.direction!r} is not one of {', '.join(WAVE_DIRECTIONS)}")
         return BumpSettings(
             effect=effect,
             decay_ms=min(DECAY_MS_MAX, max(DECAY_MS_MIN, _finite(self.decay_ms, DECAY_MS_DEFAULT))),
@@ -288,18 +310,27 @@ class BumpSettings:
             level=min(1.0, max(floor, _finite(self.level, 1.0))),
             beat_source=source,
             split=split,
-            direction=normalise_direction(self.direction),
+            direction=direction,
             speed_beats=normalise_speed(self.speed_beats),
             width=int(min(WIDTH_MAX, max(1, _finite(self.width, 1.0)))),
             fade=min(1.0, max(0.0, _finite(self.fade, 0.0))),
             blocks=int(min(BLOCKS_MAX, max(1, _finite(self.blocks, 1.0)))),
             wings=int(min(WINGS_MAX, max(1, _finite(self.wings, 1.0)))),
             phase_deg=min(PHASE_MAX_DEG, max(0.0, _finite(self.phase_deg, 0.0))),
+            shape=normalise_shape(self.shape),
+            cycle_beats=normalise_cycle(self.cycle_beats),
+            spread_deg=min(SPREAD_MAX_DEG, max(0.0, _finite(self.spread_deg, SPREAD_DEFAULT_DEG))),
+            duty=min(DUTY_MAX, max(DUTY_MIN, _finite(self.duty, DUTY_DEFAULT))),
+            groups=int(min(GROUPS_MAX, max(0, _finite(self.groups, 0.0)))),
         )
 
     def chase_pattern(self, order: Sequence[Hashable]) -> ChasePattern:
         return ChasePattern(list(order), direction=self.direction, width=self.width, fade=self.fade,
                             blocks=self.blocks, wings=self.wings, phase_deg=self.phase_deg, seed=self.seed)
+
+    def wave_pattern(self, order: Sequence[Hashable]) -> WavePattern:
+        return WavePattern(list(order), shape=self.shape, duty=self.duty, spread_deg=self.spread_deg,
+                           groups=self.groups, blocks=self.blocks, wings=self.wings, direction=self.direction)
 
 
 @dataclass
@@ -326,6 +357,18 @@ class ChaseRun:
 
 
 @dataclass
+class WaveRun:
+    """A running wave: its pattern, its cycle clock, and a configuration waiting for a cycle boundary."""
+
+    pattern: WavePattern
+    clock: ChaseClock = field(default_factory=lambda: ChaseClock(hold_in_place=True))
+    multiplier: Optional[int] = None        # the flash fit's doubling of the chosen cycle
+    pending: Optional[WavePattern] = None
+    fit_key: Optional[Tuple] = None
+    x: Optional[float] = None               # cycle position on the last frame
+
+
+@dataclass
 class GroupBump:
     group: str
     selection: List[Hashable]
@@ -343,6 +386,8 @@ class GroupBump:
     side_hit: List[Optional[float]] = field(default_factory=lambda: [None, None])
     # chase: its own pattern and clock; never uses the hit path above.
     chase: Optional[ChaseRun] = None
+    # wave: likewise its own pattern and cycle clock.
+    wave: Optional[WaveRun] = None
 
 
 class GroupDimmerEffects:
@@ -366,9 +411,19 @@ class GroupDimmerEffects:
         order = ordered_ids(list(selection), positions, clean.order_mode, clean.seed)
         sides = split_sides(order, clean.split, clean.order_mode, positions) if clean.effect == "odd_even" else {}
         pattern = clean.chase_pattern(order) if clean.effect == "chase" else None
+        wave = clean.wave_pattern(order) if clean.effect == "wave" else None
         running = self._groups.get(name)
         if running is not None and running.selection == list(selection):
             # Reconfigure in place: the beat count carries on, no stray hit.
+            if wave is not None and running.wave is not None:
+                # Wave to wave: the cycle count carries on and the new shape,
+                # spread and speed take over at the start of the next cycle.
+                running.wave.pending = wave
+                running.wave.fit_key = None
+            elif wave is not None:
+                running.wave = WaveRun(pattern=wave)
+            else:
+                running.wave = None
             if pattern is not None and running.chase is not None:
                 # Chase to chase: the step count carries on and the new
                 # pattern and speed take over on the next step boundary.
@@ -383,7 +438,8 @@ class GroupDimmerEffects:
             running.sides = sides
             return running
         bump = GroupBump(group=name, selection=list(selection), settings=clean, order=order, sides=sides,
-                         chase=ChaseRun(pattern=pattern) if pattern is not None else None)
+                         chase=ChaseRun(pattern=pattern) if pattern is not None else None,
+                         wave=WaveRun(pattern=wave) if wave is not None else None)
         self._groups[name] = bump
         return bump
 
@@ -493,10 +549,54 @@ class GroupDimmerEffects:
         run.x = x
         return run.pattern.levels(x, settings.level, settings.floor)
 
+    def _wave_multiplier(self, run: WaveRun, settings: BumpSettings, bpm: float, beat: BeatInput) -> Optional[int]:
+        """How many times the chosen cycle length the flash budget needs at this tempo."""
+        hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
+        allowed, window = flash_allowance(hz)
+        pattern = run.pending or run.pattern
+        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+        if key == run.fit_key:
+            return run.multiplier
+        args = (allowed, window, settings.level, settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+        wanted = pattern.fit_multiplier(settings.cycle_beats, bpm, *args)
+        current = run.multiplier
+        if wanted is not None and current is not None and wanted < current:
+            # Speed back up only with some margin, as the chase does.
+            margin = pattern.fit_multiplier(settings.cycle_beats, bpm * CHASE_SPEEDUP_MARGIN, *args)
+            wanted = current if margin is None else max(wanted, min(current, margin))
+        run.fit_key = key
+        run.multiplier = wanted
+        return wanted
+
+    def _wave_step(self, bump: GroupBump, beat: BeatInput, now: float) -> Dict[Hashable, float]:
+        """Advance a wave one frame. Returns its fixtures' levels."""
+        run = bump.wave
+        settings = bump.settings
+        source, position, _offset = self._beat_position(bump, beat, now)
+        bump.source = source
+        bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
+        multiplier = self._wave_multiplier(run, settings, bpm, beat)
+        wanted = None if multiplier is None else settings.cycle_beats * multiplier
+        if multiplier is None:
+            # No cycle length fits the flash budget: hold the group at low.
+            position = None
+        x, crossed = run.clock.position(position, source, wanted)
+        x_prev = run.x
+        if crossed and run.pending is not None:
+            run.pattern, run.pending = run.pending, None
+            x_prev = None
+        run.x = x
+        return run.pattern.levels(x, x_prev, settings.level, settings.floor)
+
     def render(self, beat: BeatInput, now: float) -> Dict[Hashable, float]:
         """Every affected fixture's intensity on this frame. A fixture in two groups takes the higher."""
         out: Dict[Hashable, float] = {}
         for bump in self._groups.values():
+            if bump.wave is not None:
+                for fid, level in self._wave_step(bump, beat, now).items():
+                    if level > out.get(fid, -1.0):
+                        out[fid] = level
+                continue
             if bump.chase is not None:
                 for fid, level in self._chase_step(bump, beat, now).items():
                     if level > out.get(fid, -1.0):
@@ -528,6 +628,7 @@ class GroupDimmerEffects:
                         "b": [str(fid) for fid in bump.order if bump.sides.get(fid) == SIDE_B],
                     }} if bump.settings.effect == "odd_even" else {}),
                     **(self._chase_status(bump) if bump.chase is not None else {}),
+                    **(self._wave_status(bump) if bump.wave is not None else {}),
                 }
                 for bump in self._groups.values()
             ],
@@ -536,6 +637,26 @@ class GroupDimmerEffects:
             "splits": list(SPLITS),
             "directions": list(DIRECTIONS),
             "speeds": list(SPEEDS),
+            "shapes": list(SHAPES),
+            "wave_speeds": list(WAVE_SPEEDS),
+            "wave_directions": list(WAVE_DIRECTIONS),
+        }
+
+    @staticmethod
+    def _wave_status(bump: GroupBump) -> Dict:
+        run = bump.wave
+        pattern = run.pattern
+        x = run.x
+        return {
+            "high": bump.settings.level,
+            "low": bump.settings.floor,
+            # The D1 stride and hit count say nothing about a wave.
+            "stride_beats": None,
+            "slots": [[str(fid) for fid in slot] for slot in pattern.slots],
+            "slot_phase_deg": pattern.slot_phase_deg(),
+            "cycle": int(math.floor(x + 1e-9)) if x is not None and x >= 0 else None,
+            "cycle_beats_in_use": run.clock.step_len if x is not None else None,
+            "flash_limit_multiplier": run.multiplier,
         }
 
     @staticmethod

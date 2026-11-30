@@ -139,7 +139,7 @@ def test_status_lists_the_order_and_reorder_modes_apply():
     assert effect["order"] == ["9", "2", "7"]
     assert effect["effect"] == "beat_bump"
     with pytest.raises(ValueError):
-        fx.start("h", ["1"], BumpSettings(effect="wave"))
+        fx.start("h", ["1"], BumpSettings(effect="lightning"))
 
 
 def test_two_hundred_fixtures_render_well_under_50ms_a_frame():
