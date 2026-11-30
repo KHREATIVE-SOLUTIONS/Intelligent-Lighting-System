@@ -218,7 +218,8 @@ async def import_room_scan(
         "A scan export: .obj, .ply, .glb, .gltf, .usdz, .usda, .usdc or RoomPlan .json, "
         "or a .zip of one with its .bin, .mtl and textures"
     )),
-    files: Optional[List[UploadFile]] = File(None, description=(
+    # Not Optional[...]: FastAPI 0.109 reads an Optional list of files as one file and refuses it.
+    files: List[UploadFile] = File(None, description=(
         "Slice 41: the files of one scan sent together, not zipped (an .obj, its .mtl and its texture "
         "image). Read as a zip of them would be. One file here is read as `file` is."
     )),
