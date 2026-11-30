@@ -901,12 +901,15 @@ function Scene({
   focusTargets = NO_FOCUS_TARGETS,
   scanLook = null,
   scanLookOpacity,
+  scanLookPointSize,
 }: {
   rig: Rig;
   /** The applied scan as it looks, while the Scanned room toggle is on and it has loaded; else null. */
   scanLook?: ScannedRoomModel | null;
   /** Its opacity, read in the frame loop. */
   scanLookOpacity?: MutableRefObject<number>;
+  /** A point cloud's point size (slice 39), read in the frame loop. */
+  scanLookPointSize?: MutableRefObject<number>;
   /** The calibrated stage plot to lay on the floor, or null. */
   stagePlot?: StagePlotFloorProps | null;
   /** The focus presets' target points to mark (docs/FOCUS_PRESETS.md); empty with the toggle off. */
@@ -1143,8 +1146,10 @@ function Scene({
       ) : (
         <Stage width={rig.stage_width} depth={rig.stage_depth} />
       )}
-      {/* The applied scan as it looks (slice 38): one unlit mesh, no shadows, never hit. */}
-      {scanLook && scanLookOpacity && <ScannedRoomMesh model={scanLook} opacityRef={scanLookOpacity} />}
+      {/* The applied scan as it looks (slice 38): one unlit mesh, or (slice 39) one Points; no shadows, never hit. */}
+      {scanLook && scanLookOpacity && (
+        <ScannedRoomMesh model={scanLook} opacityRef={scanLookOpacity} pointSizeRef={scanLookPointSize} />
+      )}
       {/* The calibrated stage plot, flat on the floor; never hit, so dragging goes through it. */}
       {stagePlot && <StagePlotFloor {...stagePlot} />}
       <KeyZoneHighlights
@@ -1801,6 +1806,9 @@ export default function RigVisualizer() {
           status={scanLook.status}
           opacity={scanLook.opacity}
           onOpacity={scanLook.setOpacity}
+          points={scanLook.points}
+          pointSize={scanLook.pointSize}
+          onPointSize={scanLook.setPointSize}
         />
         {/* The rig on screen, written out for a desk or a visualiser. */}
         {isDemo ? (
@@ -1895,6 +1903,7 @@ export default function RigVisualizer() {
             focusTargets={focusTargets.markers}
             scanLook={scanLook.model}
             scanLookOpacity={scanLook.opacityRef}
+            scanLookPointSize={scanLook.pointSizeRef}
           />
         </Canvas>
       </Box>

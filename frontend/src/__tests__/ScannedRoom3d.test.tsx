@@ -5,14 +5,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import * as THREE from 'three';
-import { createRoot, extend } from '@react-three/fiber';
+import { advance, createRoot, extend } from '@react-three/fiber';
 import type { ReconcilerRoot } from '@react-three/fiber';
 
 const loader = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('../components/rig/previs/loadScannedRoom', () => ({ loadScannedRoom: loader.load }));
 
 import ScannedRoomToggle from '../components/rig/previs/ScannedRoomToggle';
-import useScannedRoom, { SCANNED_ROOM_OPACITY } from '../components/rig/previs/useScannedRoom';
+import useScannedRoom, { SCANNED_ROOM_OPACITY, SCANNED_ROOM_POINT_SIZE } from '../components/rig/previs/useScannedRoom';
 import type { ScannedRoomState } from '../components/rig/previs/useScannedRoom';
 import { ScannedRoomMesh } from '../components/rig/previs/ScannedRoomMesh';
 import type { RoomMeshInfo } from '../types';
@@ -41,6 +41,9 @@ function Harness({ rigId, info }: { rigId: number | null; info: RoomMeshInfo | n
       status={room.status}
       opacity={room.opacity}
       onOpacity={room.setOpacity}
+      points={room.points}
+      pointSize={room.pointSize}
+      onPointSize={room.setPointSize}
     />
   );
 }
@@ -170,5 +173,121 @@ describe('Scanned room mesh', () => {
     const hits: THREE.Intersection[] = [];
     mesh.raycast(new THREE.Raycaster(new THREE.Vector3(0, 2, 20), new THREE.Vector3(0, 0, -1)), hits);
     expect(hits).toHaveLength(0);
+    // A mesh copy has no Points.
+    let points = 0;
+    scene!.traverse((o) => { if ((o as THREE.Points).isPoints) points += 1; });
+    expect(points).toBe(0);
+  });
+});
+
+// Slice 39: a point cloud's copy, drawn as ONE THREE.Points behind the same toggle.
+const POINTS_INFO: RoomMeshInfo = { stamp: 'p0int5c10ud1', kind: 'points', triangles: 0, points: 3, colours: true, textured: false };
+
+function pointsModel() {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 1, -1, 2, -1], 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1], 3));
+  return { geometry, texture: null, vertexColors: true, points: true };
+}
+
+describe('Scanned room toggle, point cloud', () => {
+  beforeEach(() => { loader.load.mockImplementation(async () => pointsModel()); });
+
+  it('is not offered without data', async () => {
+    render(<Harness rigId={7} info={null} />);
+    await settle();
+    expect(screen.queryByText('Scanned room')).toBeNull();
+    expect(screen.queryByLabelText('Scanned room point size')).toBeNull();
+    expect(loader.load).not.toHaveBeenCalled();
+  });
+
+  it('is off by default, loads once, and offers a point size slider at about 2 cm', async () => {
+    render(<Harness rigId={7} info={POINTS_INFO} />);
+    await settle();
+    expect(toggle()!.checked).toBe(false);
+    expect(loader.load).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Scanned room point size')).toBeNull();
+
+    fireEvent.click(toggle()!);
+    await settle();
+    expect(loader.load).toHaveBeenCalledTimes(1);
+    expect(state!.points).toBe(true);
+    expect(state!.model?.points).toBe(true);
+    expect(screen.getByLabelText('Scanned room opacity')).toBeTruthy();
+    expect(screen.getByLabelText('Scanned room point size')).toBeTruthy();
+    expect(SCANNED_ROOM_POINT_SIZE).toBeCloseTo(0.02);
+    expect(state!.pointSize).toBe(SCANNED_ROOM_POINT_SIZE);
+
+    act(() => state!.setPointSize(0.05));
+    expect(state!.pointSizeRef.current).toBe(0.05);
+    fireEvent.click(toggle()!);
+    fireEvent.click(toggle()!);
+    await settle();
+    expect(loader.load).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no point size slider for a mesh copy', async () => {
+    loader.load.mockImplementation(async () => model());
+    render(<Harness rigId={7} info={INFO} />);
+    fireEvent.click(toggle()!);
+    await settle();
+    expect(state!.points).toBe(false);
+    expect(screen.getByLabelText('Scanned room opacity')).toBeTruthy();
+    expect(screen.queryByLabelText('Scanned room point size')).toBeNull();
+  });
+});
+
+describe('Scanned room points', () => {
+  let root: ReconcilerRoot<HTMLCanvasElement> | null = null;
+  afterEach(() => { act(() => root?.unmount()); root = null; });
+
+  it('is one Points with vertex colours, no shadows, never hit, size and opacity from refs', async () => {
+    const canvas = document.createElement('canvas');
+    let scene: THREE.Scene | null = null;
+    const gl = {
+      render() {}, setPixelRatio() {}, setSize() {}, getPixelRatio: () => 1, dispose() {}, forceContextLoss() {},
+      shadowMap: {}, info: { render: {} }, domElement: canvas,
+      xr: { addEventListener() {}, removeEventListener() {}, setAnimationLoop() {}, enabled: false, isPresenting: false },
+    } as unknown as THREE.WebGLRenderer;
+    const opacityRef = { current: 0.6 };
+    const pointSizeRef = { current: 0.02 };
+    root = createRoot(canvas);
+    await act(async () => {
+      root!.configure({ gl, frameloop: 'never', size: { width: 100, height: 100, top: 0, left: 0 }, onCreated: (s) => { scene = s.scene; } });
+      root!.render(<ScannedRoomMesh model={pointsModel()} opacityRef={opacityRef} pointSizeRef={pointSizeRef} />);
+    });
+    const found: THREE.Points[] = [];
+    let meshes = 0;
+    scene!.traverse((o) => {
+      if ((o as THREE.Points).isPoints) found.push(o as THREE.Points);
+      if ((o as THREE.Mesh).isMesh) meshes += 1;
+    });
+    expect(found).toHaveLength(1);
+    expect(meshes).toBe(0);
+    const [points] = found;
+    expect(points.name).toBe('scanned-room');
+    expect(points.castShadow).toBe(false);
+    expect(points.receiveShadow).toBe(false);
+    expect(points.renderOrder).toBeLessThan(0);
+    const material = points.material as THREE.PointsMaterial;
+    expect(material).toBeInstanceOf(THREE.PointsMaterial);
+    expect(material.vertexColors).toBe(true);
+    expect(material.sizeAttenuation).toBe(true);
+    expect(material.depthWrite).toBe(false);
+    expect(material.transparent).toBe(true);
+    expect(material.size).toBe(0.02);
+    expect(material.opacity).toBe(0.6);
+    const hits: THREE.Intersection[] = [];
+    const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1));
+    ray.params.Points = { threshold: 5 };
+    points.raycast(ray, hits);
+    expect(hits).toHaveLength(0);
+
+    // The sliders write refs; the next frame reads them, with no React render.
+    pointSizeRef.current = 0.06;
+    opacityRef.current = 0.3;
+    act(() => { advance(performance.now()); });
+    expect(material.size).toBe(0.06);
+    expect(material.opacity).toBe(0.3);
   });
 });
