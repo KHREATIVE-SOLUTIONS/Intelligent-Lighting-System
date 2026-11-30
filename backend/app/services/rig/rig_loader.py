@@ -23,6 +23,7 @@ from app.models.fixture import (
 from app.models.rig import Rig, RigFixture
 from app.services.dmx.channel_ranges import ChannelRangeValues, resolve_channel_ranges
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
+from app.services.effects.selection_order import apply_stored_order
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
 
 logger = logging.getLogger(__name__)
@@ -451,8 +452,10 @@ def _build_groups(
     fixtures: List[Fixture],
     group_names: Dict[str, List[str]],
     diagnostics: RigLoadDiagnostics,
+    stored_orders: Optional[Dict[str, List[str]]] = None,
 ) -> None:
     """Recreate the demo rig's type groups plus one group per rig group_name."""
+    auto_keys = set(manager._auto_group_keys())
     by_type: Dict[str, List[str]] = {name: [] for name in TYPE_GROUP_NAMES}
     for fixture in fixtures:
         by_type.setdefault(fixture.fixture_type, []).append(fixture.id)
@@ -481,6 +484,18 @@ def _build_groups(
             })
             continue
         manager.create_custom_group(name, list(ids))
+
+    # The order an operator saved for a group (rigs.group_orders), so effects
+    # walk it that way rather than in patch order. It only arranges a group's
+    # members: a saved id no longer in the group is ignored, a new member
+    # follows the saved ones. The engine's auto groups (all, odd, left...) are
+    # rebuilt on every fixture add and are not touched.
+    saved = stored_orders if isinstance(stored_orders, dict) else {}
+    for name, order in saved.items():
+        group = manager.groups.get(str(name))
+        if group is None or str(name) in auto_keys or not isinstance(order, list):
+            continue
+        group.fixture_ids = apply_stored_order(group.fixture_ids, [str(fid) for fid in order])
 
     diagnostics.groups = {
         name: len(group.fixture_ids) for name, group in manager.groups.items()
@@ -526,7 +541,7 @@ def _build_manager(rig: Rig, diagnostics: RigLoadDiagnostics) -> FixtureGroupMan
             group_names.setdefault(rf.group_name, []).append(fixture.id)
 
     manager.add_fixtures(fixtures)
-    _build_groups(manager, fixtures, group_names, diagnostics)
+    _build_groups(manager, fixtures, group_names, diagnostics, getattr(rig, "group_orders", None))
 
     diagnostics.fixture_count = len(fixtures)
     for fixture in fixtures:

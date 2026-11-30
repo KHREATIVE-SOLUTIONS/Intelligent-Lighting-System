@@ -24,6 +24,11 @@ from ...services.lighting.movement_patterns import ProMovementPattern, PRO_MOVEM
 from ...services.lighting.pro_effects import ProStrobeMode
 from ...services.lighting.key_lighting import PerformerZone, KeyLightConfig
 from ...schemas.lighting_look import LightingLookSpec
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...db.database import get_db
+from ...models.rig import Rig
+from ...services.effects import group_dimmer
+from ...services.effects.selection_order import ORDER_MODES, apply_stored_order, group_selection
 from ...services.lighting.look_spec import build_lighting_look_spec
 
 router = APIRouter(prefix="/effects", tags=["effects"])
@@ -435,6 +440,129 @@ async def set_beat_pattern(pattern_name: str):
 
     engine.set_beat_pattern(pattern_name)
     return {"status": "ok", "pattern": pattern_name}
+
+
+# === Group dimmer effects (D1 beat bump; docs/DIMMER_EFFECTS.md) ===
+
+class GroupDimmerStart(BaseModel):
+    """Start, or reconfigure, a dimmer effect on one group."""
+    group: str = Field(..., min_length=1, max_length=100)
+    # The fixtures in the order the operator selected them. Omitted: the
+    # group's stored order.
+    fixture_ids: Optional[List[str]] = None
+    effect: str = "beat_bump"
+    decay_ms: float = Field(group_dimmer.DECAY_MS_DEFAULT, ge=group_dimmer.DECAY_MS_MIN, le=group_dimmer.DECAY_MS_MAX)
+    downbeat_only: bool = False
+    order_mode: str = "selection"
+    seed: int = 0
+    floor: float = Field(0.0, ge=0.0, le=1.0)
+    level: float = Field(1.0, ge=0.0, le=1.0)
+    beat_source: str = "auto"
+    # Keep a given selection as the group's order, on the live rig as well.
+    save_order: bool = True
+
+
+class GroupDimmerStop(BaseModel):
+    group: Optional[str] = None  # omitted: stop every group
+
+
+def _engine_for(request: Request) -> EffectsEngine:
+    return getattr(request.app.state, "effects_engine", None) or get_effects_engine()
+
+
+async def _save_group_order(request: Request, db: AsyncSession, group: str, order: List[str]) -> Optional[int]:
+    """Store a group's order on the live rig (rigs.group_orders). Returns the rig id, or None."""
+    live_rig = getattr(request.app.state, "live_rig", None) or {}
+    rig_id = live_rig.get("id")
+    if rig_id is None or live_rig.get("demo"):
+        return None
+    rig = await db.get(Rig, int(rig_id))
+    if rig is None:
+        return None
+    orders = dict(rig.group_orders or {})
+    orders[group] = list(order)
+    rig.group_orders = orders  # a new dict, so the JSON column is seen as changed
+    await db.commit()
+    return rig.id
+
+
+@router.get("/group-dimmer")
+async def group_dimmer_status(request: Request):
+    """The running group dimmer effects, each with its fixture order, and the tap tempo."""
+    engine = _engine_for(request)
+    status = engine.group_dimmers.status()
+    status["order_modes"] = list(ORDER_MODES)
+    status["groups"] = {
+        name: list(group.fixture_ids) for name, group in engine.fixtures.groups.items() if group.fixture_ids
+    }
+    return status
+
+
+@router.post("/group-dimmer/start")
+async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: AsyncSession = Depends(get_db)):
+    """Run a dimmer effect on a group. Starting a running group reconfigures it."""
+    engine = _engine_for(request)
+    manager = engine.fixtures
+    name = body.group.strip()
+    known = manager.fixtures
+
+    if body.fixture_ids:
+        selection = [fid for fid in dict.fromkeys(str(f) for f in body.fixture_ids) if fid in known]
+        missing = [str(f) for f in body.fixture_ids if str(f) not in known]
+        if missing:
+            raise HTTPException(400, f"Not in the live rig: {', '.join(missing[:10])}")
+    else:
+        selection = [fid for fid in group_selection(manager, name) if fid in known]
+    if not selection:
+        raise HTTPException(404, f"Group {name!r} has no fixtures in the live rig")
+
+    settings = group_dimmer.BumpSettings(
+        effect=body.effect, decay_ms=body.decay_ms, downbeat_only=body.downbeat_only,
+        order_mode=body.order_mode, seed=body.seed, floor=body.floor, level=body.level,
+        beat_source=body.beat_source,
+    )
+    try:
+        bump = engine.group_dimmers.start(name, selection, settings, positions=known)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    saved_rig = None
+    if body.fixture_ids and body.save_order:
+        # The selection is the group's order from now on. The engine's own
+        # automatic groups (all, odd, left...) are rebuilt from positions and
+        # keep theirs; the effect still runs in the selection's order.
+        group = manager.get_group(name)
+        auto = name in manager._auto_group_keys()
+        if group is None:
+            manager.create_custom_group(name, list(selection))
+        elif not auto:
+            group.fixture_ids = apply_stored_order(group.fixture_ids, selection)
+        if not auto:
+            saved_rig = await _save_group_order(request, db, name, selection)
+
+    return {
+        "status": "ok",
+        "group": name,
+        "order": [str(fid) for fid in bump.order],
+        "order_saved_to_rig": saved_rig,
+        **engine.group_dimmers.status(),
+    }
+
+
+@router.post("/group-dimmer/stop")
+async def group_dimmer_stop(request: Request, body: Optional[GroupDimmerStop] = None):
+    """Stop one group's dimmer effect, or all of them. The look takes those fixtures back."""
+    engine = _engine_for(request)
+    stopped = engine.group_dimmers.stop(body.group if body else None)
+    return {"status": "ok", "stopped": stopped, **engine.group_dimmers.status()}
+
+
+@router.post("/group-dimmer/tap")
+async def group_dimmer_tap(request: Request):
+    """One tap of tap tempo. Used by the bump when no audio is arriving."""
+    engine = _engine_for(request)
+    bpm = engine.group_dimmers.tap(float(engine.time))
+    return {"status": "ok", "tap_bpm": round(bpm, 2) if bpm else None}
 
 
 # === Strobe Control ===
