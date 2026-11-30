@@ -147,10 +147,14 @@ class TestWhatIsSent:
         assert "'notes.txt', 'walk.mp4' and '.DS_Store' were sent with the scan and left alone" in said[0]
         assert ".obj, .mtl, .png, .jpg, .jpeg" in said[0]
 
-    def test_a_zip_among_several_files_is_left_alone(self):
+    def test_a_zip_among_several_files_is_unpacked_with_them(self):
+        # Slice 43: was left alone. Its files are the same three, so each is a second copy, said as sent twice.
         sent, _ = three_files()
         mesh = read_scan_files(sent + [("other.zip", write_zip(sent))])
-        assert any("'other.zip' was sent with the scan and left alone" in note for note in mesh.notes)
+        assert mesh.texture == WALL
+        assert "'other.zip' was unpacked and read together with the other files sent." in mesh.notes
+        assert "'model.obj', 'model.mtl' and 'wall.png' were sent twice; the first was read." in mesh.notes
+        assert not any("left alone" in note for note in mesh.notes)
 
     def test_a_folder_in_a_name_is_dropped(self):
         sent, obj = three_files()
@@ -179,13 +183,15 @@ class TestWhatIsSent:
             read_scan_files([("a.txt", b"x"), ("b.txt", b"y")])
         assert "'a.txt' and 'b.txt' were left alone." in str(raised.value)
 
-    def test_a_zip_sent_with_a_thumbnail_is_told_to_be_sent_alone(self):
+    def test_a_zip_sent_with_a_thumbnail_is_read(self):
+        # Slice 43: was refused, telling the zip to be sent on its own. Now the zip is unpacked and its scan read.
         sent, _ = three_files()
-        with pytest.raises(RoomScanError) as raised:
-            read_scan_files([("polycam.zip", write_zip(sent)), ("thumb.png", WALL)])
-        said = str(raised.value)
-        assert "'polycam.zip' was left alone: a zip is read only when it is sent on its own." in said
-        assert "(they are 'thumb.png')" in said
+        mesh = read_scan_files([("polycam.zip", write_zip(sent)), ("thumb.png", WALL)])
+        assert mesh.texture == WALL and mesh.source_file == "model.obj"
+        assert mesh.notes[:2] == [
+            "Read 'model.obj' from the files sent.",
+            "'polycam.zip' was unpacked and read together with the other files sent.",
+        ]
 
 
 class TestLimits:
