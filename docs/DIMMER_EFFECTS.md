@@ -317,7 +317,106 @@ allows `floor(hz)` flashes (2 at the default strict limit) per slot, per fixture
   sent, and every fixture reaches byte 0 each cycle. Without the fit, a 1-beat sine at 128 BPM is
   limited by the stage.
 
+## What changed (D5: energy-aware automatic intensity)
+
+The show now picks and switches the group dimmer effects by itself during playback. Nothing is
+programmed and there are no hit, flash or bump buttons. **`dimmer_auto.py`** decides *what* runs and
+*when* it changes, and a private `GroupDimmerEffects` runs it. The output is therefore the D1-D4 code
+itself, applied in `_apply_group_dimmers` just before `_emit_dmx`, then sent through the G2 output stage
+to the console and the previs.
+
+- **What runs.** The detector's section is read as a family: breakdown, intro and outro are *calm*;
+  verse; chorus; buildup is *build*; drop. Energy is read as a tier (calm, mid, high) from the mean
+  energy of the last whole bar.
+
+  | Family | calm energy | mid energy | high energy |
+  |---|---|---|---|
+  | calm | sine, 4 beats a cycle, spread 360 | sine, 2 beats | sine, 2 beats |
+  | verse | sine, 2 beats | odd/even | chase, 1 beat |
+  | chorus | odd/even | chase, 1 beat | chase, 1 beat, bouncing, half the rig lit |
+  | build | chase, 1/2 beat, then 1/4 beat once the energy rises 0.08 over the build's first bar (or reaches high) | | |
+  | drop | a downbeat bump on every fixture **and** a 1/2-beat chase, on the same fixtures; the higher level wins | | |
+
+  - A chase lights a share of the rig, normally a third of it, not one lamp.
+  - A new chase lands with all of its width lit; it does not fill up step by step.
+  - Each family has its own top level: calm 0.6, verse 0.8, chorus and build 0.9, drop 1.0.
+  - A new wave lands with every fixture already inside its cycle, at its own phase, rather than each
+    waiting dark for its phase delay.
+  - Every level is scaled by the loudness, `min(1, envelope / 0.7)`, where the envelope is the energy
+    smoothed over 0.8 s. Louder music is brighter, and the envelope alone climbs at most about 0.15
+    of full in 100 ms, even from silence to full energy (the stage's flash line is 0.18).
+  - Silence takes the scale to 0 at once.
+- **Low is exactly 0.** Every layer's low is 0, and the scales multiply, so a fixture an effect has not
+  lit reads 0.0 and DMX byte 0.
+- **Order is the rig's geometry.** `selection_order` gives left to right, centre out or front to back,
+  never ids or DMX addresses.
+  - An order is only offered when the rig has spread on its axis. One truss row has no front and back.
+  - Each new section family takes the next order in turn, never the one on stage, so the order varies
+    between sections.
+- **Fixtures.** The layer runs on every fixture except dedicated strobes, which stay with the look.
+  - A fixture in an operator-started group belongs to the operator. It is taken out of the automatic
+    order, and the manual start, stop and tap API works as before.
+- **Anti-nervous rules:**
+  - **On the bar.** A change lands on a bar line of the beat clock. The new effect's first hit and its
+    chase or wave grid start on that line (`start(start_beat=...)`), and it lights from the frame the
+    line is crossed, with no dark beat. A section the detector commits up to half a beat late still
+    lands on the line it was meant for.
+  - **Hold.** An effect stays for at least 2 bars. A drop is the only exception: it never waits, and
+    lands on the next bar line.
+  - **Phrases.** A change of energy inside one section waits for a phrase line (every 4 bars from the
+    section's start). A build steps up on any bar.
+  - **Hysteresis.** Mid is entered at 0.45 and left at 0.35; high is entered at 0.70 and left at 0.58.
+  - **Recall.** A section family that returns starts with the order and energy tier it had the first
+    time, so the second chorus looks like the first. This memory is forgotten on a new song or a new
+    rig.
+- **The drop's opening belongs to the look.** The musical contract wants the drop to land within
+  250 ms as a sustained lift, with an accent and no fixture near black.
+  - The look's drop pipeline already does that. So while the anticipation's committed lift or the
+    detector's drop window is up, and for 4 s after the detector names the drop, the rig is crossed to
+    the look over 0.15 s.
+  - The director keeps deciding underneath, so the drop's bumps and chases are already on the bar grid
+    when the rig is handed back.
+  - The speculative dip before a drop scales the automatic levels as it scales the look's, so a drop
+    that never comes only ever takes light away.
+- **When it runs:**
+  - Only during playback in auto mode: audio arriving, not 2 s of silence, the beat clock locked to
+    engage, and neither the ambient hold nor the idle look up.
+  - Otherwise the look keeps its intensity. A lost feed or a silent room is never held dark by an
+    effect waiting for a beat.
+  - The setting is `EffectsConfig.auto_dimmer_effects` and defaults to on.
+- **API:**
+  - `GET /api/effects/group-dimmer` now has an `auto` block. `GET /api/effects/group-dimmer/auto`
+    returns that block alone. It holds the effect, its description, the rate asked for and the rate in
+    use after the flash fit, the group, the order mode and order, the section family, the energy tier,
+    the build stage, the loudness gain, whether the look has the drop, and the last few changes with
+    their reasons.
+  - `POST /api/effects/group-dimmer/auto` with `{"enabled": false}` switches it off.
+- **UI:** the top of the Dashboard's "Group Dimmer Effect" card shows the automatic effect, its rate,
+  group and order (with the order as numbered chips), and why it was picked. The only control is the
+  on/off switch.
+- **Speed:** a frame of the layer on 200 fixtures takes about 0.3 ms, and a landing frame (which builds
+  the new pattern) under 10 ms. The test's bound is 50 ms.
+  - This needed one D3 fix: the chase's steady-state table used to take about 300 ms to build for a
+    67-wide chase on 200 fixtures.
+- **Through the real output stage** at 128 BPM on 8 fixtures, the stage limited no frames:
+  - a build's chase;
+  - a chorus chase, then the handover to the look at the drop, the handback, and the layered drop
+    groove (downbeat bump and chase).
+
+  Every fixture the layer leaves dark is byte 0 on the wire.
+- **What changed in other tests:** `test_live_library` measures the look's own intensity frame by frame
+  (its dimmer effects against the one chase), so it now runs with `auto_dimmer_effects=False`. The
+  musical contract (`tests/musical`) and the idle look tests run with D5 on, unchanged.
+
 ## How to try it
+
+**D5 automatic:** play music with the engine in auto mode. Nothing has to be set: once the beat locks, the
+top of the Dashboard's "Group Dimmer Effect" card shows what the show picked, such as "Auto: sine wave,
+4 beats a cycle · group all · order centre out", and the previs shows it. A breakdown breathes slowly
+across the rig, a verse or chorus pumps odd/even or chases on the beat, a build's chase speeds up as it
+rises, and after a drop's first few seconds (which are the look's lift) the rig bumps on every
+downbeat under a fast chase. Changes happen on bar lines, and the second chorus looks like the first.
+Turn **Automatic dimmer effects** off to hand the intensity back to the looks.
 
 **D4 wave:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Wave**, pick a group, Shape
 **Sine**, Speed **4 beats**, and leave Phase spread at **360**. Press **Start wave**. With music playing,
