@@ -53,6 +53,7 @@ import type { PillarChanged } from '../../services/api';
 import { newPillarDraft, pillarRowText, readNewPillar } from '../../utils/roomPillarEdit';
 import type { PillarDraft } from '../../utils/roomPillarEdit';
 import type { RoomShell } from '../../types';
+import { carriedPillarText } from './pillarPlace2d';
 import {
   AREA_HEADING_LABEL,
   BASE_HEIGHT_LABEL,
@@ -290,7 +291,11 @@ export default function RoomShellEditDialog({
       const moved = carriedCount(result.fixtures_moved);
       // A raised area also takes the raised areas standing on it: a riser on a stage goes with the stage.
       const areas = carriedCount(result.items_moved);
-      setNotice(editResultText(item, reading.changes, result.room_shell, { moved, asked: carry, areas }));
+      setNotice(
+        editResultText(item, reading.changes, result.room_shell, { moved, asked: carry, areas })
+        // Slice 47: a carried fixture the server slid out of a pillar is named.
+        + carriedPillarText(result.fixtures_moved),
+      );
       onChanged(result.room_shell, result.undo);
       // Fixtures stand somewhere new on the server: the rig on screen is to be read again.
       if (moved > 0) onFixturesMoved?.();

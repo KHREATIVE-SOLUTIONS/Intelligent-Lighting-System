@@ -37,6 +37,7 @@ import type { BeamRoom, BeamSurface, BeamVector } from './previs/beamThrow';
 import { createPillarHit } from './previs/pillarOcclusion';
 import type { PillarHit } from './previs/pillarOcclusion';
 import { scanPillars } from './previs/pillars';
+import { dropClearOfPillars, dropPillarWords } from './pillarPlace2d';
 import PillarBeamsToggle from './previs/PillarBeamsToggle';
 import { ClubRoom } from './previs/ClubRoom';
 import { BeatClockTicker, Crowd, PlacedCrowd } from './previs/Crowd';
@@ -1699,10 +1700,14 @@ export default function RigVisualizer() {
     }
   }, [id]);
 
-  const moveFixture = useCallback(async (fixtureId: number, to: Point3) => {
+  const moveFixture = useCallback(async (fixtureId: number, asked: Point3) => {
     const current = rigRef.current;
     const fixture = current?.fixtures?.find((item) => item.id === fixtureId);
     if (!id || !current || !fixture) return;
+    // Slice 47: a drop or nudge into a pillar lands beside it, inside the walls
+    // and the drag's own limits. Asked once per move, never in the frame loop.
+    const pillarPlace = dropClearOfPillars(current, asked);
+    const to: Point3 = { x: pillarPlace.x, y: asked.y, z: pillarPlace.z };
     const rigId = current.id;
     const label = fixture.name || `Fixture ${fixtureId}`;
     const before: Point3 = { x: fixture.position_x, y: fixture.position_y, z: fixture.position_z };
@@ -1725,7 +1730,7 @@ export default function RigVisualizer() {
         severity: 'success',
         text: `${label} moved to ${positionText({
           x: saved.position_x, y: saved.position_y, z: saved.position_z,
-        })}. Its position is confirmed.`,
+        })}. Its position is confirmed.${dropPillarWords(pillarPlace)}`,
       });
     } catch (error) {
       if (!newest()) return;

@@ -167,29 +167,39 @@ function outsideOne(x: number, z: number, pillar: DrawnPillar, margin: number): 
  * is asked again a few times; if it is still in one, the nearest clear place
  * on rings round where it was (every 5 cm out to 3 m, 32 ways round) is taken.
  * `clear` is false only when there is none.
+ *
+ * Slice 47: `allowed` (the walls, say) is asked of every place too; one it
+ * refuses is passed over for the next nearest on the rings.
  */
 export function clearOfPillars(
   x: number, z: number, pillars: readonly DrawnPillar[], margin = PILLAR_CLEARANCE,
+  allowed?: (x: number, z: number) => boolean,
 ): { x: number; z: number; pillar: DrawnPillar; clear: boolean } | null {
   const first = pillarAt(x, z, pillars, margin);
   if (!first) return null;
+  const free = (px: number, pz: number) => !pillarAt(px, pz, pillars, margin) && (!allowed || allowed(px, pz));
   let at = outsideOne(x, z, first, margin);
   for (let pass = 0; pass < 4; pass += 1) {
     const next = pillarAt(at.x, at.z, pillars, margin);
-    if (!next) return { x: at.x, z: at.z, pillar: first, clear: true };
+    if (!next) break;
     at = outsideOne(at.x, at.z, next, margin);
   }
-  if (!pillarAt(at.x, at.z, pillars, margin)) return { x: at.x, z: at.z, pillar: first, clear: true };
+  if (free(at.x, at.z)) return { x: at.x, z: at.z, pillar: first, clear: true };
   for (let ring = 1; ring <= 60; ring += 1) {
     const reach = ring * 0.05;
     for (let way = 0; way < 32; way += 1) {
       const angle = (way * Math.PI) / 16;
       const px = x + reach * Math.cos(angle);
       const pz = z + reach * Math.sin(angle);
-      if (!pillarAt(px, pz, pillars, margin)) return { x: px, z: pz, pillar: first, clear: true };
+      if (free(px, pz)) return { x: px, z: pz, pillar: first, clear: true };
     }
   }
   return { x, z, pillar: first, clear: false };
+}
+
+/** The pillars a fixture at height `y` can stand in: a place over a short pillar's top or under its base is not in it. */
+export function pillarsAtHeight(pillars: readonly DrawnPillar[], y: number): DrawnPillar[] {
+  return pillars.filter((pillar) => y >= pillar.bottom && y <= pillar.top);
 }
 
 /** Words for a tooltip: "Pillar 1: round, 0.5 m across, floor to ceiling (5 m)". */

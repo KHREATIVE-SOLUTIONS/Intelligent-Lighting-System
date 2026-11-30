@@ -14,6 +14,9 @@ import StageView2D from './StageView2D';
 import { paletteClickSpot, planTrussTargets, roomPlan } from './roomPlan2d';
 import { scanPillars } from './previs/pillars';
 import {
+  carriedPillarText, keepMovesClearOfPillars, pillarSlideText, placeClearOfPillars, planAllows, standingMoves,
+} from './pillarPlace2d';
+import {
   heightIdsOf, heightsBefore, nearestTruss, rowOf, snapshotPositions, withMoves, withSnapshot,
 } from './rowMove2d';
 import type { PlanMove } from './rowMove2d';
@@ -390,7 +393,7 @@ export default function RigBuilder() {
           ? `${shellItemTitle(item)} is where it was: nothing was changed.`
           : editResultText(item, changes, result.room_shell, {
             moved, asked: carry, areas: carriedCount(result.items_moved),
-          }),
+          }) + carriedPillarText(result.fixtures_moved),
       });
     } catch (err) {
       itemsError(err);
@@ -545,11 +548,21 @@ export default function RigBuilder() {
    * kept in the step, and no tag touched. Returns how many fixtures moved;
    * with none, nothing is saved and no step is left.
    */
-  const commitMoves = (moves: PlanMove[]): number => {
+  // Slice 47: each move's end is kept out of the room's pillars first, and
+  // `pillarNote` says what that did ('' for nothing), to add to the notice.
+  const pillarNoteRef = useRef('');
+  const commitMoves = (asked: PlanMove[]): number => {
+    pillarNoteRef.current = '';
     const current = rigRef.current;
     if (!current) return 0;
+    const slide = keepMovesClearOfPillars(
+      asked, current.fixtures, scanPillars(current.room_shell),
+      planAllows(roomPlan(current.room_shell)?.walls ?? null, current.stage_width, current.stage_depth),
+    );
+    const moves = slide.moves;
     const next = withMoves(current.fixtures, moves);
     if (next.changed.length === 0) return 0;
+    pillarNoteRef.current = pillarSlideText(slide);
 
     pushUndo(snapshotPositions(current.fixtures));
     noteUndoHeights(heightsBefore(current.fixtures, moves));
@@ -558,6 +571,8 @@ export default function RigBuilder() {
     void flushPositions();
     return next.changed.length;
   };
+  /** A button's notice, with what keeping out of pillars did after it. */
+  const withPillarNote = (text: string) => (pillarNoteRef.current ? `${text} ${pillarNoteRef.current}` : text);
 
   /**
    * Lays the selected fixtures evenly along the scanned truss nearest them
@@ -580,7 +595,8 @@ export default function RigBuilder() {
       setNotice({ severity: 'error', text: spacedLayNoticeText(lay) });
       return;
     }
-    setNotice({ severity: 'success', text: spacedLayNoticeText(lay, commitMoves(lay.moves)) });
+    const laid = commitMoves(lay.moves);
+    setNotice({ severity: 'success', text: withPillarNote(spacedLayNoticeText(lay, laid)) });
   };
 
   /**
@@ -601,7 +617,7 @@ export default function RigBuilder() {
     const changed = commitMoves(mirrored.moves);
     setNotice({
       severity: mirrored.moves.length > 0 ? 'success' : 'error',
-      text: mirrorNoticeText(mirrored, changed, !!walls),
+      text: withPillarNote(mirrorNoticeText(mirrored, changed, !!walls)),
     });
   };
 
@@ -621,13 +637,40 @@ export default function RigBuilder() {
       setNotice({ severity: 'error', text: evenNoticeText(even) });
       return;
     }
-    setNotice({ severity: 'success', text: evenNoticeText(even, commitMoves(even.moves)) });
+    const spaced = commitMoves(even.moves);
+    setNotice({ severity: 'success', text: withPillarNote(evenNoticeText(even, spaced)) });
+  };
+
+  /**
+   * Slice 47: the fixtures a drag or nudge just let go, slid out of any
+   * pillar they were dropped in, inside the walls. Part of the same undo step
+   * as the drag (its snapshot was taken when it began). Nothing happens in a
+   * room with no pillars.
+   */
+  const slideDroppedClearOfPillars = (dragged: Set<number>) => {
+    const current = rigRef.current;
+    if (!current || dragged.size === 0) return;
+    const pillars = scanPillars(current.room_shell);
+    if (pillars.length === 0) return;
+    const slide = keepMovesClearOfPillars(
+      standingMoves(current.fixtures, dragged), current.fixtures, pillars,
+      planAllows(roomPlan(current.room_shell)?.walls ?? null, current.stage_width, current.stage_depth),
+    );
+    const text = pillarSlideText(slide);
+    if (!text) return;
+    const next = withMoves(current.fixtures, slide.moves);
+    if (next.changed.length > 0) {
+      applyRig({ ...current, fixtures: next.fixtures });
+      next.changed.forEach((fixtureId) => dirtyIdsRef.current.add(fixtureId));
+    }
+    setNotice({ severity: slide.stuck.length > 0 ? 'error' : 'success', text });
   };
 
   const handleFixtureDragEnd = () => {
     pendingUndoRef.current = false;
     const dragged = draggedIdsRef.current;
     draggedIdsRef.current = new Set();
+    slideDroppedClearOfPillars(dragged);
     // Without a stage plot shown, a guess dragged on the plan stays a guess, as it always did.
     if (!stagePlot.underlay) {
       void flushPositions();
@@ -760,20 +803,30 @@ export default function RigBuilder() {
       }
 
       const sameModel = current.fixtures.filter((f) => f.fixture_id === fixture.id).length;
+      const height = y === undefined ? hangHeightNear(z) : roundToMm(y);
+      // Slice 47: a drop inside a pillar lands beside it (a palette click's spot is already clear).
+      const place = placeClearOfPillars(
+        roundToMm(x), height, roundToMm(z), scanPillars(current.room_shell),
+        planAllows(roomPlan(current.room_shell)?.walls ?? null, current.stage_width, current.stage_depth),
+      );
+      const pillarNote = !place.pillar ? ''
+        : place.clear ? `Placed clear of ${place.pillar}.`
+          : `It is inside ${place.pillar}: there is no clear place inside the walls.`;
       await rigsApi.addFixture(current.id, {
         fixture_id: fixture.id,
         name: `${fixture.model} ${sameModel + 1}`,
         universe: next.universe,
         dmx_address: next.address,
         mode_id: mode?.id,
-        position_x: roundToMm(x),
-        position_y: y === undefined ? hangHeightNear(z) : roundToMm(y),
-        position_z: roundToMm(z),
+        position_x: place.x,
+        position_y: height,
+        position_z: place.z,
       });
       await fetchRig();
+      const words = [note, pillarNote].filter(Boolean).join(' ');
       setNotice({
         severity: 'success',
-        text: `Added ${fixture.model} at address ${next.address} (universe ${next.universe}).${note ? ` ${note}` : ''}`,
+        text: `Added ${fixture.model} at address ${next.address} (universe ${next.universe}).${words ? ` ${words}` : ''}`,
       });
     } catch {
       setNotice({ severity: 'error', text: 'Could not add that fixture to the rig.' });
