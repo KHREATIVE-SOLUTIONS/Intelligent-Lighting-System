@@ -1,6 +1,6 @@
 """Rig room display mesh
 
-Revision ID: 012
+Revision ID: 014
 Revises: 011
 Create Date: 2026-11-29 00:00:00.000000
 
@@ -8,6 +8,10 @@ Adds `rigs.room_mesh` (the applied scan's display copy as a GLB) and
 `rigs.room_mesh_info` (its summary, sent with the rig), docs/ROOM_SCAN.md.
 Nullable and additive: a rig without them has no display copy and the 3D view
 offers no Scanned room toggle.
+
+Numbered 014, not 012: other open branches already use 012 (fixture label
+token, pan/tilt flags, function walks) and 013. It revises 011, the head of
+the base this branch was cut from; re-chain it when those land.
 """
 from typing import Sequence, Union
 
@@ -15,7 +19,7 @@ from alembic import op
 import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
-revision: str = '012'
+revision: str = '014'
 down_revision: Union[str, None] = '011'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
