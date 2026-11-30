@@ -820,7 +820,7 @@ def _keep_clear_of_pillars(
         return outline is None or _all_inside([x], [z], outline)
 
     by_id = {move.rig_fixture_id: move for move in moves}
-    moved_by: Dict[str, List[str]] = {}
+    moved_by: Dict[str, List[Tuple[str, int]]] = {}
     stuck: List[str] = []
     nudged: set = set()
     for fixture in candidates:
@@ -836,15 +836,13 @@ def _keep_clear_of_pillars(
             stuck.append(f"{name} (in {pillar_name(holding)})")
             continue
         to = (round(clear[0], 3) + 0.0, y, round(clear[1], 3) + 0.0)
-        moved_by.setdefault(pillar_name(holding), []).append(name)
         why = f"clear of {pillar_name(holding)}, which it stood inside"
         if move is not None:
             move.to_position = to
             move.reason = move.reason.rstrip(".") + f", then {why}."
-            nudged.add(id(move))
         else:
             here = _position(fixture)
-            new = SuggestedMove(
+            move = SuggestedMove(
                 rig_fixture_id=fixture_id,
                 name=str(getattr(fixture, "name", "") or ""),
                 group=str(getattr(fixture, "group_name", "") or ""),
@@ -852,9 +850,27 @@ def _keep_clear_of_pillars(
                 to_position=to,
                 reason=f"Moved {why}.",
             )
-            moves.append(new)
-            by_id[fixture_id] = new
-    for pillar, names in moved_by.items():
+            moves.append(move)
+            by_id[fixture_id] = move
+        nudged.add(id(move))
+        moved_by.setdefault(pillar_name(holding), []).append((name, id(move)))
+    # A row laid by a rule (round a ring, along an angled line, onto a turned stage) is
+    # worked out again from its addresses on every reading: where a nudge has put a fixture
+    # back where it already stands, there is nothing to move, and nothing to name.
+    kept = [
+        move for move in moves
+        if id(move) not in nudged
+        or max(abs(a - b) for a, b in zip(move.to_position, move.from_position)) > MOVED_IF_OVER
+        or move.turn_deg
+    ]
+    still = {id(move) for move in kept}
+    named = {
+        pillar: [name for name, move_id in entries if move_id in still]
+        for pillar, entries in moved_by.items()
+    }
+    for pillar, names in named.items():
+        if not names:
+            continue
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         notes.append(
             f"{pillar}: {len(names)} fixture{'s' if len(names) != 1 else ''} that would have stood inside it "
@@ -866,12 +882,4 @@ def _keep_clear_of_pillars(
             "No clear place inside the walls was found beside a pillar for "
             + ", ".join(stuck) + "; left where the rest of the suggestion puts it."
         )
-    # A row laid by a rule (round a ring, along an angled line, onto a turned stage) is
-    # worked out again from its addresses on every reading: where a nudge has put a fixture
-    # back where it already stands, there is nothing to move.
-    return [
-        move for move in moves
-        if id(move) not in nudged
-        or max(abs(a - b) for a, b in zip(move.to_position, move.from_position)) > MOVED_IF_OVER
-        or move.turn_deg
-    ]
+    return kept

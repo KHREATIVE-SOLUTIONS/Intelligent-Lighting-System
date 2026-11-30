@@ -12,11 +12,15 @@ What is checked:
   * a wall in the way of both slides: the nearest place any way round;
   * a move the row rule made that ends in a pillar is carried on clear of it,
     and its reason says so;
+  * a row laid round a ring through a pillar, grouped or not, moves nothing
+    and names no pillar on a second reading;
   * a fixture over a short pillar, a confirmed fixture, and a room with no
     pillars are left alone.
 """
 
 from types import SimpleNamespace
+
+import pytest
 
 from app.services.room_scan import suggest_positions
 from app.services.room_scan.pillars import PAST_EDGE_M, PILLAR_CLEARANCE_M, clear_of_pillars, pillar_holding
@@ -97,6 +101,24 @@ def test_a_move_the_row_rule_made_into_a_pillar_is_carried_on_clear_of_it():
     assert "inside the walls" in moves[0].reason and "then clear of Pillar 1" in moves[0].reason
     apply(fixtures, moves)
     assert suggest_positions(fixtures, shell)[0] == []
+
+
+@pytest.mark.parametrize("group", ["Ring", ""])
+def test_a_row_laid_round_a_ring_through_a_pillar_moves_nothing_on_a_second_reading(group):
+    # A ring 2 m round its middle at 4 m; its first place is upstage, (0, -2), where a column stands.
+    shell = {
+        **room([round_pillar(x=0.0, z=-2.0)]),
+        "truss_rings": [{"name": "Ring 1", "center_x": 0.0, "center_z": 0.0, "radius": 2.0, "height": 4.0}],
+    }
+    fixtures = [fixture(i, -1.5 + i, 4.0, 0.0, group=group) for i in range(4)]
+    moves, notes = suggest_positions(fixtures, shell)
+    assert any("then clear of Pillar 1" in move.reason for move in moves)
+    apply(fixtures, moves)
+    for f in fixtures:
+        assert pillar_holding(shell, f.position_x, f.position_y, f.position_z) is None
+    again, notes = suggest_positions(fixtures, shell)
+    assert again == []
+    assert not any("Pillar 1" in note for note in notes)
 
 
 def test_a_fixture_over_a_short_pillar_a_confirmed_one_and_a_room_with_none_are_left_alone():
