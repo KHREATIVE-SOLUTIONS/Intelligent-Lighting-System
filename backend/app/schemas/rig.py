@@ -226,6 +226,10 @@ class RigResponse(RigBase):
     # what the next undo takes back. The rooms they go back to stay on the
     # server. Read-only here as well.
     room_shell_edits: Optional[Dict[str, Any]] = None
+    # The display copy of the scanned room's mesh, where one is stored (GET
+    # /rigs/{id}/room-scan/mesh): `stamp`, `triangles`, `colours`, `textured`.
+    # Read-only here as well.
+    room_mesh_info: Optional[Dict[str, Any]] = None
     fixtures: List[RigFixtureResponse] = []
 
     class Config:

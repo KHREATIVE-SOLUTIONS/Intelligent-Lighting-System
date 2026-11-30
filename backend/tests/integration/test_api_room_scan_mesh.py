@@ -1,0 +1,113 @@
+"""The scanned room's display copy over HTTP (slice 38): GET /api/rigs/{id}/room-scan/mesh.
+
+Stored on apply, in the shell's frame; replaced by the next apply; gone with the
+room; 404 where there is none. No fixture is moved by it.
+"""
+
+import numpy as np
+import pytest
+from httpx import AsyncClient
+
+from app.services.room_scan.gltf import parse_glb
+from tests.integration.test_api_room_scan import build_rig, fixtures_by_name, scan_file, upload
+from tests.unit.room_scan_meshes import (
+    BIG_ROOM, STAGE, as_scanned, big_room_mesh, room_mesh, sample_surface, write_obj, write_ply,
+)
+
+
+async def mesh_of(client: AsyncClient, rig_id: int):
+    response = await client.get(f"/api/rigs/{rig_id}/room-scan/mesh")
+    return response
+
+
+async def apply(client: AsyncClient, rig_id: int, name: str, content: bytes, **params) -> dict:
+    response = await client.post(
+        f"/api/rigs/{rig_id}/room-scan", params={"apply": "true", **params}, files=upload(name, content),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class TestRoomScanMesh:
+
+    @pytest.mark.asyncio
+    async def test_apply_stores_a_copy_where_the_shell_is(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        assert (await mesh_of(client, rig_id)).status_code == 404
+        assert (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"] is None
+
+        answer = await apply(client, rig_id, "club.obj", scan_file())
+        rig = (await client.get(f"/api/rigs/{rig_id}")).json()
+        info = rig["room_mesh_info"]
+        assert info["triangles"] > 0 and info["textured"] is False and info["colours"] is False
+        assert info["file"] == "club.obj" and len(info["stamp"]) == 12
+
+        response = await mesh_of(client, rig_id)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "model/gltf-binary"
+        assert response.content[:4] == b"glTF" and len(response.content) == info["bytes"]
+        points = parse_glb(response.content, "room.glb").vertices
+
+        # A box room turned, moved, Z-up and in cm lands on the stored shell's walls, floor and ceiling.
+        room = rig["room_shell"]["room"]
+        assert points.min(axis=0) == pytest.approx([-room["width"] / 2, 0.0, -room["depth"] / 2], abs=0.06)
+        assert points.max(axis=0) == pytest.approx([room["width"] / 2, room["height"], room["depth"] / 2], abs=0.06)
+        stage = rig["room_shell"]["risers"][0]
+        top = points[np.abs(points[:, 1] - STAGE["height"]) < 0.05]
+        assert top[:, 2].mean() == pytest.approx(stage["center_z"], abs=0.06) and stage["center_z"] < 0
+        # `applied` is what it always was: the copy is said only on the rig.
+        assert "room_mesh_info" not in answer["applied"]
+
+    @pytest.mark.asyncio
+    async def test_a_preview_stores_nothing(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        response = await client.post(f"/api/rigs/{rig_id}/room-scan", files=upload("club.obj", scan_file()))
+        assert response.status_code == 200
+        assert (await mesh_of(client, rig_id)).status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_another_scan_replaces_it(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        await apply(client, rig_id, "club.obj", scan_file())
+        first = (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"]
+
+        vertices, faces = big_room_mesh()
+        await apply(client, rig_id, "hall.obj", write_obj(as_scanned(vertices, 10.0), faces))
+        rig = (await client.get(f"/api/rigs/{rig_id}")).json()
+        second = rig["room_mesh_info"]
+        assert second["stamp"] != first["stamp"] and second["file"] == "hall.obj"
+        points = parse_glb((await mesh_of(client, rig_id)).content, "room.glb").vertices
+        span = points.max(axis=0) - points.min(axis=0)
+        assert sorted(span[[0, 2]]) == pytest.approx(sorted([BIG_ROOM["width"], BIG_ROOM["depth"]]), abs=0.1)
+
+        # A point cloud has no surface to show: the old room's copy does not stay behind.
+        cloud_v, cloud_f = room_mesh()
+        await apply(client, rig_id, "cloud.ply", write_ply(sample_surface(cloud_v, cloud_f, 40_000)))
+        assert (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"] is None
+        assert (await mesh_of(client, rig_id)).status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_removing_the_room_removes_it(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        await apply(client, rig_id, "club.obj", scan_file(), move_fixtures="false")
+        before = await fixtures_by_name(client, rig_id)
+        assert (await mesh_of(client, rig_id)).status_code == 200
+
+        removed = await client.delete(f"/api/rigs/{rig_id}/room-shell")
+        assert removed.status_code == 200, removed.text
+        assert (await mesh_of(client, rig_id)).status_code == 404
+        assert (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"] is None
+        assert await fixtures_by_name(client, rig_id) == before
+
+    @pytest.mark.asyncio
+    async def test_the_copy_moves_no_fixture(self, client: AsyncClient, sample_rig_data, sample_fixture_data):
+        """With move_fixtures off, an apply with a display copy leaves every fixture as it was."""
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        before = await fixtures_by_name(client, rig_id)
+        await apply(client, rig_id, "club.obj", scan_file(), move_fixtures="false")
+        assert await fixtures_by_name(client, rig_id) == before
+
+    @pytest.mark.asyncio
+    async def test_unknown_rig_is_404(self, client: AsyncClient):
+        response = await mesh_of(client, 999_999)
+        assert response.status_code == 404 and response.json()["detail"] == "Rig not found"

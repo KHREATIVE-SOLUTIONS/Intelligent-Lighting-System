@@ -101,7 +101,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -124,6 +124,7 @@ from app.services.room_scan.edit import (
     KINDS, ShellEditError, add_item, delete_item, dj_booth_place, edit_item, edit_words, first_stage, item_name,
     one_dj_booth,
 )
+from app.services.room_scan.display_mesh import build_display_mesh
 from app.services.room_scan.edit_undo import pop_step, push_step, undo_summary
 from app.services.room_scan.keep_edits import keep_hand_edits
 from app.services.room_scan.keep_mark import keep_dj_booth
@@ -142,9 +143,22 @@ router = APIRouter()
 DOC ="docs/ROOM_SCAN.md"
 
 
-def _read_and_extract(filename: str, content: bytes, options: ScanOptions):
-    """Parse and extract in one call, so both run off the event loop together."""
-    return extract_room(read_scan_file(filename, content), options)
+def _read_and_extract(filename: str, content: bytes, options: ScanOptions, display: bool = False):
+    """Parse and extract in one call, so both run off the event loop together.
+
+    With `display` (an apply), also the display copy of the mesh in the room's frame
+    (display_mesh.py), or None for a point cloud. A display copy that cannot be made
+    never stops the room being stored.
+    """
+    mesh = read_scan_file(filename, content)
+    found = extract_room(mesh, options)
+    copy = None
+    if display:
+        try:
+            copy = build_display_mesh(mesh, found.frame)
+        except Exception:  # noqa: BLE001 - scenery only: the room is stored without it
+            logger.exception("Room scan: the display copy of %s could not be made", filename)
+    return found, copy
 
 
 LOCATE_RUNNING = "A locate walkthrough is running on this rig. Finish or end it, then {then}."
@@ -199,8 +213,8 @@ async def import_room_scan(
 
     # Parsing a mesh is CPU work; keep it off the loop the show runs on.
     try:
-        found = await asyncio.to_thread(
-            _read_and_extract, filename, content, ScanOptions(units=units, up_axis=up_axis, rotate=rotate)
+        found, display = await asyncio.to_thread(
+            _read_and_extract, filename, content, ScanOptions(units=units, up_axis=up_axis, rotate=rotate), apply
         )
     except RoomScanError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -305,6 +319,10 @@ async def import_room_scan(
     # stored now: one edited since the preview was read is matched as it stands at apply).
     # A new dict: the column is plain JSON, so a change made in place is never written.
     rig.room_shell = dict(shell)
+    # The room as it looks (slice 38): this scan's display copy, or none (a point cloud). Never the
+    # last scan's: a copy of another room would stand where this one's walls are not.
+    rig.room_mesh = display.glb if display is not None else None
+    rig.room_mesh_info = display.info if display is not None else None
     # The edits made by hand were to the room this one replaces: there is nothing of it to go back to.
     # That includes a DJ booth mark this reading dropped: the room's Undo does not bring it back.
     rig.room_shell_undo = None
@@ -439,11 +457,29 @@ async def remove_room_shell(
             "message": undone["message"],
         })
     rig.room_shell = None
+    # The scanned room's display copy goes with it.
+    rig.room_mesh = None
+    rig.room_mesh_info = None
     # With the room gone, so are the edits to it that could be undone.
     rig.room_shell_undo = None
     await db.flush()
     answer["undo_available"] = undo_count(rig.room_scan_undo)
     return answer
+
+
+@router.get("/rigs/{rig_id}/room-scan/mesh")
+async def get_room_scan_mesh(rig_id: int, db: AsyncSession = Depends(get_db)):
+    """The applied scan's display copy as a GLB (slice 38), or 404 where the rig has none.
+
+    Read by an explicit column select: the mesh is deferred and never loaded with the rig.
+    """
+    result = await db.execute(select(Rig.id, Rig.room_mesh).where(Rig.id == rig_id))
+    row = result.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Rig not found")
+    if row.room_mesh is None:
+        raise HTTPException(status_code=404, detail="This rig has no scanned room to show. Apply a scan with a mesh.")
+    return Response(content=bytes(row.room_mesh), media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
 
 
 class ShellItemEdit(BaseModel):

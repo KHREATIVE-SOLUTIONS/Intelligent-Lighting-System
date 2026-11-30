@@ -132,6 +132,29 @@ export interface Rig {
    * (docs/ROOM_SCAN.md).
    */
   room_shell_edits?: RoomShellEdits | null;
+  /**
+   * The applied scan's display copy, where one is stored (GET
+   * /api/rigs/{id}/room-scan/mesh). Null for no scan, a point cloud, or a
+   * room taken off. Read-only (docs/ROOM_SCAN.md, slice 38).
+   */
+  room_mesh_info?: RoomMeshInfo | null;
+}
+
+/** What is stored of the scanned room's display copy: enough to offer it and to know when it changed. */
+export interface RoomMeshInfo {
+  /** Changes whenever the copy does: the 3D view's cache key. */
+  stamp: string;
+  triangles: number;
+  vertices?: number;
+  source_triangles?: number;
+  decimated?: boolean;
+  colours: boolean;
+  textured: boolean;
+  texture_px?: number[] | null;
+  bytes?: number;
+  file?: string;
+  format?: string;
+  notes?: string[];
 }
 
 /** How many edits to a rig's stored room can be undone, and what the next undo takes back. */

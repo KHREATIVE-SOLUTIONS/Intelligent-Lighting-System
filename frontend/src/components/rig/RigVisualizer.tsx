@@ -73,6 +73,10 @@ import { undoCount, undoResultText } from '../../utils/roomScan';
 import { StagePlotFloor } from './previs/StagePlotFloor';
 import type { StagePlotFloorProps } from './previs/StagePlotFloor';
 import StagePlot3dToggle from './previs/StagePlot3dToggle';
+import ScannedRoomToggle from './previs/ScannedRoomToggle';
+import useScannedRoom from './previs/useScannedRoom';
+import { ScannedRoomMesh } from './previs/ScannedRoomMesh';
+import type { ScannedRoomModel } from './previs/loadScannedRoom';
 import useStagePlot3d from './previs/useStagePlot3d';
 import { FocusTargetMarkers } from './previs/FocusTargetMarkers';
 import FocusTargets3dToggle from './previs/FocusTargets3dToggle';
@@ -895,8 +899,14 @@ function Scene({
   move,
   stagePlot = null,
   focusTargets = NO_FOCUS_TARGETS,
+  scanLook = null,
+  scanLookOpacity,
 }: {
   rig: Rig;
+  /** The applied scan as it looks, while the Scanned room toggle is on and it has loaded; else null. */
+  scanLook?: ScannedRoomModel | null;
+  /** Its opacity, read in the frame loop. */
+  scanLookOpacity?: MutableRefObject<number>;
   /** The calibrated stage plot to lay on the floor, or null. */
   stagePlot?: StagePlotFloorProps | null;
   /** The focus presets' target points to mark (docs/FOCUS_PRESETS.md); empty with the toggle off. */
@@ -1133,6 +1143,8 @@ function Scene({
       ) : (
         <Stage width={rig.stage_width} depth={rig.stage_depth} />
       )}
+      {/* The applied scan as it looks (slice 38): one unlit mesh, no shadows, never hit. */}
+      {scanLook && scanLookOpacity && <ScannedRoomMesh model={scanLook} opacityRef={scanLookOpacity} />}
       {/* The calibrated stage plot, flat on the floor; never hit, so dragging goes through it. */}
       {stagePlot && <StagePlotFloor {...stagePlot} />}
       <KeyZoneHighlights
@@ -1390,6 +1402,8 @@ export default function RigVisualizer() {
   const stagePlot = useStagePlot3d(isDemo ? null : Number(id), rig?.stage_width ?? 10, rig?.stage_depth ?? 8);
   // The focus presets' targets, marked when the operator asks (docs/FOCUS_PRESETS.md). The demo rig has no room to aim in.
   const focusTargets = useFocusTargets3d(isDemo ? null : Number(id));
+  // The applied scan as it looks, when the operator asks (docs/ROOM_SCAN.md, slice 38). Fetched on first use.
+  const scanLook = useScannedRoom(isDemo ? null : rig?.id, rig?.room_mesh_info);
   const [demoPresets, setDemoPresets] = useState<DemoPresetSummary[]>([]);
   const [demoPresetError, setDemoPresetError] = useState<string | null>(null);
 
@@ -1780,6 +1794,14 @@ export default function RigVisualizer() {
         </ButtonGroup>
         <StagePlot3dToggle status={stagePlot.status} on={stagePlot.on} onChange={stagePlot.setOn} />
         <FocusTargets3dToggle available={focusTargets.available} on={focusTargets.on} onChange={focusTargets.setOn} />
+        <ScannedRoomToggle
+          available={scanLook.available}
+          on={scanLook.on}
+          onChange={scanLook.setOn}
+          status={scanLook.status}
+          opacity={scanLook.opacity}
+          onOpacity={scanLook.setOpacity}
+        />
         {/* The rig on screen, written out for a desk or a visualiser. */}
         {isDemo ? (
           rig.venue && demoPresets.some((d) => d.name === rig.venue) && (
@@ -1871,6 +1893,8 @@ export default function RigVisualizer() {
             move={sceneMove}
             stagePlot={stagePlot.floor}
             focusTargets={focusTargets.markers}
+            scanLook={scanLook.model}
+            scanLookOpacity={scanLook.opacityRef}
           />
         </Canvas>
       </Box>
