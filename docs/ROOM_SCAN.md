@@ -628,6 +628,16 @@ USDZ reader, and an archive under any other name is read as a zip that holds
 a scan (slice 26). The answer's `format` is `obj`, `ply`, `glb`, `gltf`, `usda`,
 `usdc` or `roomplan`; for a zip it is the format of the model read out of it,
 `file` is the zip's name, and `assumptions` begins with which file that was.
+
+Or (slice 41) the files of one scan sent together, not zipped, each in the
+repeated field `files` (an `.obj`, its `.mtl` and its `.png` or `.jpg`). They
+are read as a zip of the same files would be: the same model order, the same
+200 MB in all, and the same 2,000-file limit (in practice the web server stops
+a form at 1,000 files first). Only `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg` and
+the scan endings above are kept; anything else is left alone and named in
+`assumptions`. `file` in the answer is then the model read. One file in
+`files` is read exactly as one in `file`, and `file` and `files` sent
+together count as one set. Sending neither is a 422.
 Query parameters:
 
 | Parameter | Values | Meaning |
@@ -1839,6 +1849,120 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 41 built
+
+Backlog #51. **A textured OBJ sent as its three loose files now gets the same
+textured room as the zip of them.** Polycam and Scaniverse often share a
+textured OBJ as the `.obj`, its `.mtl` and a JPG or PNG, not zipped. Before
+this, the upload took one file, so the `.mtl` and image could not be sent.
+
+- **The reader** (`services/room_scan/bundle.py`, `parse_files` and
+  `_Files`; `detect.read_scan_files`). The files sent go into a bundle of
+  the same kind as slice 26's zip, and are read by the zip's own loop
+  (`_read_bundle`). That gives the same model-choice order, the same `.mtl`
+  and `map_Kd` lookup (slice 40), the same 200 MB total and the same
+  2,000-file limit. Each file is known by its **name alone**. A browser sends
+  no folder, so a `map_Kd textures/wall.png` is found as `wall.png`, the
+  fallback slice 40 already had.
+  - **Kept**: `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg` and the model endings
+    (`.glb`, `.gltf`, `.usdz`, `.usdc`, `.usda`, `.usd`, `.ply`, `.json`).
+    **Left alone and named** in `assumptions`: anything else, hidden names
+    such as `.DS_Store`, and a `.zip` sent among several files. *"'notes.txt'
+    was sent with the scan and left alone: only .obj, .mtl, .png, .jpg, .jpeg
+    and the scan files listed are read."* A second file with the same name
+    (capitals aside) is left alone: *"'WALL.png' was sent twice; the first
+    was read."*
+  - **Where a file is missing**, the fallback is slice 40's and so is the
+    sentence, with the place named truly: *"The OBJ names 'hall.mtl', which is
+    not among the files sent; the room is drawn without its colours."* and
+    *"The texture 'textures/wall.png' the .mtl names is not among the files
+    sent; the room is drawn without it."* The mesh is then exactly the bare
+    OBJ's. A zip's sentences are unchanged, word for word.
+  - `assumptions` begins *"Read 'model.obj' from the files sent."*, and the
+    scan is named by its own file (`file` and `room_shell.scan.file` are
+    `model.obj`), there being no zip to name it by.
+  - **One file is read exactly as before.** `read_scan_files` sends a single
+    file to `read_scan_file`, so a bare OBJ still gathers no `vt` and a single
+    zip is still a zip.
+- **The endpoint** (`api/endpoints/room_scan.py`). `file` is unchanged. A
+  repeated `files` field takes several; `file` and `files` together count as
+  one set. They are read one after another against one 200 MB budget, and the
+  413 says *"The files sent are larger than 200 MB together"* (one file keeps
+  its old words). Sending nothing is a 422. The field is typed
+  `List[UploadFile]`, not `Optional[...]`: FastAPI 0.109 reads an optional
+  list of files as one file and refuses it.
+- **The dialog** (`RoomScanDialog.tsx`, `utils/roomScan.ts`,
+  `services/api.ts`). The chooser is `multiple` and also accepts `.mtl`,
+  `.png`, `.jpg` and `.jpeg`. Choosing several files shows their names and
+  total size (*"club.obj, club.mtl and wall.png (3.1 MB)"*). They are checked
+  one by one and against 200 MB together before anything is sent, and sent
+  together for the preview, again for each change of options, and again to
+  apply. **Choosing one file is as before**: it is held as a `File` and sent
+  in the `file` field (`roomScanFormData`).
+- **Nothing about DMX, Art-Net or fixture positions changes.** No new
+  dependency, no migration.
+
+**How to try it.** Start the backend and frontend as usual. In Polycam or
+Scaniverse, export the room as **OBJ** (textured) and save the files it
+shares: the `.obj`, the `.mtl` and the image. Open a rig, open Room Scan,
+click **Choose a scan file** and select all three together (Ctrl-click or
+Shift-click). The names show beside the button and the preview lists *"Read
+'….obj' from the files sent."*, with any note about a missing `.mtl` or
+image. Click **Store the room**, open the 3D view and switch **Scanned room**
+on: the walls carry the texture, as with the zip. `room_mesh_info` says
+`"textured": true`. With curl: `-F files=@room.obj -F files=@room.mtl -F
+files=@room.png`.
+
+- **Tests.** Backend: `tests/unit/test_room_scan_obj_multifile.py` (21).
+  - The loose files give the zip's vertices, faces, UVs and texture exactly,
+    and UVs flipped to glTF through the display copy. A seam keeps both
+    coordinates, and the image with the most triangles is chosen.
+  - The order sent does not matter, and a `.jpg` is kept.
+  - Fallbacks: a missing `.mtl` and a missing image, each with its sentence
+    and the bare OBJ's mesh. The zip's words are unchanged.
+  - One file in a list reads as before, one zip is still a zip, and an empty
+    list is refused.
+  - Ignored files are named, as is a zip among several, a folder in a name is
+    dropped, and a name sent twice reads the first.
+  - `.obj` is chosen over `.ply` with the note, and a set with no model is
+    refused naming the files.
+  - The byte and file limits are tested at their edge, and ignored files
+    count toward them.
+
+  `tests/integration/test_api_room_scan_multifile.py` (6):
+  - Preview and apply of OBJ+MTL+PNG over HTTP: the answer names
+    `hall.obj`, `notes.txt` is named as left alone, and
+    `room_mesh_info.textured` is true at 16 x 16. The served GLB equals the
+    zip path's point for point and UV for UV.
+  - A missing `.mtl` and a missing image, each with its sentence and no
+    texture.
+  - One file in `files` gives the same answer as in `file`, and
+    `file` + `files` together are one set.
+  - The 413 for files over the limit together; a 400 for a set with no
+    model; a 422 for nothing sent.
+
+  Frontend: `RoomScanDialogMultiFile.test.tsx` (5):
+  - the chooser is `multiple`;
+  - three files are sent as an array to preview and apply, with their names
+    shown;
+  - one file is sent as the `File` itself, shown as before;
+  - files over the limit together are refused unsent;
+  - `roomScanFormData` puts one file in `file` and several in `files`.
+
+  `roomScan.test.ts` (+2): `filesProblem` and `chosenFilesText`; the accept
+  list's expected endings are updated.
+- **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
+  tests/ -k "scan or room"` **1549 passed** (1522 after slice 40, plus the 27
+  new). Frontend: `npx tsc --noEmit -p .` shows only the 13 known baseline
+  errors, none in the Room Scan files. **`npx vitest run` needed approval in
+  this session and did not run: the frontend tests above have not been
+  run.** Nobody has sent a real Polycam or Scaniverse export's loose files
+  with it, or seen it in a browser.
+- **What is left.** A `.gltf` sent with its `.bin` loose is not read: `.bin`
+  is not on the kept list, so zip them, or export `.glb`. Over HTTP the web
+  server (Starlette 0.35) stops a form at 1,000 files, before the bundle's
+  2,000. Several texture atlases still show only the largest (slice 40).
+
 ## What slice 40 built
 
 Backlog #50. **A textured OBJ from Polycam or Scaniverse now shows its
@@ -1890,9 +2014,9 @@ texture in the 3D view.** Those apps share a textured OBJ as a zip of an
   `baseColorTexture`. `loadScannedRoom` already takes the material's `map`
   and `ScannedRoomMesh` draws it in sRGB, so **no frontend change** was
   needed.
-- **Only from a zip.** The upload route takes one file, and an OBJ sent alone
-  has no `.mtl` beside it, so it reads exactly as before (no notes, no
-  colours). Its `vt` lines and materials are not even gathered, so a bare
+- **Only from a zip** (slice 41 adds the same three files sent loose). An OBJ
+  sent alone has no `.mtl` beside it, so it reads exactly as before (no notes,
+  no colours). Its `vt` lines and materials are not even gathered, so a bare
   OBJ costs no more memory than before.
 - **Nothing about DMX, Art-Net or fixture positions changes.** No network
   call and no new dependency (numpy; Pillow only where it is installed).
