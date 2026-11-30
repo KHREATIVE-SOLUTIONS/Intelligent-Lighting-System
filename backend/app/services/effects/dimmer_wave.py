@@ -118,6 +118,16 @@ _GRID = 512
 # A run of the fit never plays more than this many frames of one curve.
 _MAX_SIM_FRAMES = 6000
 _EPS = 1e-9
+# A square or pulse reset is checked by playing each distinct phase through the
+# stage's rule; past this many it is refused instead (D6).
+RESET_SIM_MAX = 16
+
+
+def _count(values) -> Dict[float, int]:
+    out: Dict[float, int] = {}
+    for v in values:
+        out[v] = out.get(v, 0) + 1
+    return out
 
 
 def normalise_shape(shape: Optional[str]) -> str:
@@ -354,6 +364,77 @@ class WavePattern:
             self._fit_cache.clear()
         self._fit_cache[key] = ok
         return ok
+
+    def reset_fits(self, x_from: float, x_to: float, cycle_s: float, allowed: int, window: float,
+                   high: float, low: float, rig_size: int, headroom: float = 0.95) -> bool:
+        """May the wave jump from cycle position `x_from` to `x_to` (a phase reset, D6)?
+
+        Each side of the jump on its own is the wave `fits` passed; only the
+        join can add a flash.
+
+        * A smooth shape (sine, saw, ramp) never jumps up: a swell that snaps
+          is not a reset, it is a mistake. Every fixture must land no higher
+          than it was (a jump through the bottom reads exactly `low` on the
+          frame, as any bottom does), and the wave must be gentle enough that
+          its own rises need no flash at all, so landing early on a rise can
+          spend nothing.
+        * A square or pulse may switch on at the line: that is the restart. Its
+          spliced curve is played through the stage's own rule (`stage_passes`),
+          per distinct phase and for the group's share of the rig, as `fits`
+          plays the steady one. More than RESET_SIM_MAX distinct phases is
+          refused rather than timed: the reset waits for a line where it
+          costs nothing.
+        """
+        span = max(0.0, high - low)
+        if span < STAGE_FLASH_RISE or not self.ids:
+            return True
+        every = self.bottom_every
+        rises = False
+        for offset in set(self.offsets):
+            a, b = x_from - offset, x_to - offset
+            before = self.value(a) if a >= 0.0 else 0.0
+            if b < -_EPS:
+                after = 0.0
+            elif self.smooth and math.floor((b + _EPS) / every) > math.floor((max(a, 0.0) + _EPS) / every):
+                after = 0.0  # through the bottom
+            else:
+                after = self.value(max(0.0, b))
+            if span * (after - before) > HALF_BYTE:
+                rises = True
+                if self.smooth:
+                    return False
+        if self.smooth:
+            return self.fits(cycle_s * headroom, 0, window, high, low, rig_size)
+        if not rises:
+            return True
+        if allowed <= 0:
+            return False
+        phases = sorted({round(o % self.period, 6) for o in self.offsets})
+        if len(phases) > RESET_SIM_MAX:
+            return False
+        step_s = cycle_s * headroom
+        warm = window + 0.25
+        join = warm + 2.0 / ENGINE_FPS
+        seconds = join + window + step_s * self.period + 2.0 / ENGINE_FPS
+
+        def spliced(offset: float, start: float) -> Callable[[float], float]:
+            def curve(t: float) -> float:
+                t = t + start - join
+                u = (x_from + t / step_s if t < 0.0 else x_to + t / step_s) - offset
+                return 0.0 if u < 0.0 else span * self.value(u)
+            return curve
+
+        for start in (0.0, 0.5 / ENGINE_FPS):
+            for offset in phases:
+                if not stage_passes(spliced(offset, start), seconds, allowed, window, warm):
+                    return False
+            units = max(int(rig_size), len(self.ids), 1)
+            if span * len(self.ids) / units >= STAGE_FLASH_RISE:
+                curves = [(spliced(o, start), n) for o, n in _count(self.offsets).items()]
+                rig = lambda t, curves=curves: sum(c(t) * n for c, n in curves) / units  # noqa: E731
+                if not stage_passes(rig, seconds, allowed, window, warm):
+                    return False
+        return True
 
     def fit_multiplier(self, cycle_beats: float, bpm: float, allowed: int, window: float,
                        high: float = 1.0, low: float = 0.0, rig_size: int = 0,

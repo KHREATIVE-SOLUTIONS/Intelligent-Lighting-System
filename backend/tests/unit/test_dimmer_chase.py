@@ -21,10 +21,12 @@ def chase(**kw):
     return BumpSettings(**kw)
 
 
-def drive(fx, seconds, bpm, *, beats=0.3, flash_hz=2.0, rig_size=0, t0=0.0):
+def drive(fx, seconds, bpm, *, beats=0.3, flash_hz=2.0, rig_size=0, t0=0.0, offset=1):
     """Frame by frame on an integrating beat clock, as the engine's: beats += dt x bpm / 60.
 
     `bpm` may be a function of time. Returns [(t, beats, levels)] and the final beat count.
+    The bar starts on beat 1 (`offset`), so a chase started at 0.3 takes its
+    first step there, on the downbeat (D6).
     """
     frames = []
     for i in range(int(round(seconds * FPS))):
@@ -32,7 +34,7 @@ def drive(fx, seconds, bpm, *, beats=0.3, flash_hz=2.0, rig_size=0, t0=0.0):
         tempo = bpm(t) if callable(bpm) else bpm
         if i:
             beats += DT * tempo / 60.0
-        beat = BeatInput(audio_beats=beats, bpm=tempo, flash_hz=flash_hz, rig_size=rig_size)
+        beat = BeatInput(audio_beats=beats, bar_offset=offset, bpm=tempo, flash_hz=flash_hz, rig_size=rig_size)
         frames.append((t, beats, fx.render(beat, t)))
     return frames, beats
 
@@ -142,7 +144,7 @@ def test_with_fade_fixtures_reach_exactly_zero_after_the_fade_window():
 def test_the_first_step_lands_on_a_beat_and_the_group_is_black_before_it():
     fx = GroupDimmerEffects()
     fx.start("g", list("abc"), chase())
-    frames, _ = drive(fx, 2.0, bpm=120, beats=3.4)
+    frames, _ = drive(fx, 2.0, bpm=120, beats=3.4, offset=0)  # beat 4 is a downbeat
     for _, beats, levels in frames:
         if beats < 4.0 - 1e-6:
             assert set(levels.values()) == {0.0}
@@ -227,7 +229,7 @@ def test_step_position_is_continuous_across_a_bpm_change():
         t = i * DT
         if i:
             beats += DT * tempo(t) / 60.0
-        fx.render(BeatInput(audio_beats=beats, bpm=tempo(t)), t)
+        fx.render(BeatInput(audio_beats=beats, bar_offset=1, bpm=tempo(t)), t)
         rows.append((fx._groups["g"].chase.x, beats))
     real = [(x, b) for x, b in rows if x is not None and x >= 0]
     assert real[-1][1] > 15  # well past the change at 4 s (about beat 8)
@@ -250,7 +252,7 @@ def test_a_bpm_change_that_doubles_the_step_for_the_flash_limit_stays_continuous
         t = i * DT
         if i:
             beats += DT * tempo(t) / 60.0
-        fx.render(BeatInput(audio_beats=beats, bpm=tempo(t)), t)
+        fx.render(BeatInput(audio_beats=beats, bar_offset=1, bpm=tempo(t)), t)
         run = fx._groups["g"].chase
         rows.append((t, beats, run.x, run.clock.step_len, run.multiplier))
     multipliers = [m for *_, m in rows]

@@ -92,8 +92,8 @@ from typing import Deque, Dict, Hashable, Iterable, List, Optional, Sequence, Tu
 
 from . import live_dimmer
 from .dimmer_chase import (
-    BLOCKS_MAX, DIRECTIONS, PHASE_MAX_DEG, SPEEDS, WIDTH_MAX, WINGS_MAX,
-    ChaseClock, ChasePattern, normalise_direction, normalise_speed,
+    BLOCKS_MAX, DIRECTIONS, PHASE_MAX_DEG, RESET_BEATS, RESETS, SPEEDS, WIDTH_MAX, WINGS_MAX,
+    ChaseClock, ChasePattern, next_downbeat, normalise_direction, normalise_reset, normalise_speed,
 )
 from .dimmer_wave import (
     DUTY_DEFAULT, DUTY_MAX, DUTY_MIN, GROUPS_MAX, SHAPES, SPREAD_DEFAULT_DEG, SPREAD_MAX_DEG,
@@ -292,6 +292,10 @@ class BumpSettings:
     spread_deg: float = SPREAD_DEFAULT_DEG  # phase across the selection; 360 rolls the wave once
     duty: float = DUTY_DEFAULT  # pulse only: the lit part of the cycle
     groups: int = 0           # repeat the spread every this many slots; 0 is off
+    # D6 phase reset, chase and wave: none, bar or phrase (4 bars). None takes
+    # the default: phrase for a chase or wave, none for the bump and odd/even,
+    # whose hits are already counted from beat 1 of the bar.
+    reset: Optional[str] = None
 
     def cleaned(self) -> "BumpSettings":
         effect = str(self.effect or "beat_bump").strip().lower()
@@ -331,6 +335,7 @@ class BumpSettings:
             spread_deg=min(SPREAD_MAX_DEG, max(0.0, _finite(self.spread_deg, SPREAD_DEFAULT_DEG))),
             duty=min(DUTY_MAX, max(DUTY_MIN, _finite(self.duty, DUTY_DEFAULT))),
             groups=int(min(GROUPS_MAX, max(0, _finite(self.groups, 0.0)))),
+            reset=normalise_reset(self.reset, "phrase" if effect in ("chase", "wave") else "none"),
         )
 
     def chase_pattern(self, order: Sequence[Hashable]) -> ChasePattern:
@@ -445,8 +450,14 @@ class GroupBump:
     # wave: likewise its own pattern and cycle clock.
     wave: Optional[WaveRun] = None
     # A whole beat the effect starts on although it was started just after it
-    # (D5 lands a change on the bar line it has just crossed). None: the next.
+    # (D5 lands a change on the bar line it has just crossed). None: the next
+    # downbeat (D6).
     start_beat: Optional[float] = None
+    # D6: before the first hit, the downbeat it waits for and the bar offset
+    # that downbeat was read with.
+    awaiting_first: bool = True
+    first_beat: Optional[float] = None
+    first_offset: int = 0
 
 
 class GroupDimmerEffects:
@@ -574,16 +585,32 @@ class GroupDimmerEffects:
                 # that beat still gets its hit.
                 bump.last_index = int(start) - 1
                 bump.start_beat = None
+                bump.awaiting_first = False
                 index = max(index, int(start))
+            if bump.awaiting_first and (bump.first_beat is None or (
+                    offset != bump.first_offset and position < bump.first_beat - 1e-6)):
+                # D6: the first hit waits for beat 1 of a bar (again, if the
+                # bar line moves before it comes).
+                bump.first_beat = next_downbeat(position, offset)
+                bump.first_offset = offset
             if bump.last_index is None:
+                # A start exactly on its downbeat hits on that frame; after a
+                # source switch the new source counts from where it is.
+                on_first = bump.awaiting_first and bump.first_beat is not None \
+                    and abs(position - bump.first_beat) <= 1e-6
+                bump.last_index = int(bump.first_beat) - 1 if on_first else index
+            if index > bump.last_index:
                 bump.last_index = index
-            elif index > bump.last_index:
-                bump.last_index = index
+                if bump.awaiting_first and bump.first_beat is not None:
+                    if index < bump.first_beat - 1e-6:
+                        index = None  # not yet: no hit before the first downbeat
+                    else:
+                        bump.awaiting_first = False
                 # Beat 1 of the bar is `offset`. Every stride divides into
                 # the bar or is whole bars, and a downbeat stride is always a
                 # multiple of four, so one test covers both modes.
                 stride = bump.stride
-                if stride is not None and (index - offset) % stride == 0:
+                if index is not None and stride is not None and (index - offset) % stride == 0:
                     allowed, window = flash_allowance(min(beat.flash_hz, live_dimmer.MAX_CYCLES_PER_S))
                     recent = sum(1 for t in bump.hits if t > now - window)
                     if recent < allowed:
@@ -629,7 +656,7 @@ class GroupDimmerEffects:
         """Advance a chase one frame. Returns its fixtures' levels."""
         run = bump.chase
         settings = bump.settings
-        source, position, _offset = self._beat_position(bump, beat, now)
+        source, position, offset = self._beat_position(bump, beat, now)
         bump.source = source
         bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
         multiplier = self._chase_multiplier(run, settings, bpm, beat)
@@ -638,7 +665,17 @@ class GroupDimmerEffects:
         if multiplier is None:
             # No step length fits the flash budget: hold the group at low.
             position = None
-        x, crossed = run.clock.position(position, source, wanted)
+        pattern = run.pattern
+
+        def reset_ok(x_from: float, x_to: int) -> bool:
+            allowed, window = flash_allowance(min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)),
+                                                  live_dimmer.MAX_CYCLES_PER_S))
+            return pattern.reset_fits(x_from, x_to, wanted * 60.0 / bpm, allowed, window, settings.level,
+                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+
+        x, crossed = run.clock.position(position, source, wanted, bar_offset=offset,
+                                        reset_beats=RESET_BEATS[settings.reset], lap=pattern.period,
+                                        reset_ok=reset_ok)
         if crossed and run.pending is not None:
             run.pattern, run.pending = run.pending, None
         run.x = x
@@ -667,7 +704,7 @@ class GroupDimmerEffects:
         """Advance a wave one frame. Returns its fixtures' levels."""
         run = bump.wave
         settings = bump.settings
-        source, position, _offset = self._beat_position(bump, beat, now)
+        source, position, offset = self._beat_position(bump, beat, now)
         bump.source = source
         bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
         multiplier = self._wave_multiplier(run, settings, bpm, beat)
@@ -676,7 +713,17 @@ class GroupDimmerEffects:
         if multiplier is None:
             # No cycle length fits the flash budget: hold the group at low.
             position = None
-        x, crossed = run.clock.position(position, source, wanted)
+        pattern = run.pattern
+
+        def reset_ok(x_from: float, x_to: int) -> bool:
+            allowed, window = flash_allowance(min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)),
+                                                  live_dimmer.MAX_CYCLES_PER_S))
+            return pattern.reset_fits(x_from, x_to, wanted * 60.0 / bpm, allowed, window, settings.level,
+                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+
+        x, crossed = run.clock.position(position, source, wanted, bar_offset=offset,
+                                        reset_beats=RESET_BEATS[settings.reset], lap=pattern.period,
+                                        reset_ok=reset_ok)
         x_prev = run.x
         if crossed and run.pending is not None:
             run.pattern, run.pending = run.pending, None
@@ -719,6 +766,8 @@ class GroupDimmerEffects:
                     "stride_beats": bump.stride,
                     "hits": bump.hit_count,
                     "skipped_for_flash_limit": bump.skipped_for_limit,
+                    # D6: the downbeat the first hit is waiting for, until it lands.
+                    "first_step_beat": bump.first_beat if bump.awaiting_first else None,
                     **({"sides": {
                         "a": [str(fid) for fid in bump.order if bump.sides.get(fid) == SIDE_A],
                         "b": [str(fid) for fid in bump.order if bump.sides.get(fid) == SIDE_B],
@@ -736,6 +785,7 @@ class GroupDimmerEffects:
             "shapes": list(SHAPES),
             "wave_speeds": list(WAVE_SPEEDS),
             "wave_directions": list(WAVE_DIRECTIONS),
+            "reset_modes": list(RESETS),
         }
 
     @staticmethod
@@ -753,6 +803,19 @@ class GroupDimmerEffects:
             "cycle": int(math.floor(x + 1e-9)) if x is not None and x >= 0 else None,
             "cycle_beats_in_use": run.clock.step_len if x is not None else None,
             "flash_limit_multiplier": run.multiplier,
+            **GroupDimmerEffects._reset_status(bump, run.clock, pattern.period),
+        }
+
+    @staticmethod
+    def _reset_status(bump: GroupBump, clock: ChaseClock, lap: int) -> Dict:
+        """D6: the phase reset in use, how often it has landed, and how often the flash limit refused it."""
+        reset_beats = RESET_BEATS[bump.settings.reset]
+        return {
+            "reset_every_beats": clock.reset_interval(reset_beats, lap) if reset_beats and clock.step_len else reset_beats,
+            "resets": clock.resets,
+            "resets_skipped_for_flash_limit": clock.resets_skipped,
+            "last_reset_beat": clock.last_reset_beat,
+            "first_step_beat": clock.anchor_beat if clock.awaiting_first else None,
         }
 
     @staticmethod
@@ -773,4 +836,5 @@ class GroupDimmerEffects:
             "step_beats_in_use": step_len if x is not None else None,
             "flash_limit_multiplier": run.multiplier,
             "lit": [str(fid) for fid in pattern.lit_at(x)],
+            **GroupDimmerEffects._reset_status(bump, run.clock, pattern.period),
         }

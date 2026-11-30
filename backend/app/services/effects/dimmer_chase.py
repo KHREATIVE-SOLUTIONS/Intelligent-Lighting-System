@@ -78,7 +78,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Dict, Hashable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 
 DIRECTIONS = ("forward", "reverse", "bounce", "centre_out", "random")
 _DIRECTION_ALIASES = {
@@ -348,6 +348,63 @@ class ChasePattern:
         min_net = max(1, int(math.ceil(FLASH_RISE * units / rise - _EPS)))
         return self.rig_span(allowed, min_net) * step_s * headroom >= window - _EPS
 
+    def reset_fits(self, x_from: float, x_to: float, step_s: float, allowed: int, window: float,
+                   high: float, low: float, rig_size: int, headroom: float) -> bool:
+        """Would jumping from step position `x_from` to `x_to` stay inside the flash budget? (D6)
+
+        A phase reset splices two runs of the chase together: the steps up to
+        `x_from`, then the steps from `x_to`. Each run alone is what `fits`
+        passed, so only the splice can add a flash: a fixture that lights
+        again sooner than a lap would have let it. This is `fits`' own test
+        (no fixture, and not the rig, has `allowed + 1` rises inside
+        `window`, with the same headroom), applied to the rises of the
+        spliced run within reach of the jump.
+        """
+        rise = max(0.0, high - low)
+        if self.fade > 0.0 and step_s > 0.0:
+            rise *= min(1.0, STAGE_FLASH_WINDOW_S / (self.fade * step_s))
+        if rise < FLASH_RISE:
+            return True
+        if allowed <= 0 or step_s <= 0.0 or not self.ids:
+            return False
+        reach = int(math.ceil(window / (step_s * headroom))) + 2
+        units = max(int(rig_size), len(self.ids), 1)
+        min_net = max(1, int(math.ceil(FLASH_RISE * units / rise - _EPS)))
+        need = window / (step_s * headroom) - _EPS  # in steps
+        net: Dict[float, int] = {}
+        for f, offset in enumerate(self.offsets):
+            a = x_from - offset
+            b = x_to - offset
+            rises: List[float] = []
+
+            def edge(t: float, now_lit: bool, was_lit: bool) -> None:
+                if now_lit == was_lit:
+                    return
+                if now_lit:
+                    rises.append(t)
+                key = round(t, 6)
+                net[key] = net.get(key, 0) + (1 if now_lit else -1)
+
+            # Before the jump: step boundaries u = k, at k - a (< 0).
+            for k in range(int(math.floor(a - reach)), int(math.ceil(a - _EPS))):
+                edge(k - a, self.lit(f, k), self.lit(f, k - 1))
+            # The jump itself.
+            before = self.lit(f, int(math.floor(a - 1e-6)))
+            after = self.lit(f, int(math.floor(b + _EPS)))
+            edge(0.0, after, before)
+            # After it: step boundaries u = k > b, at k - b.
+            for k in range(int(math.floor(b + _EPS)) + 1, int(math.floor(b + reach)) + 1):
+                edge(k - b, self.lit(f, k), self.lit(f, k - 1))
+            if len(rises) > allowed:
+                for i in range(len(rises) - allowed):
+                    if rises[i + allowed] - rises[i] < need:
+                        return False
+        flashes = sorted(t for t, n in net.items() if n >= min_net)
+        for i in range(len(flashes) - allowed):
+            if flashes[i + allowed] - flashes[i] < need:
+                return False
+        return True
+
     def fit_multiplier(self, speed_beats: float, bpm: float, allowed: int, window: float,
                        high: float = 1.0, low: float = 0.0, rig_size: int = 0,
                        headroom: float = 0.95) -> Optional[int]:
@@ -361,16 +418,44 @@ class ChasePattern:
         return None
 
 
+RESETS = ("none", "bar", "phrase")
+_RESET_ALIASES = {"off": "none", "no": "none", "bars": "bar", "phrases": "phrase"}
+# Beats between the lines a reset may land on: a bar, and a phrase of four bars.
+RESET_BEATS = {"none": None, "bar": 4.0, "phrase": 16.0}
+BEATS_PER_BAR = 4
+
+
+def normalise_reset(reset: Optional[str], default: str = "phrase") -> str:
+    key = str(reset or default).strip().lower()
+    key = _RESET_ALIASES.get(key, key)
+    if key not in RESETS:
+        raise ValueError(f"unknown phase reset {reset!r}; expected one of {', '.join(RESETS)}")
+    return key
+
+
+def next_downbeat(beats: float, bar_offset: int = 0) -> float:
+    """The first beat 1 of a bar at or after `beats` (a float's width early counts)."""
+    bars = math.ceil((beats - 1e-6 - bar_offset) / BEATS_PER_BAR)
+    return float(bars * BEATS_PER_BAR + bar_offset)
+
+
 class ChaseClock:
     """Turns the beat clock into a chase step position that never jumps.
 
     Position is `anchor_step + (beats - anchor_beat) / step_len`. The first
-    step starts on the first whole beat after the chase starts. A new step length
+    step starts on the next downbeat (beat 1 of a bar) after the chase starts
+    (D6), or on an explicit `start_beat`. A new step length
     (a different speed, or the flash fit doubling it) is taken only on a step
     boundary that also lies on the new length's grid, so steps stay on the beat.
     The position never runs backwards. A beat source switch or a clock reset
     re-anchors: the current step holds and the next one starts on the next whole
     beat of the new clock.
+
+    Phase reset (D6): on a bar or phrase line, a run whose lap does not start
+    there jumps forward to the start of its next lap, so the chase or wave
+    begins again with the music. Forward only, so the step count still never
+    goes back. The caller's `reset_ok` vets each jump against the flash budget;
+    a jump it refuses is skipped and the next line tries again.
     """
 
     HOLD = 1e-6
@@ -394,6 +479,15 @@ class ChaseClock:
         # The step the run starts on. A chase `width` wide is full from step
         # `width - 1`; D5 starts there so a change lands with every head lit.
         self.start_step = 0
+        # D6: the first step waits for beat 1 of a bar. Set to False for the
+        # first whole beat instead.
+        self.quantize_start = True
+        # Waiting for the first step, and the bar offset its anchor was read with.
+        self.awaiting_first = False
+        self.first_offset = 0
+        self.resets = 0
+        self.resets_skipped = 0
+        self.last_reset_beat: Optional[float] = None
 
     def _anchor(self, beats: float, step: int, step_len: float) -> None:
         self.anchor_beat = float(math.ceil(beats - 1e-6))
@@ -401,12 +495,28 @@ class ChaseClock:
         self.anchor_step = step
         self.step_len = step_len
 
-    def position(self, beats: Optional[float], source: Optional[str], wanted_len: Optional[float]
+    def _anchor_first(self, beats: float, bar_offset: int) -> None:
+        if self.quantize_start:
+            self.anchor_beat = self.origin = next_downbeat(beats, bar_offset)
+        self.first_offset = bar_offset
+        self.awaiting_first = True
+
+    def position(self, beats: Optional[float], source: Optional[str], wanted_len: Optional[float],
+                 bar_offset: int = 0, reset_beats: Optional[float] = None, lap: int = 1,
+                 reset_ok: Optional[Callable[[float, int], bool]] = None,
                  ) -> Tuple[Optional[float], bool]:
-        """(step position or None, whether a step boundary was crossed this frame)."""
+        """(step position or None, whether a step boundary was crossed this frame).
+
+        `bar_offset`: the beat index that is beat 1, mod 4. `reset_beats`: the
+        bar (4) or phrase (16) lines to reset on, or None. `lap`: steps before
+        the run repeats. `reset_ok(x_from, x_to)`: may the run jump so?
+        """
         if beats is None or wanted_len is None or not math.isfinite(beats):
             self.source = None  # the next beat re-anchors
             return None, False
+        bar_offset = int(bar_offset) % BEATS_PER_BAR
+        last_beats = self.last_beats
+        reanchored = False
         if self.anchor_beat is None:
             self._anchor(beats, max(0, int(self.start_step)), wanted_len)
             # Dark until the first step, as a run from step 0 is.
@@ -415,6 +525,12 @@ class ChaseClock:
             if start is not None and -1e-6 <= beats - start < 1.0:
                 # Started just after its beat: the grid begins on that beat.
                 self.anchor_beat = self.origin = float(start)
+            else:
+                self._anchor_first(beats, bar_offset)
+            reanchored = True
+        elif self.awaiting_first and bar_offset != self.first_offset and beats < self.anchor_beat - 1e-6:
+            # The bar line moved before the first step: wait for the new beat 1.
+            self._anchor_first(beats, bar_offset)
         elif self.source is None:
             # Back from a gap with no beat, when the group was held dark: stay
             # dark and carry on with the next step on the next whole beat.
@@ -428,6 +544,9 @@ class ChaseClock:
             step = int(math.floor(self.last_x + _EPS)) + 1 if self.last_x is not None and self.last_x >= 0 \
                 else self.anchor_step
             self._anchor(beats, step, wanted_len)
+            reanchored = True
+            if self.awaiting_first:
+                self._anchor_first(beats, bar_offset)
         self.source = source
         self.last_beats = beats
 
@@ -442,6 +561,13 @@ class ChaseClock:
                 self.anchor_beat, self.anchor_step, self.step_len = boundary, k, wanted_len
                 x = self.anchor_step + (beats - self.anchor_beat) / self.step_len
 
+        if reset_beats and not reanchored and last_beats is not None and self.last_x is not None \
+                and x >= self.anchor_step and abs(wanted_len - self.step_len) <= _EPS:
+            jumped = self._phase_reset(beats, last_beats, bar_offset, float(reset_beats), max(1, int(lap)),
+                                       reset_ok)
+            if jumped is not None:
+                x, crossed = jumped, True
+
         if x < self.anchor_step - _EPS:
             # Waiting for the anchor beat: before the first step, and after a
             # gap with no beat, everything is off; after a clock reset or a
@@ -453,7 +579,41 @@ class ChaseClock:
             x = self.anchor_step - self.HOLD
         else:
             self.dark_until_anchor = False
+            self.awaiting_first = False
         if self.last_x is not None and x < self.last_x:
             x = self.last_x
         self.last_x = x
         return x, crossed
+
+    def reset_interval(self, reset_beats: float, lap: int) -> float:
+        """Beats between the lines a run resets on: the bar or phrase, doubled
+        until a whole lap fits, so a long cycle is never cut short every line."""
+        interval = float(reset_beats)
+        lap_beats = lap * float(self.step_len or 1.0)
+        while interval < lap_beats - 1e-9 and interval < 4096.0:
+            interval *= 2.0
+        return interval
+
+    def _phase_reset(self, beats: float, last_beats: float, bar_offset: int, reset_beats: float, lap: int,
+                     reset_ok: Optional[Callable[[float, int], bool]]) -> Optional[float]:
+        """The position after a reset on a line crossed this frame, or None for no jump."""
+        interval = self.reset_interval(reset_beats, lap)
+        line = bar_offset + interval * math.floor((beats - bar_offset) / interval + 1e-9)
+        if not (last_beats < line - 1e-9 and line <= beats + 1e-9) or line < self.anchor_beat - 1e-9:
+            return None
+        x_line = self.anchor_step + (line - self.anchor_beat) / self.step_len
+        # Laps count from the step the run started on (a D5 chase starts full,
+        # `width - 1` steps in), so a reset lands on the look it started with.
+        first = max(0, int(self.start_step))
+        nearest = round(x_line)
+        if abs(x_line - nearest) < 1e-6 and (int(nearest) - first) % lap == 0:
+            return None  # already starting a lap on the line
+        target = first + ((int(math.floor(x_line + _EPS)) - first) // lap + 1) * lap
+        if reset_ok is not None and not reset_ok(x_line, target):
+            self.resets_skipped += 1
+            return None
+        self.anchor_beat = self.origin = float(line)
+        self.anchor_step = target
+        self.resets += 1
+        self.last_reset_beat = float(line)
+        return self.anchor_step + (beats - self.anchor_beat) / self.step_len

@@ -86,8 +86,9 @@ def test_downbeat_only_fires_only_on_beat_one_of_four():
         fired = [int(beats + 1e-9) for t, beats, lv in frames if lv["a"] == 1.0]
         assert len(fired) >= 4
         assert all((b - offset) % 4 == 0 for b in fired), (offset, fired)
-        # and every downbeat after the first frame fired
-        downbeats = {b for b in range(1, 24) if (b - offset) % 4 == 0}
+        # and every downbeat fired, including beat 0 when the start lands
+        # exactly on it (D6: a start lights from its downbeat's frame)
+        downbeats = {b for b in range(0, 24) if (b - offset) % 4 == 0}
         assert set(fired) == downbeats
 
 
