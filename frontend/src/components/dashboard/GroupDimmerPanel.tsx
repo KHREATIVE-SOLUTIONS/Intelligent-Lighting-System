@@ -161,7 +161,11 @@ export default function GroupDimmerPanel() {
         <Box component="div" data-testid="group-dimmer-active">
           <Typography variant="body2">
             Active: {runningName} on <b>{running.group}</b>, {running.decay_ms} ms decay
-            {running.sides ? ', A on beats 1 and 3, B on 2 and 4' : ''}
+            {running.sides
+              ? (running.stride_beats ?? 1) <= 1 && !running.downbeat_only
+                ? ', A on beats 1 and 3, B on 2 and 4'
+                : `, A and B swap every ${running.stride_beats ?? 4} beats`
+              : ''}
             {running.downbeat_only ? ', downbeats only' : ''}
             {running.stride_beats && running.stride_beats > (running.downbeat_only ? 4 : 1)
               ? `, every ${running.stride_beats} beats (flash limit)`

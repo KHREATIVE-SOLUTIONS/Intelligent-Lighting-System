@@ -117,7 +117,8 @@ higher level. Swapping the live rig stops every group effect.
 
 **D2 in one line:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Odd / even**,
 pick a Split, and press **Start odd/even**. With music playing, side A flashes on beats 1 and 3,
-side B on beats 2 and 4, and the side not hitting is fully black.
+side B on beats 2 and 4, and the side not hitting is fully black. Above about 98 BPM the flash
+limit makes the sides swap every second beat (A on 1, B on 3), and the card says so.
 
 **D1 beat bump:**
 

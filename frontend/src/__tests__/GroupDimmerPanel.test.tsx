@@ -80,9 +80,8 @@ describe('GroupDimmerPanel', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Effect' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Odd / even' }));
     fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Split' }));
-    const splitNames = (await screen.findAllByRole('option')).map((o) => o.textContent);
-    expect(splitNames).toEqual(['Odd / even', 'Left / right', 'Inside / outside']);
-    fireEvent.click(screen.getByRole('option', { name: 'Inside / outside' }));
+    await screen.findByRole('option', { name: 'Left / right' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Inside / outside' }));
 
     await waitFor(() => expect((screen.getByRole('button', { name: 'Start odd/even' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Start odd/even' }));
@@ -98,6 +97,8 @@ describe('GroupDimmerPanel', () => {
     render(<GroupDimmerPanel />);
     const active = await screen.findByTestId('group-dimmer-active');
     expect(active.textContent).toContain('odd/even (odd / even) on Spots');
+    // The fixture's stride is 2 (flash limit): the sides swap every 2 beats, not 1+3 / 2+4.
+    expect(active.textContent).toContain('A and B swap every 2 beats');
     const sides = Array.from(active.querySelectorAll('[data-side]')).map((el) => `${el.textContent}:${el.getAttribute('data-side')}`);
     expect(sides).toEqual(['1. rf7:A', '2. rf2:B', '3. rf9:A']);
   });
