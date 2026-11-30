@@ -39,6 +39,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
+from . import group_dimmer
 from . import live_library
 from . import live_looks
 from . import live_moves
@@ -631,6 +632,10 @@ class EffectsEngine:
         # The beat clock as the dimmer shapes see it: it never runs a beam
         # faster than live_dimmer.MAX_CYCLES_PER_S, whatever the tempo does.
         self._rebuild_dimmer_clock = live_dimmer.PhaseClock()
+        # Operator-run dimmer effects on a group (D1 beat bump; group_dimmer).
+        # Off until started, and then they own their group's intensity on the
+        # last step before the frame goes out.
+        self.group_dimmers = group_dimmer.GroupDimmerEffects()
         # The running look's strobe mode; the rate it named for the drop
         # strobe, held for one strobe window; and which window that was.
         self._rebuild_strobe_mode: str = "none"
@@ -2588,6 +2593,49 @@ class EffectsEngine:
             # treated as light, so a failure here errs towards dark.
             logger.exception("Could not sync the output stage")
 
+    def group_dimmer_beat(self) -> group_dimmer.BeatInput:
+        """The beat as the group dimmer effects see it on this frame.
+
+        The beat clock counts only while audio is actually arriving; without
+        it the effects fall back to a tapped tempo, or hold their floor.
+        """
+        age = self.audio_age
+        audio_ok = age is not None and age < self.AUDIO_STALE_S and not self._audio_lost
+        period = self._clock_period if 0.02 < self._clock_period < 4.0 else 60.0 / 128.0
+        allowed, cap = self.flash_policy()
+        return group_dimmer.BeatInput(
+            audio_beats=float(self._clock_beats) if audio_ok else None,
+            bar_offset=int(self._clock_bar_offset),
+            bpm=60.0 / period,
+            flash_hz=group_dimmer.stage_flash_hz(allowed, cap),
+            rig_size=len(self.fixtures.fixtures),
+        )
+
+    def _apply_group_dimmers(self) -> None:
+        """Hand each running group dimmer effect its fixtures' intensity.
+
+        The last step before the frame is emitted, after the ambient hold and
+        the idle look (both lift dimmers), so the effect's black is exactly 0.
+        The audience cap still applies; the grand master, blackout and flash
+        limit are the output stage's, downstream of this.
+        """
+        fx = self.group_dimmers
+        if not fx.active:
+            return
+        levels = fx.render(self.group_dimmer_beat(), float(self.time))
+        if not levels:
+            return
+        cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
+        fixtures = self.fixtures.fixtures
+        for fid, level in levels.items():
+            fixture = fixtures.get(fid)
+            if fixture is not None:
+                fixture.dimmer = min(cap, max(0.0, level))
+        for row in self._fixture_state_snapshot or ():
+            fixture = fixtures.get(row.get('id'))
+            if fixture is not None and row.get('id') in levels:
+                row['dimmer'] = fixture.dimmer
+
     def _emit_dmx(self):
         """Send one DMX frame per universe that currently holds fixtures."""
         self._sync_output_stage()
@@ -2640,6 +2688,9 @@ class EffectsEngine:
             self._emitted_universes.discard(universe)
 
         self.fixtures = manager
+        # A group effect names fixtures by id, and a new rig's "rf12" may be a
+        # different head: the operator starts it again on the new rig.
+        self.group_dimmers.clear()
 
         self._mib_states.clear()
         self._fixture_state_snapshot = []
@@ -3446,6 +3497,7 @@ class EffectsEngine:
             self._update_fixtures_rebuild(delta_time)
             self._apply_ambient_hold(delta_time)
             self._apply_idle_look(delta_time)
+            self._apply_group_dimmers()
             self._emit_dmx()
             return
 
@@ -3601,6 +3653,7 @@ class EffectsEngine:
         # Generate DMX frame
         self._update_fixtures(delta_time)
         self._apply_idle_look(delta_time)
+        self._apply_group_dimmers()
 
         # Output DMX
         self._emit_dmx()

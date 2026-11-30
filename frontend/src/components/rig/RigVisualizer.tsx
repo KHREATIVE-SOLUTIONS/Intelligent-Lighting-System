@@ -32,6 +32,7 @@ import { createBeatClock, ingestAnalysis } from './previs/beatClock';
 import type { BeatClock } from './previs/beatClock';
 import { beamMouth, beamTube, createBeamMaterial, shapeBeam } from './previs/beamShape';
 import { buildBeamProfile, buildChannelMap, createBeamState, isPositionUnconfirmed, readBeamState } from './previs/beamState';
+import { followIntensity } from './previs/intensityFollow';
 import { beamDirection, beamLanding, hangBeam } from './previs/beamThrow';
 import type { BeamRoom, BeamSurface, BeamVector } from './previs/beamThrow';
 import { ClubRoom } from './previs/ClubRoom';
@@ -339,7 +340,8 @@ const Fixture3D = memo(function Fixture3D({
     // Smooth interpolation
     const s = smoothed.current;
     const lerp = Math.min(1, stableDelta * 15);
-    s.intensity += (rawDimmer - s.intensity) * lerp;
+    // Rises and zero are taken as sent; only falls are eased (previs/intensityFollow).
+    s.intensity = followIntensity(s.intensity, rawDimmer, lerp);
     s.r += (beam.r - s.r) * lerp;
     s.g += (beam.g - s.g) * lerp;
     s.b += (beam.b - s.b) * lerp;

@@ -1,0 +1,434 @@
+"""
+Intensity chases through the selection order (D3)
+=================================================
+
+The pattern half of the group dimmer's ``chase`` effect: which fixtures are
+lit at a given step position, and how fast the chase may step before the
+output stage's flash limit would start slowing it. Nothing here keeps time or
+touches the engine; `group_dimmer` owns the beat clock and calls in here.
+
+Slots
+-----
+The chase walks the group's ordered list (from `selection_order`: the order
+the operator selected the fixtures in, or the group's stored order, never id
+or DMX address). Two settings turn that list into *slots*, the things that
+light one at a time:
+
+* ``blocks``  adjacent fixtures that act as one: blocks 2 on 1-2-3-4-5-6
+              gives the slots (1 2) (3 4) (5 6).
+* ``wings``   the list is cut into this many equal parts that run together,
+              every second one mirrored, MA style. Wings 2 on 1..8 gives the
+              slots (1 8) (2 7) (3 6) (4 5): a forward chase runs from both
+              ends to the middle.
+
+Blocks are formed first, then the blocks are split into wings.
+
+Directions
+----------
+The *head* is the slot (or slots) that lights on a step:
+
+* ``forward``     slot 1, 2, ... N, then 1 again.
+* ``reverse``     N ... 1.
+* ``bounce``      1 ... N ... 2, so neither end lights twice in a row.
+* ``centre_out``  the middle slot (or middle pair), then the pair around it,
+                  and so on to the ends. Each step lights a ring.
+* ``random``      a fixed permutation of the slots from `seed`, repeated
+                  every lap. The same seed and selection always give the same
+                  chase, and because it repeats, its flash spacing is known.
+
+``width`` is how many steps a slot stays lit, so how many heads are on at
+once (width 2 on a forward chase: 1+2, 2+3, 3+4...). It is clamped to the
+lap length; at the full lap every slot is lit all the time.
+
+Levels
+------
+A fixture is lit on step `k` when any of the last `width` heads lit its slot.
+A lit fixture reads ``high``, an unlit one ``low`` (default 0.0, so the rest of
+the group is exactly black). ``fade`` is the fraction of a step a change takes:
+0 snaps, 0.5 crossfades over the first half of the step. A fixture that turns
+on ramps up over that fraction while the one turning off ramps down over the
+same time, and once the fraction is over the fixture reads exactly ``low``,
+from an explicit branch, not from a ramp that gets close.
+
+``phase_deg`` delays each slot by that much of a step behind the slot before
+it (slot 1 is never delayed, so the first step still lands on the beat).
+
+The flash limit
+---------------
+The output stage counts a rise of 0.18 of full or more within 100 ms as a flash. It
+allows `floor(hz)` of those per slot, per fixture and per rig in any 1.1 s,
+and slows any rise over that budget into a fade. A chase step is not a
+whole-group flash: in a snap chase of steady width, one fixture goes dark in
+the same frame the next one lights, so the rig's mean light does not move and
+the rig limit never sees it. Each fixture does flash once per lap, though,
+and that is the limit a fast chase on a short list runs into. Where the lit
+count does change from step to step (centre-out rings of different sizes,
+uneven wings, a phase offset), the group's own swing in the rig's mean light
+is counted too, against the rig size the engine reports.
+
+`fit_multiplier` finds the smallest of x1, x2, x4... on the chosen speed at
+which no fixture, and not the rig, has more rises in any window than the stage
+allows. It does this as D1 does for the bump: the chase slows down by doubling
+and stays on the beat grid, and is never slowed into a smear by the stage. A
+fade slow enough that the stage does not count it as a flash needs no slowing.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Dict, Hashable, List, Optional, Sequence, Tuple
+
+DIRECTIONS = ("forward", "reverse", "bounce", "centre_out", "random")
+_DIRECTION_ALIASES = {
+    "center_out": "centre_out", "centre-out": "centre_out", "center-out": "centre_out",
+    "backward": "reverse", "backwards": "reverse", "ping_pong": "bounce", "pingpong": "bounce",
+    "ping-pong": "bounce", "shuffle": "random",
+}
+# Beats per step. Always tied to the beat, never a fixed rate in Hz.
+SPEEDS = (0.25, 0.5, 1.0, 2.0, 4.0)
+WIDTH_MAX = 64
+BLOCKS_MAX = 64
+WINGS_MAX = 16
+PHASE_MAX_DEG = 360.0
+
+# The stage's flash test (services/dmx/output_stage.py): FLASH_FREE_RISE 0.18
+# in FLASH_WINDOW_S. A little under, so a rise near the line counts.
+FLASH_RISE = 0.15
+STAGE_FLASH_WINDOW_S = 0.100
+MULTIPLIER_MAX = 64
+
+_EPS = 1e-9
+
+
+def normalise_direction(direction: Optional[str]) -> str:
+    key = str(direction or "forward").strip().lower()
+    key = _DIRECTION_ALIASES.get(key, key)
+    if key not in DIRECTIONS:
+        raise ValueError(f"unknown chase direction {direction!r}; expected one of {', '.join(DIRECTIONS)}")
+    return key
+
+
+def normalise_speed(speed) -> float:
+    """Beats per step, one of SPEEDS. Takes 0.25 or "1/4"."""
+    try:
+        if isinstance(speed, str) and "/" in speed:
+            top, bottom = speed.split("/", 1)
+            value = float(top) / float(bottom)
+        else:
+            value = float(speed)
+    except (TypeError, ValueError, ZeroDivisionError):
+        value = float("nan")
+    for allowed in SPEEDS:
+        if abs(value - allowed) < 1e-6:
+            return allowed
+    raise ValueError(f"chase speed {speed!r} is not one of {', '.join(str(s) for s in SPEEDS)} beats per step")
+
+
+def build_slots(order: Sequence[Hashable], blocks: int = 1, wings: int = 1) -> List[Tuple[Hashable, ...]]:
+    """The ordered fixtures grouped into blocks, then mirrored into wings. One tuple per slot."""
+    ids = list(order)
+    if not ids:
+        return []
+    blocks = max(1, min(int(blocks), len(ids)))
+    units = [tuple(ids[i:i + blocks]) for i in range(0, len(ids), blocks)]
+    wings = max(1, min(int(wings), len(units)))
+    # Equal parts as near as can be: the earlier wings take the spare units.
+    size, spare = divmod(len(units), wings)
+    parts, start = [], 0
+    for w in range(wings):
+        end = start + size + (1 if w < spare else 0)
+        part, start = units[start:end], end
+        parts.append(part[::-1] if w % 2 else part)  # every second wing mirrored
+    slots = []
+    for k in range(max(len(p) for p in parts)):
+        slot: Tuple[Hashable, ...] = ()
+        for part in parts:
+            if k < len(part):
+                slot += part[k]
+        slots.append(slot)
+    return slots
+
+
+def head_sequence(direction: str, n_slots: int, seed: int = 0) -> List[Tuple[int, ...]]:
+    """One lap of heads: the slot indices lit on each step."""
+    n = int(n_slots)
+    if n <= 0:
+        return []
+    if direction == "reverse":
+        return [(k,) for k in reversed(range(n))]
+    if direction == "bounce":
+        if n <= 2:
+            return [(k,) for k in range(n)]
+        return [(k,) for k in range(n)] + [(k,) for k in range(n - 2, 0, -1)]
+    if direction == "centre_out":
+        middle = (n - 1) / 2.0
+        rings: Dict[int, List[int]] = {}
+        for k in range(n):
+            rings.setdefault(int(abs(k - middle) + _EPS), []).append(k)
+        return [tuple(rings[r]) for r in sorted(rings)]
+    if direction == "random":
+        perm = list(range(n))
+        random.Random(int(seed)).shuffle(perm)
+        return [(k,) for k in perm]
+    return [(k,) for k in range(n)]
+
+
+def _min_span(times: Sequence[float], count: int, period: float) -> float:
+    """Shortest stretch holding `count` of these cyclic event times (inf if none)."""
+    if count <= 1:
+        return 0.0 if times else math.inf
+    n = len(times)
+    if n == 0:
+        return math.inf
+    best = math.inf
+    for i in range(n):
+        j = i + count - 1
+        span = times[j % n] + period * (j // n) - times[i]
+        if span < best:
+            best = span
+    return best
+
+
+@dataclass
+class ChasePattern:
+    """A chase's slots, heads and envelope, built once per configuration."""
+
+    order: List[Hashable]
+    direction: str = "forward"
+    width: int = 1
+    fade: float = 0.0
+    blocks: int = 1
+    wings: int = 1
+    phase_deg: float = 0.0
+    seed: int = 0
+    slots: List[Tuple[Hashable, ...]] = field(default_factory=list)
+    heads: List[Tuple[int, ...]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.slots = build_slots(self.order, self.blocks, self.wings)
+        self.heads = head_sequence(self.direction, len(self.slots), self.seed)
+        period = len(self.heads)
+        self.width = max(1, min(int(self.width), max(1, period)))
+        self.fade = min(1.0, max(0.0, float(self.fade)))
+        self.ids: List[Hashable] = []
+        slot_index: List[int] = []
+        for s, slot in enumerate(self.slots):
+            for fid in slot:
+                self.ids.append(fid)
+                slot_index.append(s)
+        step_delay = float(self.phase_deg) / 360.0
+        self.offsets: List[float] = [s * step_delay for s in slot_index]
+        # on[f][p]: fixture f's slot is a head on lap step p.
+        on = [[slot_index[f] in head for head in self.heads] for f in range(len(self.ids))]
+        self._on = on
+        # Lit in steady state (every one of the last `width` heads exists).
+        self._steady = [
+            [any(row[(p - j) % period] for j in range(self.width)) for p in range(period)]
+            for row in on
+        ] if period else []
+        self._span_cache: Dict[Tuple[str, int], float] = {}
+
+    @property
+    def period(self) -> int:
+        return len(self.heads)
+
+    def lit(self, f: int, k: int) -> bool:
+        """Is fixture index `f` lit on step `k` (0 is the first step of the run)?"""
+        if k < 0 or not self.heads:
+            return False
+        period = self.period
+        if k >= self.width - 1:
+            return self._steady[f][k % period]
+        row = self._on[f]
+        return any(row[m % period] for m in range(0, k + 1))
+
+    def levels(self, x: Optional[float], high: float = 1.0, low: float = 0.0) -> Dict[Hashable, float]:
+        """Every fixture's level at step position `x` (None or negative: before the first step)."""
+        out: Dict[Hashable, float] = {}
+        fade = self.fade
+        span = high - low
+        for f, fid in enumerate(self.ids):
+            if x is None:
+                out[fid] = low
+                continue
+            xf = x - self.offsets[f]
+            if xf < -_EPS:
+                out[fid] = low
+                continue
+            k = int(math.floor(xf + _EPS))
+            frac = max(0.0, xf - k)
+            # A ramp that is all but done is done, so the end of the fade is
+            # exactly high or exactly low, never a float's width away.
+            fading = fade > 0.0 and frac < fade * (1.0 - 1e-9)
+            if self.lit(f, k):
+                if fading and not self.lit(f, k - 1):
+                    out[fid] = low + span * (frac / fade)
+                else:
+                    out[fid] = high
+            elif fading and self.lit(f, k - 1):
+                out[fid] = high - span * (frac / fade)
+            else:
+                out[fid] = low  # outside the fade window: exactly low
+        return out
+
+    def lit_at(self, x: Optional[float]) -> List[Hashable]:
+        """The fixtures lit (past any fade) at step position `x`, in slot order."""
+        if x is None:
+            return []
+        out = []
+        for f, fid in enumerate(self.ids):
+            xf = x - self.offsets[f]
+            if xf >= -_EPS and self.lit(f, int(math.floor(xf + _EPS))):
+                out.append(fid)
+        return out
+
+    # --- the flash budget ---------------------------------------------------
+
+    def _fixture_rises(self, f: int) -> List[float]:
+        row = self._steady[f]
+        period = self.period
+        return [float(p) for p in range(period) if row[p] and not row[p - 1]]
+
+    def fixture_span(self, allowed: int) -> float:
+        """G: the fewest steps that hold `allowed + 1` rises of any one fixture."""
+        key = ("fixture", allowed)
+        if key not in self._span_cache:
+            best = math.inf
+            for f in range(len(self.ids)):
+                best = min(best, _min_span(self._fixture_rises(f), allowed + 1, self.period))
+            self._span_cache[key] = best
+        return self._span_cache[key]
+
+    def rig_swings(self) -> List[Tuple[float, int]]:
+        """(time in steps within a lap, net fixtures lit) where the lit count goes up."""
+        period = self.period
+        if not period:
+            return []
+        net: Dict[float, int] = {}
+        for f in range(len(self.ids)):
+            row = self._steady[f]
+            for p in range(period):
+                change = (1 if row[p] and not row[p - 1] else -1 if row[p - 1] and not row[p] else 0)
+                if change:
+                    t = round((p + self.offsets[f]) % period, 6)
+                    net[t] = net.get(t, 0) + change
+        return sorted((t, n) for t, n in net.items() if n > 0)
+
+    def rig_span(self, allowed: int, min_net: int) -> float:
+        key = (f"rig{min_net}", allowed)
+        if key not in self._span_cache:
+            times = [t for t, n in self.rig_swings() if n >= min_net]
+            self._span_cache[key] = _min_span(times, allowed + 1, self.period)
+        return self._span_cache[key]
+
+    def fits(self, step_s: float, allowed: int, window: float, high: float, low: float,
+             rig_size: int, headroom: float) -> bool:
+        """Does a step of `step_s` seconds stay inside the stage's flash budget?"""
+        rise = max(0.0, high - low)
+        if self.fade > 0.0 and step_s > 0.0:
+            # A ramp spread over more than the stage's window climbs only part
+            # of the way inside it.
+            rise *= min(1.0, STAGE_FLASH_WINDOW_S / (self.fade * step_s))
+        if rise < FLASH_RISE:
+            return True
+        if allowed <= 0:
+            return False
+        if self.fixture_span(allowed) * step_s * headroom < window - _EPS:
+            return False
+        units = max(int(rig_size), len(self.ids), 1)
+        min_net = max(1, int(math.ceil(FLASH_RISE * units / rise - _EPS)))
+        return self.rig_span(allowed, min_net) * step_s * headroom >= window - _EPS
+
+    def fit_multiplier(self, speed_beats: float, bpm: float, allowed: int, window: float,
+                       high: float = 1.0, low: float = 0.0, rig_size: int = 0,
+                       headroom: float = 0.95) -> Optional[int]:
+        """The smallest of 1, 2, 4... times `speed_beats` that fits the budget. None if none does."""
+        beat_s = 60.0 / max(1.0, bpm if math.isfinite(bpm) else 120.0)
+        multiplier = 1
+        while multiplier <= MULTIPLIER_MAX:
+            if self.fits(speed_beats * multiplier * beat_s, allowed, window, high, low, rig_size, headroom):
+                return multiplier
+            multiplier *= 2
+        return None
+
+
+class ChaseClock:
+    """Turns the beat clock into a chase step position that never jumps.
+
+    Position is `anchor_step + (beats - anchor_beat) / step_len`. The first
+    step starts on the first whole beat after the chase starts. A new step length
+    (a different speed, or the flash fit doubling it) is taken only on a step
+    boundary that also lies on the new length's grid, so steps stay on the beat.
+    The position never runs backwards. A beat source switch or a clock reset
+    re-anchors: the current step holds and the next one starts on the next whole
+    beat of the new clock.
+    """
+
+    HOLD = 1e-6
+
+    def __init__(self) -> None:
+        self.origin: Optional[float] = None
+        self.anchor_beat: Optional[float] = None
+        self.anchor_step = 0
+        self.step_len: Optional[float] = None
+        self.source: Optional[str] = None
+        self.last_beats: Optional[float] = None
+        self.last_x: Optional[float] = None
+        self.dark_until_anchor = False
+
+    def _anchor(self, beats: float, step: int, step_len: float) -> None:
+        self.anchor_beat = float(math.ceil(beats - 1e-6))
+        self.origin = self.anchor_beat
+        self.anchor_step = step
+        self.step_len = step_len
+
+    def position(self, beats: Optional[float], source: Optional[str], wanted_len: Optional[float]
+                 ) -> Tuple[Optional[float], bool]:
+        """(step position or None, whether a step boundary was crossed this frame)."""
+        if beats is None or wanted_len is None or not math.isfinite(beats):
+            self.source = None  # the next beat re-anchors
+            return None, False
+        if self.anchor_beat is None:
+            self._anchor(beats, 0, wanted_len)
+        elif self.source is None:
+            # Back from a gap with no beat, when the group was held dark: stay
+            # dark and carry on with the next step on the next whole beat.
+            step = int(math.floor(self.last_x + _EPS)) + 1 if self.last_x is not None and self.last_x >= 0 \
+                else self.anchor_step
+            self._anchor(beats, step, wanted_len)
+            self.last_x = None
+            self.dark_until_anchor = True
+        elif source != self.source or (self.last_beats is not None and beats < self.last_beats - 1.0):
+            # Carry on from the step after the one shown, on the next whole beat.
+            step = int(math.floor(self.last_x + _EPS)) + 1 if self.last_x is not None and self.last_x >= 0 \
+                else self.anchor_step
+            self._anchor(beats, step, wanted_len)
+        self.source = source
+        self.last_beats = beats
+
+        x = self.anchor_step + (beats - self.anchor_beat) / self.step_len
+        last_k = None if self.last_x is None else int(math.floor(self.last_x + _EPS))
+        k = int(math.floor(x + _EPS))
+        crossed = x >= self.anchor_step and (last_k is None or k > last_k)
+        if crossed and abs(wanted_len - self.step_len) > _EPS:
+            boundary = self.anchor_beat + (k - self.anchor_step) * self.step_len
+            grid = (boundary - self.origin) / wanted_len
+            if abs(grid - round(grid)) < 1e-6:
+                self.anchor_beat, self.anchor_step, self.step_len = boundary, k, wanted_len
+                x = self.anchor_step + (beats - self.anchor_beat) / self.step_len
+
+        if x < self.anchor_step - _EPS:
+            # Waiting for the anchor beat: before the first step, and after a
+            # gap with no beat, everything is off; after a clock reset or a
+            # source switch the current step holds.
+            if self.anchor_step == 0 or self.dark_until_anchor:
+                return None, False
+            x = self.anchor_step - self.HOLD
+        else:
+            self.dark_until_anchor = False
+        if self.last_x is not None and x < self.last_x:
+            x = self.last_x
+        self.last_x = x
+        return x, crossed
