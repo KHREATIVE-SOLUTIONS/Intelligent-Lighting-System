@@ -44,7 +44,7 @@ from urllib.parse import unquote
 
 import numpy as np
 
-from .mesh import MAX_FACES, MAX_VERTICES, RoomScanError, ScanMesh, _checked
+from .mesh import MAX_FACES, MAX_VERTICES, AmbiguousFile, RoomScanError, ScanMesh, _checked
 
 GLB_MAGIC = b"glTF"
 _CHUNK_JSON = 0x4E4F534A
@@ -388,6 +388,13 @@ class _Reader:
         if self.resolve is not None:
             try:
                 data = self.resolve(uri)
+            except AmbiguousFile as error:
+                # Not beside the glTF, and several files of its name elsewhere: none is guessed at (slice 43).
+                self.image_problem = (
+                    f"The texture '{shown}' the glTF names is ambiguous: {error.ambiguity}; "
+                    "the room is drawn without it."
+                )
+                return None, None
             except RoomScanError:
                 data = None
         if data is None:

@@ -41,6 +41,18 @@ class RoomScanError(ValueError):
     """The file cannot be read as a room scan. The message is for the operator."""
 
 
+class AmbiguousFile(RoomScanError):
+    """A file a scan names is not where it points, and more than one file elsewhere has its name (slice 43).
+
+    Nothing is guessed: the file is taken as missing. `ambiguity` is the clause
+    that says so ("2 files in the zip are named 'wall.png' ..."), for a note.
+    """
+
+    def __init__(self, message: str, ambiguity: str):
+        super().__init__(message)
+        self.ambiguity = ambiguity
+
+
 @dataclass
 class ScanMesh:
     """A scan as read: the file's own axes and units."""
@@ -209,17 +221,31 @@ def image_mime(data: bytes) -> Optional[str]:
 
 
 def _fetch(resolve: Callable[[str], bytes], path: str, folder: str = "") -> Optional[bytes]:
-    """A file an OBJ or its .mtl names, or None: at that path from `folder`, then by its name alone there."""
+    """A file an OBJ or its .mtl names, or None: at that path from `folder`, then by its name alone there.
+
+    A zip's resolver also has `nearby`, which looks only there. Where it does, both
+    places are tried with it first, and only then is the zip asked for the name
+    anywhere in it (slice 43), so a file beside the .mtl is never passed over for
+    one elsewhere. A name held by several files there raises AmbiguousFile.
+    """
     path = path.replace("\\", "/")
     tries = [posixpath.join(folder, path)]
     alone = posixpath.join(folder, posixpath.basename(path))
     if alone not in tries:
         tries.append(alone)
+    nearby = getattr(resolve, "nearby", resolve)
     for attempt in tries:
         try:
-            return resolve(attempt)
+            return nearby(attempt)
         except RoomScanError:
             continue
+    if nearby is not resolve:
+        try:
+            return resolve(tries[0])
+        except AmbiguousFile:
+            raise
+        except RoomScanError:
+            return None
     return None
 
 
@@ -237,7 +263,13 @@ def _obj_looks(
     materials: Dict[str, _Material] = {}
     homes: Dict[str, str] = {}                  # material name -> the folder its .mtl is in
     for library in libraries:
-        data = _fetch(resolve, library)
+        try:
+            data = _fetch(resolve, library)
+        except AmbiguousFile as error:
+            notes.append(
+                f"The OBJ names '{library}', and {error.ambiguity}; the room is drawn without its colours."
+            )
+            continue
         if data is None:
             notes.append(f"The OBJ names '{library}', which is not {inside}; the room is drawn without its colours.")
             continue
@@ -277,7 +309,12 @@ def _obj_looks(
                 f"The OBJ's triangles have no texture coordinates (`vt`) for '{file}'; the room is drawn without it."
             )
             return
-        data = _fetch(resolve, file, folder)
+        try:
+            data = _fetch(resolve, file, folder)
+        except AmbiguousFile as error:
+            notes.append(f"The texture '{file}' the .mtl names is ambiguous: {error.ambiguity}; "
+                         "the room is drawn without it.")
+            return
         mime = image_mime(data) if data is not None else None
         if data is None:
             notes.append(f"The texture '{file}' the .mtl names is not {inside}; the room is drawn without it.")

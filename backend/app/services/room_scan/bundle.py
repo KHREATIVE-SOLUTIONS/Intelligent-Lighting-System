@@ -65,7 +65,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
 from .gltf import looks_like_gltf, parse_glb, parse_gltf
-from .mesh import MAX_UPLOAD_BYTES, RoomScanError, ScanMesh, parse_obj, parse_ply
+from .mesh import MAX_UPLOAD_BYTES, AmbiguousFile, RoomScanError, ScanMesh, parse_obj, parse_ply
 from .usd import USDC_MAGIC, parse_roomplan_bytes, parse_usda, parse_usdz
 from .usdc import parse_usdc
 
@@ -104,6 +104,11 @@ def _listed(names: List[str], most: int = 5) -> str:
     if len(quoted) == 1:
         return quoted[0]
     return ", ".join(quoted[:-1]) + " and " + quoted[-1]
+
+
+def _megabytes(most: int) -> str:
+    size = most / (1024 * 1024)
+    return f"{size:.0f} MB" if size >= 1 else f"{most:,} bytes"
 
 
 def _too_many(most: int) -> RoomScanError:
@@ -172,37 +177,121 @@ class _Bundle:
     def not_read(self, others: List[str]) -> str:
         raise NotImplementedError
 
-    def resolver(self, model_path: str) -> Callable[[str], bytes]:
+    # Files by path, for a bundle that has folders (a zip, or files sent with a zip among them).
+    def _start_index(self) -> None:
+        self.files = []
+        self._by_path: Dict[str, Any] = {}
+        self._by_lower: Dict[str, Any] = {}
+        self._by_name: Dict[str, Dict[str, Tuple[str, Any]]] = {}    # name -> {path: (path, handle)}
+
+    def _add(self, path: str, handle: Any) -> None:
+        self.files.append((path, handle))
+        self._by_path.setdefault(path, handle)
+        self._by_lower.setdefault(path.lower(), handle)
+        self._by_name.setdefault(posixpath.basename(path).lower(), {}).setdefault(path.lower(), (path, handle))
+
+    def find(self, path: str) -> Any:
+        """The file at a path. Capitals are let off when no name matches exactly."""
+        found = self._by_path.get(path)
+        return found if found is not None else self._by_lower.get(path.lower())
+
+    def named(self, name: str) -> List[Tuple[str, Any]]:
+        """Every file of the bundle with this name, in any folder, capitals let off (slice 43)."""
+        return list(self._by_name.get(name.lower(), {}).values())
+
+    def resolver(self, model_path: str) -> "_Resolver":
         """How a glTF (or an OBJ) at `model_path` gets the file one of its buffers names."""
-        folder = posixpath.dirname(model_path)
-        where, inside, send_buffer = self.where, self.inside, self.send_buffer
+        return _Resolver(self, model_path)
 
-        def resolve(uri: str) -> bytes:
-            if _SCHEME.match(uri) or uri.startswith(("/", "\\")):
-                raise RoomScanError(
-                    f"It keeps its mesh at '{_shown(uri)}', which is not a file {inside}. "
-                    "Export the scan as .glb, which is the whole scan in one file, or export OBJ."
-                )
-            outside = False
-            # As a URI is meant to be read, then as it is written: some apps do not encode a name.
-            for spelling in (unquote(uri), uri):
-                path = posixpath.normpath(posixpath.join(folder, spelling.replace("\\", "/")))
-                if path == ".." or path.startswith(("../", "/")):
-                    outside = True
-                    continue
-                info = self.find(path)
-                if info is not None:
-                    return self.read(info)
-            if outside:
-                raise RoomScanError(
-                    f"It keeps its mesh at '{_shown(uri)}', which is outside {where}. {send_buffer}."
-                )
+
+class _Resolver:
+    """A file a model in a bundle with folders names, by its uri.
+
+    `nearby` is how it always was: relative to the model's own folder,
+    percent-decoded or as written, capitals let off, never outside the bundle.
+    Called, it does that and then, where nothing is there, looks for the uri's
+    file name anywhere in the bundle (slice 43): a flat zip whose .gltf says
+    `textures/wall.png` while wall.png is at the top. Only a plain relative uri
+    is looked for so: a web address, an absolute path or any `..` never is. One
+    file of that name is the file; several are not guessed between
+    (AmbiguousFile), and none is as missing as ever.
+    """
+
+    def __init__(self, bundle: _Bundle, model_path: str):
+        self.bundle = bundle
+        self.folder = posixpath.dirname(model_path)
+
+    def _near(self, uri: str) -> Any:
+        """The handle of the file at the uri from the model's folder, None where there is none, or refused."""
+        bundle = self.bundle
+        if _SCHEME.match(uri) or uri.startswith(("/", "\\")):
             raise RoomScanError(
-                f"It needs '{_shown(unquote(uri))}', and that file is not {inside}. "
-                f"{send_buffer}, which is the whole scan in one file."
+                f"It keeps its mesh at '{_shown(uri)}', which is not a file {bundle.inside}. "
+                "Export the scan as .glb, which is the whole scan in one file, or export OBJ."
             )
+        outside = False
+        # As a URI is meant to be read, then as it is written: some apps do not encode a name.
+        for spelling in (unquote(uri), uri):
+            path = posixpath.normpath(posixpath.join(self.folder, spelling.replace("\\", "/")))
+            if path == ".." or path.startswith(("../", "/")):
+                outside = True
+                continue
+            handle = bundle.find(path)
+            if handle is not None:
+                return handle
+        if outside:
+            raise RoomScanError(
+                f"It keeps its mesh at '{_shown(uri)}', which is outside {bundle.where}. {bundle.send_buffer}."
+            )
+        return None
 
-        return resolve
+    def _missing(self, uri: str) -> RoomScanError:
+        return RoomScanError(
+            f"It needs '{_shown(unquote(uri))}', and that file is not {self.bundle.inside}. "
+            f"{self.bundle.send_buffer}, which is the whole scan in one file."
+        )
+
+    def _anywhere(self, uri: str) -> Any:
+        """The one file in the bundle with the uri's name, None, or AmbiguousFile. Never for an unsafe uri."""
+        spellings = [spelling.replace("\\", "/").strip() for spelling in (unquote(uri), uri)]
+        for plain in spellings:
+            if _SCHEME.match(plain) or _DRIVE.match(plain) or plain.startswith("/") or ".." in plain.split("/"):
+                return None
+        for plain in spellings:
+            name = posixpath.basename(plain)
+            if not name:
+                continue
+            found = self.bundle.named(name)
+            if len(found) == 1:
+                return found[0][1]
+            if len(found) > 1:
+                paths = sorted(path for path, _ in found)
+                ambiguity = (
+                    f"{len(paths)} files {self.bundle.inside} are named '{_shown(name)}' ({_listed(paths)}), "
+                    "none of them where it points, so which is meant is ambiguous and none was used"
+                )
+                raise AmbiguousFile(
+                    f"It needs '{_shown(unquote(uri))}', and {ambiguity}. {self.bundle.send_buffer}, "
+                    "which is the whole scan in one file.",
+                    ambiguity,
+                )
+        return None
+
+    def nearby(self, uri: str) -> bytes:
+        """The file at the uri from the model's folder, as it always was."""
+        handle = self._near(uri)
+        if handle is None:
+            raise self._missing(uri)
+        return self.bundle.read(handle)
+
+    def __call__(self, uri: str) -> bytes:
+        """The file at the uri from the model's folder, or else the one file of its name in the bundle."""
+        handle = self._near(uri)
+        if handle is None:
+            handle = self._anywhere(uri)
+        if handle is None:
+            raise self._missing(uri)
+        return self.bundle.read(handle)
 
 
 class _Zip(_Bundle):
@@ -228,12 +317,11 @@ class _Zip(_Bundle):
 
         self.max_bytes = max_bytes
         self.left = max_bytes
-        self.files: List[Tuple[str, zipfile.ZipInfo]] = []      # (path, entry), junk and folders left out
-        self._by_path: Dict[str, zipfile.ZipInfo] = {}
-        self._by_lower: Dict[str, zipfile.ZipInfo] = {}
+        self._start_index()                                      # (path, entry), junk and folders left out
         self._read: Dict[int, bytes] = {}
 
         total = 0
+        count = 0
         for info in infos:
             for name in {info.filename, info.orig_filename}:
                 if _unsafe(name):
@@ -249,6 +337,7 @@ class _Zip(_Bundle):
                     "Zip the scan again without a password and send that."
                 )
             total += info.file_size
+            count += 1
             if total > max_bytes:
                 raise RoomScanError(
                     f"The zip unpacks to more than {self._megabytes()}, the most that is read. "
@@ -257,17 +346,13 @@ class _Zip(_Bundle):
             path = posixpath.normpath(info.filename.replace("\\", "/"))
             if _junk(path):
                 continue
-            self.files.append((path, info))
-            self._by_path.setdefault(path, info)
-            self._by_lower.setdefault(path.lower(), info)
+            self._add(path, info)
+        # What the zip says it unpacks to, and how many files: what it counts for among files sent (slice 43).
+        self.unpacked = total
+        self.count = count
 
     def _megabytes(self) -> str:
-        size = self.max_bytes / (1024 * 1024)
-        return f"{size:.0f} MB" if size >= 1 else f"{self.max_bytes:,} bytes"
-
-    def find(self, path: str) -> Optional[zipfile.ZipInfo]:
-        """The file at a path in the zip. Capitals are let off when no name matches exactly."""
-        return self._by_path.get(path) or self._by_lower.get(path.lower())
+        return _megabytes(self.max_bytes)
 
     def read(self, info: zipfile.ZipInfo) -> bytes:
         """One file unpacked, once, and never more of it than the zip said it holds."""
@@ -347,10 +432,8 @@ class _Files(_Bundle):
                 f"More than {max_entries:,} files were sent, which is not a scan export. {SEND_AGAIN}"
             )
         if sum(len(data) for _, data in sent) > max_bytes:
-            size = max_bytes / (1024 * 1024)
-            shown = f"{size:.0f} MB" if size >= 1 else f"{max_bytes:,} bytes"
             raise RoomScanError(
-                f"The files sent come to more than {shown}, the most that is read. "
+                f"The files sent come to more than {_megabytes(max_bytes)}, the most that is read. "
                 "Export the scan at a lower detail, or send the model without its textures."
             )
         self.files = []
