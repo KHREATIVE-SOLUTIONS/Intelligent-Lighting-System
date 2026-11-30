@@ -63,9 +63,9 @@ describe('GroupDimmerPanel', () => {
     status.mockResolvedValue({ ...running, effects: [] });
     start.mockResolvedValue(running);
     render(<GroupDimmerPanel />);
-    const button = await screen.findByRole('button', { name: 'Start beat bump' });
-    await waitFor(() => expect(button).not.toBeDisabled());
-    fireEvent.click(button);
+    await screen.findByRole('button', { name: 'Start beat bump' });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Start beat bump' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Start beat bump' }));
     await waitFor(() => expect(start).toHaveBeenCalled());
     expect(start.mock.calls[0][0]).toMatchObject({ group: 'Spots', effect: 'beat_bump', decay_ms: 180, downbeat_only: false, order_mode: 'selection' });
   });
