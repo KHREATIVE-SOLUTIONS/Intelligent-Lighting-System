@@ -223,11 +223,18 @@ class ChasePattern:
         # on[f][p]: fixture f's slot is a head on lap step p.
         on = [[slot_index[f] in head for head in self.heads] for f in range(len(self.ids))]
         self._on = on
-        # Lit in steady state (every one of the last `width` heads exists).
-        self._steady = [
-            [any(row[(p - j) % period] for j in range(self.width)) for p in range(period)]
-            for row in on
-        ] if period else []
+        # Lit in steady state (every one of the last `width` heads exists):
+        # step p is lit if any of steps p-width+1..p is a head. Marked forward
+        # from each head, so a wide chase on a big rig stays cheap to build.
+        steady = []
+        for row in on:
+            lit = [False] * period
+            for m, is_head in enumerate(row):
+                if is_head:
+                    for j in range(self.width):
+                        lit[(m + j) % period] = True
+            steady.append(lit)
+        self._steady = steady
         self._span_cache: Dict[Tuple[str, int], float] = {}
 
     @property
@@ -380,6 +387,13 @@ class ChaseClock:
         self.last_beats: Optional[float] = None
         self.last_x: Optional[float] = None
         self.dark_until_anchor = False
+        # A whole beat the first step should start on, when the run was
+        # started a moment after it (D5 lands changes on a bar line it has
+        # just crossed). None: the first whole beat after the start.
+        self.start_beat: Optional[float] = None
+        # The step the run starts on. A chase `width` wide is full from step
+        # `width - 1`; D5 starts there so a change lands with every head lit.
+        self.start_step = 0
 
     def _anchor(self, beats: float, step: int, step_len: float) -> None:
         self.anchor_beat = float(math.ceil(beats - 1e-6))
@@ -394,7 +408,13 @@ class ChaseClock:
             self.source = None  # the next beat re-anchors
             return None, False
         if self.anchor_beat is None:
-            self._anchor(beats, 0, wanted_len)
+            self._anchor(beats, max(0, int(self.start_step)), wanted_len)
+            # Dark until the first step, as a run from step 0 is.
+            self.dark_until_anchor = self.anchor_step > 0
+            start = self.start_beat
+            if start is not None and 0.0 <= beats - start < 1.0:
+                # Started just after its beat: the grid begins on that beat.
+                self.anchor_beat = self.origin = float(start)
         elif self.source is None:
             # Back from a gap with no beat, when the group was held dark: stay
             # dark and carry on with the next step on the next whole beat.

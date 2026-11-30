@@ -388,6 +388,9 @@ class GroupBump:
     chase: Optional[ChaseRun] = None
     # wave: likewise its own pattern and cycle clock.
     wave: Optional[WaveRun] = None
+    # A whole beat the effect starts on although it was started just after it
+    # (D5 lands a change on the bar line it has just crossed). None: the next.
+    start_beat: Optional[float] = None
 
 
 class GroupDimmerEffects:
@@ -403,9 +406,25 @@ class GroupDimmerEffects:
     def active(self) -> bool:
         return bool(self._groups)
 
+    def owned_fixtures(self) -> List[Hashable]:
+        """Every fixture a running effect owns, in no particular order."""
+        return [fid for bump in self._groups.values() for fid in bump.order]
+
     def start(self, group: str, selection: Sequence[Hashable], settings: BumpSettings,
-              positions=None) -> GroupBump:
-        """Start (or reconfigure) the effect on a group, walking `selection` in order."""
+              positions=None, start_beat: Optional[float] = None, start_full: bool = False) -> GroupBump:
+        """Start (or reconfigure) the effect on a group, walking `selection` in order.
+
+        `start_beat`, for a fresh start only: a whole beat of the beat clock,
+        at most one beat ago, that the effect begins on as though it had been
+        started just before it. The first hit fires on it and a chase or wave
+        grid is anchored to it. Without it the effect begins on the next whole
+        beat, as it always has.
+
+        `start_full`, for a fresh chase: its first step already has every one
+        of its `width` heads lit, instead of filling up one step at a time.
+        """
+        if start_beat is not None:
+            self._groups.pop(str(group), None)
         clean = settings.cleaned()
         name = str(group)
         order = ordered_ids(list(selection), positions, clean.order_mode, clean.seed)
@@ -440,6 +459,13 @@ class GroupDimmerEffects:
         bump = GroupBump(group=name, selection=list(selection), settings=clean, order=order, sides=sides,
                          chase=ChaseRun(pattern=pattern) if pattern is not None else None,
                          wave=WaveRun(pattern=wave) if wave is not None else None)
+        if start_full and bump.chase is not None:
+            bump.chase.clock.start_step = max(0, bump.chase.pattern.width - 1)
+        if start_beat is not None and math.isfinite(float(start_beat)):
+            bump.start_beat = float(round(float(start_beat)))
+            for run in (bump.chase, bump.wave):
+                if run is not None:
+                    run.clock.start_beat = bump.start_beat
         self._groups[name] = bump
         return bump
 
@@ -481,6 +507,11 @@ class GroupDimmerEffects:
 
         if position is not None and math.isfinite(position):
             index = int(math.floor(position + 1e-9))
+            start = bump.start_beat
+            if bump.last_index is None and start is not None and 0.0 <= position - start < 1.0:
+                # Started just after its beat: that beat still gets its hit.
+                bump.last_index = int(start) - 1
+                bump.start_beat = None
             if bump.last_index is None:
                 bump.last_index = index
             elif index > bump.last_index:
