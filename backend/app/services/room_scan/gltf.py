@@ -183,8 +183,9 @@ class _Reader:
             name = uri if len(uri) <= 60 else uri[:57] + "..."
             raise RoomScanError(
                 f"This {self.kind} keeps its mesh in a separate file ('{name}'), and only one file was "
-                "sent. Zip the two together (with any other .bin beside them) and send the zip, or "
-                "export the scan as .glb, which is the whole scan in one file, or export OBJ."
+                "sent. Choose the .gltf, its .bin and its images together and send them all, or zip "
+                "them and send the zip, or export the scan as .glb, which is the whole scan in one "
+                "file, or export OBJ."
             )
         self._buffers[index] = data
         return data

@@ -104,6 +104,10 @@ class TestLooseGltf:
         gltf, data = loose()
         sent = [("hall.gltf", gltf), ("hall.bin", data), ("hall.png", TEXTURE)]
         assert_same_mesh(read_scan_file("hall.zip", write_zip(sent)), read_scan_files(sent))
+        # A zip without the image says so too, where the texture used to drop silently.
+        zipped = read_scan_file("hall.zip", write_zip(sent[:2]))
+        assert zipped.texture is None
+        assert "The texture 'hall.png' the glTF names is not in the zip; the room is drawn without it." in zipped.notes
 
     def test_a_missing_bin_refuses_the_model_and_names_the_file(self):
         gltf, _ = loose()
@@ -215,6 +219,7 @@ class TestKeptEndings:
         with pytest.raises(RoomScanError) as raised:
             read_scan_file("hall.gltf", gltf)
         assert "'hall.bin'" in str(raised.value) and "only one file was sent" in str(raised.value)
+        assert "Choose the .gltf, its .bin and its images together" in str(raised.value)
 
     def test_a_glb_sent_on_its_own_reads_as_before(self):
         glb = as_glb()
