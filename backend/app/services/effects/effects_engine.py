@@ -188,8 +188,9 @@ def _travel(fixture, attribute: str) -> float:
 # range the renderer is willing to run its motion at.
 _CLOCK_MIN_BPM = 60.0
 _CLOCK_MAX_BPM = 190.0
+_CLOCK_BIN_RATIO = 1.006
 _CLOCK_CAND_BPM = _CLOCK_MIN_BPM * np.power(
-    1.006, np.arange(int(math.log(_CLOCK_MAX_BPM / _CLOCK_MIN_BPM) / math.log(1.006)) + 1)
+    _CLOCK_BIN_RATIO, np.arange(int(math.log(_CLOCK_MAX_BPM / _CLOCK_MIN_BPM) / math.log(_CLOCK_BIN_RATIO)) + 1)
 )
 _CLOCK_CAND_F = _CLOCK_CAND_BPM / 60.0
 _CLOCK_LOG_CAND = np.log(_CLOCK_CAND_BPM)
@@ -200,7 +201,23 @@ _CLOCK_PRIOR = np.exp(-0.5 * ((_CLOCK_LOG_CAND - math.log(124.0)) / 0.55) ** 2)
 _CLOCK_COMB_TAU = 2.0        # s, memory of the tempo comb
 _CLOCK_PHASE_TAU = 2.0       # s, memory of the phase detector
 _CLOCK_KP = 0.40             # share of the phase error corrected per beat
-_CLOCK_KI = 0.10             # share of the phase error fed to the period per beat
+# Share of the phase error fed to the period per beat. Small, because the phase
+# error is not only tempo error: analysis blocks (~21.5 a second) do not divide
+# the beat, so where an onset falls inside its block drifts in a slow sawtooth
+# of about +-0.05 beat. At 0.10 the period followed that sawtooth, and a steady
+# 128 BPM input read anywhere from 127.0 to 129.6. The tempo itself comes from
+# the comb, interpolated between its bins (`_beat_clock_adopt`), so the loop
+# only trims what is left. Just after the clock takes a tempo, that tempo can
+# be a bin or two out (the comb has only a couple of seconds behind it), so
+# the gain starts higher and decays to the steady one over a few seconds.
+_CLOCK_KI = 0.02
+_CLOCK_KI_PULL_IN = 0.08
+_CLOCK_KI_PULL_IN_TAU_S = 4.0
+# One block arriving at or before the last one is a timing artefact (the
+# monotonic clock ticks every 15.6 ms on Windows, and the audio thread reads
+# the frame time while the render thread moves it), not a restarted stream.
+# Only a step back by more than this is a new time base.
+_CLOCK_BACKWARDS_RESET_S = 1.0
 _CLOCK_MAX_SLEW = 0.5        # correction may not exceed half the nominal rate,
                              # which is what keeps the clock monotonic
 _CLOCK_CONF_MIN = 0.08
@@ -503,6 +520,8 @@ class EffectsEngine:
         self._clock_prev_loudness = 0.0
         self._clock_evidence = 0.0
         self._clock_challenge = 0.0
+        # When the clock last took a tempo from the comb; see _CLOCK_KI_PULL_IN.
+        self._clock_adopted_at = -1.0e9
         self._clock_comb = np.zeros(len(_CLOCK_CAND_F), dtype=np.complex128)
         self._clock_comb2 = np.zeros(len(_CLOCK_CAND_F), dtype=np.complex128)
         self._clock_comb_norm = 1e-9
@@ -2310,13 +2329,18 @@ class EffectsEngine:
             now = float(self.time)
 
         last = self._clock_last_audio_t
-        self._clock_last_audio_t = now
         if last is not None:
             gap = now - last
             if 0.004 < gap < 0.5:
                 self._clock_hop += (gap - self._clock_hop) * 0.25
-            elif gap <= 0.0 or gap > 2.0:
+            elif gap > 2.0 or gap < -_CLOCK_BACKWARDS_RESET_S:
                 self._beat_clock_reset()
+            elif gap <= 0.0:
+                # Stamped no later than the last block: a coarse or racing
+                # clock, not a restart. Wiping the lock here made the next
+                # adopt snap the phase by up to half a beat. Time only runs on.
+                now = last
+        self._clock_last_audio_t = now
         hop = self._clock_hop
 
         level = max(0.0, min(4.0, float(energy)))
@@ -2392,7 +2416,7 @@ class EffectsEngine:
 
         if not self._clock_locked:
             if self._clock_evidence >= _CLOCK_EVIDENCE_S and score[best] >= _CLOCK_ACQUIRE_FLOOR:
-                self._beat_clock_adopt(best, t, snap=True)
+                self._beat_clock_adopt(best, t, snap=True, score=score)
             return
 
         held_bpm = 60.0 / self._clock_period
@@ -2419,7 +2443,7 @@ class EffectsEngine:
             self._clock_challenge += hop
             if self._clock_challenge >= _CLOCK_CHALLENGE_S:
                 self._clock_challenge = 0.0
-                self._beat_clock_adopt(challenger, t, snap=False)
+                self._beat_clock_adopt(challenger, t, snap=False, score=score)
                 return
         else:
             self._clock_challenge = max(0.0, self._clock_challenge - hop)
@@ -2433,7 +2457,9 @@ class EffectsEngine:
         error = (error + 0.5) % 1.0 - 0.5
         loop = gain * min(1.0, hop / self._clock_period)
         self._clock_pending -= error * _CLOCK_KP * loop
-        period = self._clock_period * (1.0 + _CLOCK_KI * error * loop)
+        since_adopt = max(0.0, now - self._clock_adopted_at)
+        ki = _CLOCK_KI + _CLOCK_KI_PULL_IN * math.exp(-since_adopt / _CLOCK_KI_PULL_IN_TAU_S)
+        period = self._clock_period * (1.0 + ki * error * loop)
         self._clock_period = min(60.0 / _CLOCK_MIN_BPM, max(60.0 / _CLOCK_MAX_BPM, period))
 
     def _beat_clock_level(self, index: int, score: np.ndarray, reported: float) -> int:
@@ -2460,12 +2486,19 @@ class EffectsEngine:
             return peak
         return index
 
-    def _beat_clock_adopt(self, index: int, t: float, snap: bool):
-        """Take tempo and phase from the comb's best hypothesis."""
+    def _beat_clock_adopt(self, index: int, t: float, snap: bool, score: Optional[np.ndarray] = None):
+        """Take tempo and phase from the comb's best hypothesis.
+
+        The tempo is the comb's peak between its bins, not the bin itself:
+        the bins are 0.6% apart, and taking the bin left a steady 128 BPM
+        input held at 126.74 or 129.03 (the bins either side) for as long as
+        the phase loop was too unsure to trim it.
+        """
         f = float(_CLOCK_CAND_F[index])
-        self._clock_period = 1.0 / f
         arg = math.atan2(self._clock_comb[index].imag, self._clock_comb[index].real)
+        # The phase is the bin's own: its comb sum is what measured it.
         target = (f * t + arg / (2.0 * math.pi)) % 1.0
+        self._clock_period = 1.0 / self._beat_clock_peak_f(index, score)
         here = self._clock_beats + (t - float(self.time)) / self._clock_period
         delta = (target - here + 0.5) % 1.0 - 0.5
         if snap:
@@ -2479,6 +2512,25 @@ class EffectsEngine:
         self._clock_zp_norm = 1e-9
         self._clock_absorbed = 0.0
         self._clock_locked = True
+        self._clock_adopted_at = float(self.time)
+
+    @staticmethod
+    def _beat_clock_peak_f(index: int, score: Optional[np.ndarray]) -> float:
+        """The comb's peak frequency near bin `index`, by a parabola through it and its neighbours.
+
+        On the log-tempo axis the bins are evenly spaced, so the vertex of the
+        parabola through three scores is the peak to a small fraction of a
+        bin. Falls back to the bin when it is not a local peak of the score.
+        """
+        f = float(_CLOCK_CAND_F[index])
+        if score is None or not (0 < index < len(score) - 1):
+            return f
+        left, mid, right = float(score[index - 1]), float(score[index]), float(score[index + 1])
+        curve = left - 2.0 * mid + right
+        if not (mid >= left and mid >= right and curve < 0.0):
+            return f
+        shift = max(-0.5, min(0.5, 0.5 * (left - right) / curve))
+        return f * (_CLOCK_BIN_RATIO ** shift)
 
     def _beat_clock_align_bar(self, is_beat: bool, beat_number: int):
         """Vote the four-beat bar into line with the analyser's downbeat count.
