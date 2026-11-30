@@ -584,8 +584,9 @@ const Fixture3D = memo(function Fixture3D({
       landed.mount = mount;
     }
     const reach = landed.reach;
-    // Counted for the readout only while the beam is drawn: a dark beam blocks nothing.
-    const blockedNow = landed.hit.pillar !== null && volumetricIntensity >= BEAM_VISIBLE_FROM;
+    // Counted for the readout only while the beam is up: a dark beam blocks nothing.
+    // Read before the strobe, so a strobing beam does not flicker in and out of the count.
+    const blockedNow = landed.hit.pillar !== null && s.intensity >= BEAM_VISIBLE_FROM;
     if (blockedNow !== landed.blocked) {
       landed.blocked = blockedNow;
       if (blockedNow) pillarBlocked.current.add(fixture.id);

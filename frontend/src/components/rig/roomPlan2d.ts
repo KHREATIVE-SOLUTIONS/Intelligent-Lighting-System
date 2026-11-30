@@ -510,7 +510,8 @@ export function paletteClickSpot(
     const out = clearOfPillars(start.x, start.z, pillars);
     if (out && out.clear && (!walls || insideWalls(walls, out.x, out.z))) start = { x: out.x + 0, z: out.z + 0 };
   }
-  const named = (spot: PlanPoint) => (clearOf ? { ...spot, clearOf } : spot);
+  // Named only where the place it ends at is clear of every pillar: no claim of a move that did not happen.
+  const named = (spot: PlanPoint) => (clearOf && !pillarAt(spot.x, spot.z, pillars) ? { ...spot, clearOf } : spot);
   const taken = (x: number, z: number) =>
     fixtures.some((fixture) => Math.hypot(fixture.x - x, fixture.z - z) < clearance)
     || (pillars.length > 0 && pillarAt(x, z, pillars) !== null);
