@@ -6,7 +6,9 @@ Reads what a phone scanning app exports into one shape: points, the triangles
 between them where the file has any, and whatever the file itself says about
 its axes and units.
 
-    OBJ    text; `v` and `f` lines. Polygons are cut into triangles.
+    OBJ    text; `v` and `f` lines. Polygons are cut into triangles. From a
+           zip, its .mtl's one texture (with the `vt` coordinates) or Kd
+           colours are kept for the display copy (slice 40).
     PLY    ASCII, binary little-endian and binary big-endian. A PLY with no
            faces is a point cloud and is read as one.
 
@@ -17,8 +19,9 @@ Nothing is turned, scaled or moved in this module. The file's own axes and
 units are kept, and extract.py decides what they are.
 """
 
+import posixpath
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -130,10 +133,220 @@ def fan(indices: List[int]) -> List[Tuple[int, int, int]]:
 # OBJ
 # ---------------------------------------------------------------------------
 
-def parse_obj(content: bytes, source_file: str = "") -> ScanMesh:
-    """Wavefront OBJ: `v x y z` and `f a b c ...` (with or without /vt/vn)."""
+def _keyword(line: bytes, word: bytes) -> Optional[str]:
+    """The rest of an OBJ or MTL line that starts with `word`, or None. Names may hold spaces."""
+    if not line.startswith(word) or line[len(word):len(word) + 1] not in (b" ", b"\t"):
+        return None
+    return line[len(word):].strip().decode("utf-8", errors="replace")
+
+
+# map_Kd options and how many values each takes at most (-imfchan's is a letter, the rest numbers or on/off).
+_MAP_OPTIONS = {"-blendu": 1, "-blendv": 1, "-bm": 1, "-boost": 1, "-cc": 1, "-clamp": 1, "-imfchan": 1,
+                "-mm": 2, "-o": 3, "-s": 3, "-t": 3, "-texres": 1, "-type": 1}
+
+
+def _map_file(rest: str) -> str:
+    """The file a `map_Kd` line names, its options left off."""
+    words = rest.split()
+    while words and words[0].lower() in _MAP_OPTIONS:
+        most = _MAP_OPTIONS[words.pop(0).lower()]
+        taken = 0
+        while words and taken < most and len(words) > 1:
+            word = words[0]
+            try:
+                float(word)
+            except ValueError:
+                if word.lower() not in ("on", "off") and not (taken == 0 and len(word) == 1):
+                    break
+            words.pop(0)
+            taken += 1
+    return " ".join(words)
+
+
+@dataclass
+class _Material:
+    kd: Optional[Tuple[float, float, float]] = None
+    map_kd: Optional[str] = None                  # as the .mtl writes it
+
+
+def parse_mtl(text: str) -> Dict[str, _Material]:
+    """A .mtl's materials by name: their Kd colour and map_Kd file, where they have them."""
+    materials: Dict[str, _Material] = {}
+    current: Optional[_Material] = None
+    for raw in text.splitlines():
+        line = raw.strip().encode("utf-8")
+        name = _keyword(line, b"newmtl")
+        if name is not None:
+            current = materials.setdefault(name, _Material())
+            continue
+        if current is None:
+            continue
+        kd = _keyword(line, b"Kd")
+        if kd is not None:
+            try:
+                values = [float(v) for v in kd.split()[:3]]
+            except ValueError:
+                continue
+            if len(values) == 1:
+                values *= 3
+            if len(values) == 3:
+                current.kd = (values[0], values[1], values[2])
+            continue
+        texture = _keyword(line, b"map_Kd")
+        if texture is not None and _map_file(texture):
+            current.map_kd = _map_file(texture)
+    return materials
+
+
+def image_mime(data: bytes) -> Optional[str]:
+    """PNG or JPEG by its first bytes, the two a glTF may carry; None for anything else."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    return None
+
+
+def _fetch(resolve: Callable[[str], bytes], path: str, folder: str = "") -> Optional[bytes]:
+    """A file an OBJ or its .mtl names, or None: at that path from `folder`, then by its name alone there."""
+    path = path.replace("\\", "/")
+    tries = [posixpath.join(folder, path)]
+    alone = posixpath.join(folder, posixpath.basename(path))
+    if alone not in tries:
+        tries.append(alone)
+    for attempt in tries:
+        try:
+            return resolve(attempt)
+        except RoomScanError:
+            continue
+    return None
+
+
+def _obj_looks(
+    mesh: ScanMesh, resolve: Callable[[str], bytes], libraries: List[str], material_names: List[str],
+    tri_materials: np.ndarray, tri_uvs: np.ndarray, texcoords: np.ndarray,
+) -> None:
+    """The .mtl's texture (or flat Kd colours) onto the mesh read, for its display copy (slice 40).
+
+    Never refuses the file: a .mtl or image that is missing or cannot be read is
+    a note, and the mesh is as it would be without one.
+    """
+    notes = mesh.notes
+    materials: Dict[str, _Material] = {}
+    homes: Dict[str, str] = {}                  # material name -> the folder its .mtl is in
+    for library in libraries:
+        data = _fetch(resolve, library)
+        if data is None:
+            notes.append(f"The OBJ names '{library}', which is not in the zip; the room is drawn without its colours.")
+            continue
+        for name, material in parse_mtl(data.decode("utf-8", errors="replace")).items():
+            materials.setdefault(name, material)
+            homes.setdefault(name, posixpath.dirname(library.replace("\\", "/")))
+    if not materials:
+        return
+    faces = mesh.faces
+    if faces is None or not len(faces):
+        return
+    total = len(faces)
+
+    # Triangles by the image they are drawn with: materials that share an image count together.
+    counts = np.bincount(tri_materials[tri_materials >= 0], minlength=len(material_names)) \
+        if (tri_materials >= 0).any() else np.zeros(len(material_names), dtype=np.int64)
+    by_image: Dict[Tuple[str, str], List[int]] = {}
+    for index, name in enumerate(material_names):
+        material = materials.get(name)
+        if material is not None and material.map_kd and counts[index]:
+            by_image.setdefault((homes[name], material.map_kd), []).append(index)
+
+    if by_image:
+        ranked = sorted(by_image.items(), key=lambda item: -int(counts[item[1]].sum()))
+        (folder, file), chosen = ranked[0]
+        covered = int(counts[chosen].sum())
+        data = _fetch(resolve, file, folder)
+        mime = image_mime(data) if data is not None else None
+        if data is None:
+            notes.append(f"The texture '{file}' the .mtl names is not in the zip; the room is drawn without it.")
+        elif mime is None:
+            notes.append(f"The texture '{file}' is not a PNG or JPEG image; the room is drawn without it.")
+        else:
+            if len(ranked) > 1:
+                notes.append(
+                    f"The OBJ has {len(ranked)} texture images; its display copy uses '{file}', "
+                    f"which covers {covered:,} of its {total:,} triangles. The others take one colour of it."
+                )
+            elif covered < total:
+                notes.append(
+                    f"Only {covered:,} of the OBJ's {total:,} triangles are textured; "
+                    "the others take one colour of the texture."
+                )
+            _split_for_uvs(mesh, np.isin(tri_materials, chosen), tri_uvs, texcoords)
+            mesh.texture, mesh.texture_mime = data, mime
+            return
+
+    # No texture to draw with: each material's Kd as a flat colour, where any is not plain white.
+    tints = {}
+    for index, name in enumerate(material_names):
+        material = materials.get(name)
+        if material is not None and material.kd is not None and counts[index]:
+            tints[index] = np.clip(np.asarray(material.kd, dtype=np.float64), 0.0, 1.0)
+    if not tints or all(np.allclose(colour, 1.0) for colour in tints.values()):
+        return
+    colours = np.ones((len(mesh.vertices), 3), dtype=np.float32)
+    in_range = ((faces >= 0) & (faces < len(mesh.vertices))).all(axis=1)
+    for index, colour in tints.items():
+        corners = faces[in_range & (tri_materials == index)].reshape(-1)
+        colours[corners] = srgb_to_linear(colour).astype(np.float32)
+    mesh.colors = colours
+
+
+def _split_for_uvs(mesh: ScanMesh, textured: np.ndarray, tri_uvs: np.ndarray, texcoords: np.ndarray) -> None:
+    """One vertex for every (point, texture coordinate) a triangle corner uses, as glTF has them.
+
+    OBJ numbers points and texture coordinates apart, so one point can have two
+    coordinates where a seam of the image runs through it. Corners of triangles
+    not drawn with the texture share one vertex per point, at (0, 0) of the image.
+    A corner pointing at a missing point stays out of range, so _checked still drops its triangle.
+    """
+    faces = mesh.faces
+    count = len(mesh.vertices)
+    t = np.where(textured[:, None] & (tri_uvs >= 0) & (tri_uvs < len(texcoords)), tri_uvs, -1).reshape(-1)
+    v = faces.reshape(-1)
+    valid = (v >= 0) & (v < count)
+    if not valid.any():
+        return
+    key =v[valid] * (len(texcoords) + 1) + (t[valid] + 1)
+    unique, inverse = np.unique(key, return_inverse=True)
+    points = unique // (len(texcoords) + 1)
+    coord = unique % (len(texcoords) + 1) - 1
+    new_faces = np.full(len(v), count + len(unique), dtype=np.int64)       # out of range of the new points too
+    new_faces[valid] = inverse.reshape(-1)
+    uvs = np.zeros((len(unique), 2), dtype=np.float32)
+    has = coord >= 0
+    # OBJ counts v up from the bottom of the image, glTF down from the top.
+    uvs[has, 0] = texcoords[coord[has], 0]
+    uvs[has, 1] = 1.0 - texcoords[coord[has], 1]
+    mesh.vertices = np.asarray(mesh.vertices, dtype=np.float64)[points]
+    mesh.faces = new_faces.reshape(-1, 3)
+    mesh.uvs = uvs
+
+
+def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[[str], bytes]] = None) -> ScanMesh:
+    """Wavefront OBJ: `v x y z` and `f a b c ...` (with or without /vt/vn).
+
+    With `resolve` (how a zip gives the files beside the OBJ, bundle.py), the
+    .mtl it names is read too, and its one texture or its Kd colours kept for the
+    display copy (slice 40). Without it, or with no usable texture, the points
+    and triangles are exactly as they are read without a .mtl.
+    """
     vertices: List[Tuple[float, float, float]] = []
+    texcoords: List[Tuple[float, float]] = []
     faces: List[Tuple[int, int, int]] = []
+    tri_uvs: List[Tuple[int, int, int]] = []
+    tri_materials: List[int] = []
+    libraries: List[str] = []
+    material_names: List[str] = []
+    material_index: Dict[str, int] = {}
+    current = -1
     bad_lines = 0
     for line in content.splitlines():
         if line.startswith(b"v "):
@@ -142,19 +355,44 @@ def parse_obj(content: bytes, source_file: str = "") -> ScanMesh:
                 vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
             except (IndexError, ValueError):
                 bad_lines += 1
+        elif line.startswith(b"vt "):
+            parts = line.split()
+            try:
+                texcoords.append((float(parts[1]), float(parts[2]) if len(parts) > 2 else 0.0))
+            except (IndexError, ValueError):
+                texcoords.append((0.0, 0.0))     # kept, so the coordinates after it keep their numbers
         elif line.startswith(b"f "):
             parts = line.split()[1:]
             try:
                 corners = []
+                coords = []
                 for part in parts:
-                    index = int(part.split(b"/", 1)[0])
+                    pieces = part.split(b"/")
+                    index = int(pieces[0])
                     # Counted from 1; a negative index counts back from the last point read.
                     corners.append(index - 1 if index > 0 else len(vertices) + index)
+                    if len(pieces) > 1 and pieces[1]:
+                        tex = int(pieces[1])
+                        coords.append(tex - 1 if tex > 0 else len(texcoords) + tex)
+                    else:
+                        coords.append(-1)
             except ValueError:
                 bad_lines += 1
                 continue
             if len(corners) >= 3:
                 faces.extend(fan(corners))
+                tri_uvs.extend(fan(coords))
+                tri_materials.extend([current] * (len(corners) - 2))
+        elif resolve is not None:
+            name = _keyword(line, b"usemtl")
+            if name is not None:
+                current = material_index.setdefault(name, len(material_names))
+                if current == len(material_names):
+                    material_names.append(name)
+                continue
+            library = _keyword(line, b"mtllib")
+            if library:
+                libraries.append(library)
 
     if not vertices:
         raise RoomScanError("No `v` lines were found: this is not an OBJ mesh.")
@@ -166,6 +404,12 @@ def parse_obj(content: bytes, source_file: str = "") -> ScanMesh:
     )
     if bad_lines:
         mesh.notes.append(f"{bad_lines} lines of the OBJ could not be read and were left out.")
+    if resolve is not None and libraries and faces:
+        _obj_looks(
+            mesh, resolve, libraries, material_names,
+            np.array(tri_materials, dtype=np.int64), np.array(tri_uvs, dtype=np.int64).reshape(-1, 3),
+            np.array(texcoords, dtype=np.float64).reshape(-1, 2),
+        )
     return _checked(mesh)
 
 

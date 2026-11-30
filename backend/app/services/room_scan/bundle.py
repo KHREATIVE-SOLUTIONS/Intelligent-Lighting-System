@@ -20,8 +20,9 @@ What is in it is not trusted. Before a byte is unpacked:
                 zip is held to what a file sent on its own would be. A file
                 that then unpacks to another size than it gave is refused.
 
-Only the scan and the buffers it names are unpacked. Textures, .mtl files and
-whatever else is there are never read.
+Only the scan and the files it names are unpacked: a glTF's buffers, and an
+OBJ's .mtl and the one texture the display copy is drawn with (slice 40).
+Whatever else is there is never read.
 
 Which file is the scan: the one model in the zip. Left out of the search are
 folders, macOS's `__MACOSX` copies and anything in or named with a leading dot.
@@ -289,7 +290,7 @@ def _parse(kind: str, data: bytes, source_file: str, resolve: Callable[[str], by
             return parse_usdc(data, source_file)
         return parse_usda(data.decode("utf-8", errors="replace"), source_file)
     if kind == "obj":
-        return parse_obj(data, source_file)
+        return parse_obj(data, source_file, resolve)
     if kind == "ply":
         return parse_ply(data, source_file)
     return parse_roomplan_bytes(data, source_file)
