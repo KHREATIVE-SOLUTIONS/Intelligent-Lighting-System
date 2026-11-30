@@ -1468,8 +1468,9 @@ has a `width` along its `heading_deg` and a `depth` square to it, the
 heading as a raised area's (degrees clockwise from across the room, kept over
 -90 and up to 90). `base_height` is how far above the floor it starts (a scan
 writes 0). With no `height` it reaches the ceiling, whatever the ceiling is
-later set to; a `height` is from its base. Pillars never move a fixture, and
-are kept out of the three lists Edit Room's other rules go through
+later set to; a `height` is from its base. Editing a pillar never moves a
+fixture (a scan's suggestion keeps its guesses out of pillars since slice
+46), and pillars are kept out of the three lists Edit Room's other rules go through
 (`edit.KINDS`), in `services/room_scan/pillars.py`. A scanned pillar a person
 deleted leaves a record in `deleted_pillars`, its own list and not
 `deleted_areas`: a pillar's record would read as a ring's there. A shell
@@ -1663,7 +1664,15 @@ For a rig with a scanned room (`room_shell.source == "scan"`):
   unlit, see-through mesh with an opacity slider. See "What slice 38 built";
 - **pillars** (slice 45) as plain grey columns, from their base to the
   ceiling or their own height: one InstancedMesh for the round ones and one
-  for the boxes, drawn with the room's walls. See "What slice 45 built".
+  for the boxes, drawn with the room's walls. See "What slice 45 built";
+- **beams stop at pillars** (slice 46): with **Pillars block beams** on (it
+  is, and is shown only for a room with pillars), a beam ends on the first
+  pillar face in its way, its end lying on that face, and its spot light's
+  pool lands there (the pillars are lit), not on the floor behind. A beam
+  over a short pillar's top or under one's base goes on; one from a fixture
+  inside a pillar shines out of it. With the venue hidden no pillar is drawn
+  and none stops a beam. The readout beside the switch says how many of the
+  beams drawn are stopped. See "What slice 46 built".
 
 ## In the 2D layout view
 
@@ -1935,6 +1944,112 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 46 built
+
+**Beams stop at pillars, and placement keeps out of them** (backlog #56).
+Slice 45 put a club's columns in the room, but a beam went straight through
+one and a scan's suggestion could leave a fixture standing inside one.
+
+- **Frontend**:
+  - **The geometry** (`components/rig/previs/pillarOcclusion.ts`, no three.js
+    and no React): `firstPillarHit` gives the distance along a beam to the
+    first pillar face it meets, which pillar and the face's normal there, or
+    the beam's own length when it meets none. The ray is cut by each pillar
+    as by slabs (a box's two sides turned to its heading, as `pillarCorners`
+    turns it, or a cylinder's circle, and in both its base-to-top height), so
+    a beam from above lands on a short pillar's top, one from below on the
+    underside of one that starts above the floor, and one over or under it
+    goes on. A beam that starts inside a pillar is not stopped by it: a
+    fixture clamped to a column's face is a millimetre inside once rounded.
+    It allocates nothing.
+  - **The beam** (`beamThrow.ts`, `beamLanding`): `BeamRoom` gains
+    `pillars`. A pillar nearer than the floor, the ceiling and the walls ends
+    the beam, and the surface the beam's end is cut to is the pillar's face
+    there (for a round one, the plane touching it), so the drawn end lies on
+    the face. The spot light's range is measured from the same landing, so
+    its pool lands on the pillar (they are lit, `MeshStandardMaterial`) and
+    not on the floor behind. There is no gobo or separate end-spot mesh in
+    this view; the spot light is the pool.
+  - **The 3D view** (`RigVisualizer.tsx`): beams stay one mesh and one
+    shader material per fixture sharing one tube geometry, as they were (the
+    beams were never instanced; the pillars are). Each fixture now works its
+    landing out again only when its head's pan or tilt, the fixture, its
+    mount or the room (its walls, or the pillars that stop beams) is not
+    what it was last worked out for, from refs in the frame loop; no React
+    state changes while the view runs. The pillars are read once per shell,
+    not per rig, so moving a fixture does not make every beam ask again.
+  - **Pillars block beams** (`previs/PillarBeamsToggle.tsx`), next to the
+    Scanned room switch: shown only for a room with pillars, on by default.
+    With the venue hidden the pillars are not drawn and stop nothing, as the
+    walls do not. While on, **"N beams blocked by pillars"**: each fixture
+    puts its id in a set when its drawn beam is stopped and takes it out when
+    it is not (only when that changes), and the readout reads the set four
+    times a second. A dark beam is not counted.
+  - **A palette click** (`roomPlan2d.ts`, `paletteClickSpot`; `pillars.ts`,
+    `pillarAt` and `clearOfPillars`): a place inside a pillar's footprint
+    grown by 0.15 m (`PILLAR_CLEARANCE`) is moved to the nearest place
+    outside it, and no step clear of another fixture lands in one. The
+    notice says "Placed clear of Pillar 1.".
+- **Backend**:
+  - **A scan's suggestion** (`services/room_scan/suggest.py`,
+    `_keep_clear_of_pillars`; `pillars.py`, `pillar_holding` and
+    `clear_of_pillars`): after every other rule, each fixture a scan may move
+    is asked of the pillars where its move puts it, or where it stands. One
+    inside a pillar (grown by `PILLAR_CLEARANCE_M`, 0.15 m, between its base
+    and its top, so one hanging over a short column is not) is **slid along
+    X at its own depth and height, the nearer way**, inside the walls; only
+    when the walls refuse both ways is the nearest place any way round taken.
+    Sliding along the row is what makes it hold: the rules that place a row
+    go by its depth, so the next reading finds it where it would put it and
+    moves nothing. A move already made carries on ("..., then clear of
+    Pillar 1, which it stood inside."); a fixture with none gets one. The
+    notes name each pillar and the fixtures it moved, and any fixture with
+    no clear place, which is left.
+  - **The patch sheet's layout** makes a new rig, which has no room and so no
+    pillars: nothing to keep out of. The wizard's positions are the same.
+  - **Only places change**: never a patch, an address, a tag or a fixture a
+    scan may not move. Editing a pillar still moves nothing.
+- **No DMX or fixture output change, no new dependency.**
+
+**How to try it.** Start the backend and frontend as usual. Open a rig with
+a scanned room, and in **Edit Room** add a round pillar 0.4 m across where a
+moving head's beam lands on the floor (the 2D plan shows the pool's place).
+Open the **3D view**: the beam now ends on the column and its pool is on the
+column's face; **Pillars block beams** reads "1 beam blocked by pillars".
+Turn the switch off: the beam goes through to the floor again and the count
+goes. Hide the **Venue**: the pillar and its blocking go with it. For
+placement, add a pillar where a template guess stands and apply the same
+scan again (Room Scan, **Preview**): the suggestion moves the guess clear of
+it and the notes say "Pillar 1: 1 fixture that would have stood inside it
+was slid clear of it ...". Apply, then preview again: nothing moves. In the
+2D view, put a pillar on centre stage and click a fixture in the palette:
+it is placed beside the pillar and the notice says so.
+
+- **Tests.** Frontend: `pillarOcclusion.test.ts` (24: a round pillar hit,
+  missed, behind the light, over its top and under its base, its top and
+  underside, a light inside it, past the beam's end, the nearest of two, a
+  leaning beam; a box square, turned 90 and 45 degrees, its base, top and a
+  light inside; `beamLanding` cut short with the face as its surface, the
+  floor as before with none, a wall first, the shortest throw; `pillarAt`
+  and `clearOfPillars` round, box, turned and between two; the palette
+  click; the readout's words). Backend:
+  `tests/unit/test_room_scan_suggest_pillars.py` (7: a guess slid clear and
+  named, the same reading again moving nothing, a turned box, walls in the
+  way, a row move carried on, a fixture over a short pillar, a confirmed one
+  and a room with none left alone; `pillar_holding` and two pillars).
+- **What was run** (Nov 30 2026, backlog #56). In `backend/`, `pytest tests/
+  -k "pillar or room or scan or layout"`: **1794 passed, 3 skipped**. In
+  `frontend/`, `npx tsc --noEmit -p .` showed exactly the 13 older errors
+  (the same seven files), and `npx vitest run` on `pillarOcclusion`,
+  `previs`, `ScannedRoom`, `roomPillars`, `roomPlan2dLayout` and
+  `RoomShellPillarDialog` passed (194). `RigBuilder*`, `outlineBounds`,
+  `roomPlan2d` and `StageView2DWalls` passed except for a different few
+  Edit Room tests on each of two parallel runs (13, then 2), which passed
+  when run alone: timing under load, not this change. The whole frontend
+  suite and the build were not run. **Not seen in a browser**: a beam
+  ending on a column, its pool on the face, the switch and its count, and
+  the palette click's notice.
+
 ## What slice 45 built
 
 **Pillars in the room** (backlog #55). A club's columns block beams and
@@ -1956,7 +2071,9 @@ sightlines, and the room had no way to hold one: "One outline, no holes".
     in the walls' `outside` list.
   - **A scan applied again** keeps the pillars added or changed by hand and
     leaves out the ones a person deleted (`deleted_pillars`).
-  - **Pillars never move a fixture**, and nothing reaches a device.
+  - **Pillars never move a fixture**, and nothing reaches a device. (Slice
+    46 keeps a scan's suggested moves out of them; editing a pillar still
+    moves nothing.)
 - **Frontend**:
   - `components/rig/previs/pillars.ts`, with no React in it: `scanPillars`
     reads what can be drawn, `pillarMatrices` the instance matrices,
@@ -6422,8 +6539,13 @@ Pixar's USD library from the same rooms (slice 24).
   left: an **island wall** (a wall standing in the room, longer than 1.5 m,
   or a bar back) is not part of the outline and is not found at all; a
   **curved wall** still comes out as a few straight ones or as the box. A
-  pillar also does not yet stop a beam or a camera's sightline in the 3D
-  view, and the suggestion does not keep a fixture out of one.
+  pillar **stops a beam** in the 3D view and the suggestion and a palette
+  click **keep a fixture out of one** (slice 46). Still left of pillars: a
+  pillar does not stop a camera's **sightline** (a camera can stand behind
+  one, and nothing says what the audience cannot see), it casts no shadow
+  of a beam's haze beyond its face, and a drag in either view can still
+  put a fixture inside one. Walls, the floor and the ceiling already end a
+  beam (`beamLanding`); raised areas, truss and the booth do not.
 - **The drag has not been tried in a browser.** `FixtureDragLayer.tsx` (pointer
   events, the camera held still, the marker and readout) and its wiring in
   `RigVisualizer.tsx` type-check and build, and the geometry under them is
