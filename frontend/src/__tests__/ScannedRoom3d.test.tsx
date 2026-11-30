@@ -290,4 +290,52 @@ describe('Scanned room points', () => {
     expect(material.size).toBe(0.06);
     expect(material.opacity).toBe(0.3);
   });
+
+  it('draws each point as a round dot: one alpha map, an alpha test that follows the opacity, disposed on unmount', async () => {
+    const canvas = document.createElement('canvas');
+    let scene: THREE.Scene | null = null;
+    const gl = {
+      render() {}, setPixelRatio() {}, setSize() {}, getPixelRatio: () => 1, dispose() {}, forceContextLoss() {},
+      shadowMap: {}, info: { render: {} }, domElement: canvas,
+      xr: { addEventListener() {}, removeEventListener() {}, setAnimationLoop() {}, enabled: false, isPresenting: false },
+    } as unknown as THREE.WebGLRenderer;
+    const opacityRef = { current: 1 };
+    root = createRoot(canvas);
+    await act(async () => {
+      root!.configure({ gl, frameloop: 'never', size: { width: 100, height: 100, top: 0, left: 0 }, onCreated: (s) => { scene = s.scene; } });
+      root!.render(<ScannedRoomMesh model={pointsModel()} opacityRef={opacityRef} />);
+    });
+    let points: THREE.Points | null = null;
+    scene!.traverse((o) => { if ((o as THREE.Points).isPoints) points = o as THREE.Points; });
+    const material = points!.material as THREE.PointsMaterial;
+    const map = material.map as THREE.DataTexture;
+    expect(map).toBeInstanceOf(THREE.DataTexture);
+    expect(material.alphaTest).toBeCloseTo(0.5);
+    expect(material.sizeAttenuation).toBe(true);
+    expect(material.vertexColors).toBe(true);
+
+    // Round: opaque white in the middle, clear at a corner and at the rim.
+    const { data, width, height } = map.image as unknown as { data: Uint8Array; width: number; height: number };
+    const alpha = (x: number, y: number) => data[(y * width + x) * 4 + 3];
+    expect(alpha(width / 2, height / 2)).toBe(255);
+    expect(data[((height / 2) * width + width / 2) * 4]).toBe(255);
+    expect(alpha(0, 0)).toBe(0);
+    expect(alpha(width - 1, height - 1)).toBe(0);
+    expect(alpha(0, height / 2)).toBeLessThan(128);
+
+    // three tests opacity x map alpha: the cut follows the slider, so dots stay at 0.3.
+    opacityRef.current = 0.3;
+    act(() => { advance(performance.now()); });
+    expect(material.alphaTest).toBeCloseTo(0.15);
+    opacityRef.current = 0;
+    act(() => { advance(performance.now()); });
+    expect(material.alphaTest).toBeGreaterThan(0);
+
+    // The same map for the life of the mount, let go of when it unmounts.
+    const disposed = vi.fn();
+    map.addEventListener('dispose', disposed);
+    act(() => root?.unmount());
+    root = null;
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
 });
