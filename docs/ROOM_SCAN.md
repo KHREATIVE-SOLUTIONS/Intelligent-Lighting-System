@@ -1875,8 +1875,9 @@ selected and carried on the deck too, held to the deck's edges.
     depth written, never hit by a ray, and no React state per frame.
 - **No backend change, no new dependency.**
 
-**How to try it.** Apply a point cloud scan (a `.ply` or a points `.glb`) on
-Room Scan, open the 3D view and switch **Scanned room** on. Up close the
+**How to try it.** Start the backend and frontend as usual. Open a rig, open
+Room Scan, pick a point cloud (a Polycam or Scaniverse "point cloud" PLY
+export, or any `.ply` with no faces), and **Apply**. Open the 3D view and switch **Scanned room** on. Up close the
 points are round dots, not squares. Drag the point size slider: the dots
 grow and stay round. Drag the opacity slider down to about 0.2: the dots
 fade and do not vanish.
@@ -2386,7 +2387,7 @@ afterwards puts the mesh back, with no size slider.
 - **What is left.** Seen in a browser with a real LiDAR cloud: whether 2 cm
   is the right default and 300k points hold the frame rate on the venue
   laptop. A screen-space size (pixels) might read better than three's
-  attenuated size; and a round point sprite instead of squares.
+  attenuated size. A round point sprite instead of squares: done in slice 44.
 
 ## What slice 38 built
 
@@ -5526,10 +5527,17 @@ Pixar's USD library from the same rooms (slice 24).
   `node_modules`. On Nov 30 2026, at the head of backlog #54, the whole
   frontend vitest suite passed in `frontend/` (**89 files, 1505 tests**),
   `npx tsc --noEmit -p .` showed only the 13 older errors, and `npx vite
-  build` passed. **Still not seen in a browser:** slice 29's Turn column at
-  the dialog's width, where Why is already the wide one; slice 30's warning
-  under the stored message; the line under the preview note for slices 31
-  and 32; and none of slices 33 to 36.
+  build` passed. What has still not been looked at:
+  - Slice 29: **Not seen in a browser**: how the Turn column sits in the
+    table at the dialog's width, where Why is already the wide one.
+  - Slice 30: **Not seen in a browser**: the warning under the stored
+    message.
+  - Slice 31: **Not seen in a browser**: the line under the preview note.
+  - Slice 32: **Not seen in a browser**: the line under the preview note.
+  - Slice 33: **Not seen in a browser.**
+  - Slice 34: **Not seen in a browser.**
+  - Slice 35: **Not seen in a browser.**
+  - Slice 36: **Not seen in a browser.**
 - **What slice 37 leaves** (keep all, the stored list):
   - **The second entry of the two-entry HTTP test is made by hand** (a
     raised area renamed): the test room loses one truss only. Two real
