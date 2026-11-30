@@ -113,7 +113,105 @@ higher level. Swapping the live rig stops every group effect.
   primary and B in secondary.
 - **Speed**: 200 fixtures render in well under a millisecond per frame. The test's bound is 50 ms.
 
+## What changed (D3: intensity chases)
+
+- **`dimmer_chase.py`** is the pattern: slots, heads, levels and the flash fit. **`group_dimmer.py`**
+  runs it as `effect="chase"` with the same start, stop and status, the same beat source (detected
+  beat, tap tempo when no audio arrives) and the same output path (`_apply_group_dimmers`, then the
+  G2 output stage, then the console and the previs).
+- **Order** is always the selection order or the group's stored order from `selection_order`,
+  optionally rearranged by the order mode. It is never the fixture id or DMX address: a selection of
+  7, 2, 9, 4 chases 7, 2, 9, 4.
+- **Slots.**
+  - `blocks` groups adjacent fixtures into one step: blocks 2 on a-f gives (a b)(c d)(e f).
+  - `wings` cuts the list into N parts that run together, with every second part mirrored, MA
+    style. Wings 2 on 1..8 gives (1 8)(2 7)(3 6)(4 5), so a forward chase runs from both ends to the
+    middle.
+  - Blocks are formed first, then wings.
+- **Directions:**
+  - `forward`, `reverse`.
+  - `bounce`: 1..N..2, so neither end lights twice in a row.
+  - `centre_out`: the middle slot or pair first, then each ring outward.
+  - `random`: a fixed permutation from `seed`, repeated every lap. The same seed and selection give
+    the same chase.
+- **Speed** is in beats per step: 1/4, 1/2, 1, 2 or 4. Any other value is refused; a chase never runs
+  at a fixed rate in Hz.
+- **Spread (MA2 style):**
+  - `high` (default 1.0) and `low` (default 0.0) are the levels; they are the D1 `level` and `floor`.
+  - `width` (default 1) is how many steps stay lit, so how many slots are on at once. Width 2 forward
+    gives 1+2, 2+3, 3+4. The very first step has only one head behind it.
+  - `fade` (default 0): 0 snaps. Otherwise it is the fraction of a step a change takes. The fixture
+    turning on ramps up while the one turning off ramps down, over the first `fade` of the step.
+  - `phase_deg` delays each slot that much of a step behind the one before. The first slot is never
+    delayed.
+- **Full black.** A fixture outside the window reads exactly `low` (0.0, DMX byte 0). With a fade it
+  reaches exactly 0 at the end of the fade window. That value comes from an explicit branch, not
+  from a ramp that only gets close.
+- **Beat clock.**
+  - The step position is `anchor step + (beats - anchor beat) / step length`, read from the engine's
+    beat clock, which integrates phase. A BPM change therefore changes how fast the position moves,
+    never where it is.
+  - The first step starts on the first whole beat after Start, and the group is black until then.
+  - A new step length (a new speed, or the flash fit doubling it) is taken only on a step boundary
+    that lies on the new length's beat grid.
+  - The position never runs backwards. A clock reset or a switch between audio and tap holds the
+    current step, and the next step starts on the next whole beat.
+  - Reconfiguring a running chase keeps the step count. The new pattern takes over on the next step.
+- **API:** `POST /api/effects/group-dimmer/start` with `"effect": "chase"` and any of `direction`,
+  `speed_beats`, `width`, `fade`, `blocks`, `wings`, `phase_deg`, `high`, `low`.
+  - The status adds `slots` (the steps, in order), `period_steps`, `step`, `step_beats_in_use`,
+    `flash_limit_multiplier` and `lit`.
+  - The top level lists `directions` and `speeds`.
+- **UI:** the card's **Effect** choice gains **Chase**, with Direction, Speed, Width, Fade, Blocks and
+  Wings in place of Decay and Downbeat only.
+  - It lists the chase steps in order, and the fixture order under them.
+  - It says when the flash limit has slowed the chase.
+  - There are no hit or flash buttons. The show is automated and the card only configures and
+    observes it.
+- **Speed of computing a frame:** 200 fixtures with width 3, fade, blocks, wings and phase take well
+  under a millisecond. The test's bound is 50 ms.
+
+### The G2 flash limit and chases
+
+The output stage counts a rise of 0.18 of full or more within 100 ms as a flash. It allows
+`floor(hz)` of them (2 at the default strict limit) per slot, per fixture and per rig in any 1.1 s.
+It slows a rise over budget into a fade.
+
+- **The rig limit does not see a moving chase.** In a snap chase of steady width, one fixture goes
+  dark in the same frame the next one lights, so the rig's mean light stays flat. The lit count can
+  change from step to step: centre-out with an odd count (rings of 1 then 2), uneven wings, or a
+  phase offset. In those cases the group's swing is counted against the rig size the engine reports.
+  Five fixtures stepping from one lit to two is a rig flash; fifty is not.
+- **The per-fixture limit is the one that matters.** Each fixture lights once a lap (twice for the
+  inner fixtures of a bounce), so a short list at a fast speed is the risky case. The chase never
+  lets the stage smear it. As D1 does, it doubles the step (x2, x4...) until no fixture has more
+  rises in any window than the stage allows, with 5% tempo headroom, and it stays on the beat grid.
+  A shorter step is only taken back once it fits a 3% faster tempo, so a BPM on the line does not
+  flip the step length back and forth.
+- **What that means at the default limit (2 a second):**
+  - A forward chase of N fixtures needs a step of at least about 1.16 s / 2N.
+  - 4 fixtures at 1/4 beat run as set up to about 103 BPM. Above that they step every 1/2 beat.
+  - 2 fixtures at 1/4 beat at 128 BPM step every beat (x4).
+  - 8 fixtures at 1/4 beat are never slowed below about 207 BPM.
+  - 1 beat per step on 3 or more fixtures is never slowed at any normal tempo.
+- **A slow fade is not a flash.** A crossfade that climbs less than 0.15 of full in 100 ms needs no
+  budget and is never doubled. One example is a full-step fade at 60 BPM.
+- **No budget at all** (a flash cap of 0 with a snap chase): no step fits, so the group is held at
+  `low` and the card says "held dark".
+- The tests run fitted chases through the real `OutputStage` at 96, 128 and 174 BPM, and centre-out on
+  five fixtures. Every step arrives unslowed and every dark fixture is byte 0. Without the fit, 1/4
+  beat on two fixtures at 174 BPM is limited by the stage and some steps arrive as fades.
+
 ## How to try it
+
+**D3 chase:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Chase**, pick a group, a
+Direction (Forward is a good start) and a Speed (1 beat), and press **Start chase**. With music
+playing, one fixture at a time lights on each beat, in the order listed under "Chase steps", and every
+other fixture in the group is fully black. Then try Width 2 for a pair of neighbours moving together,
+Fade 0.5 for a smooth crossfade, Wings 2 to run in from both ends, or Bounce and Centre out. With no
+audio, tap **Tap** four times and the chase follows your tempo. If the card says "steps every 1/2 beat
+(flash limit)", the tempo is faster than the venue's flash-safety limit allows for that speed on this
+many fixtures, and the chase has slowed itself by doubling instead.
 
 **D2 in one line:** on the Dashboard's "Group Dimmer Effect" card, set Effect to **Odd / even**,
 pick a Split, and press **Start odd/even**. With music playing, side A flashes on beats 1 and 3,
