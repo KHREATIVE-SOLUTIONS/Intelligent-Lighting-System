@@ -171,7 +171,9 @@ fixture's stored position changes without any DMX being sent.
 **A zip** (slice 26) is sent as it is: do not unpack it. The server reads the
 model in it and, for a `.gltf`, the `.bin` files it names; for an `.obj`, its
 `.mtl` and the one texture its display copy is drawn with (slice 40). Nothing
-else in it is opened. If the zip holds more than one model, one is read, in
+else in it is opened. A file the model names that is not where it points is
+looked for by its name anywhere in the zip; where two files have that name,
+neither is used and the preview says so (slice 43). If the zip holds more than one model, one is read, in
 this order: `.glb`, `.gltf`, `.usdz`, `.usdc`, `.usda`, `.obj`, `.ply`,
 RoomPlan `.json`. The preview's assumptions say which file was read and which
 were left alone. One that cannot be read (a Draco-packed `.glb`, a `.gltf`
@@ -637,7 +639,9 @@ a form at 1,000 files first). Only `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg`,
 `.bin` (slice 42: a `.gltf`'s buffers) and the scan endings above are kept; anything else is left alone and named in
 `assumptions`. `file` in the answer is then the model read. One file in
 `files` is read exactly as one in `file`, and `file` and `files` sent
-together count as one set. Sending neither is a 422.
+together count as one set. Sending neither is a 422. A `.zip` among several
+files (slice 43) is unpacked into the same set, its folders kept, and the
+limits count what it unpacks to; a zip inside it is named and not read.
 Query parameters:
 
 | Parameter | Values | Meaning |
@@ -1848,6 +1852,98 @@ where they were, and a drag or a drop is held to the deck on the deck's grid.
 A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
+
+## What slice 43 built
+
+**A scanned room's zip whose paths do not match, and a zip sent with loose
+files** (backlog #53). Some apps zip every file flat at the top while the
+`.gltf` still says `textures/hall.png`, or the `.mtl` says `map_Kd
+textures/wall.jpg`; the texture was then *"not in the zip"*. And a zip chosen
+together with the one image it was missing was left alone.
+
+- **Backend** (`services/room_scan/bundle.py`, `mesh.py`, `gltf.py`):
+  - **Found by name, after the folder.** A zip's `_Resolver` first looks for a
+    uri from the model's own folder (or the `.mtl`'s), exactly as before.
+    Only where nothing is there does it look for the uri's **file name** anywhere
+    in the zip: capitals are let off, it is `%20`-decoded and `\` counts as `/`. This applies to a glTF's
+    buffers and images and an OBJ's `.mtl` and `map_Kd`. An OBJ's two nearby
+    tries (the path, then the name beside the `.mtl`) both come first, so an
+    image beside the `.mtl` is never passed over for one elsewhere.
+  - **Never guessed.** Where two or more files in the zip have that name, none
+    is used. A texture is then missing, and `assumptions` says so: *"The
+    texture 'textures/hall.png' the glTF names is ambiguous: 2 files in the
+    zip are named 'hall.png' ('a/hall.png' and 'b/hall.png'), none of them
+    where it points, so which is meant is ambiguous and none was used; the
+    room is drawn without it."* An ambiguous `.bin` refuses the model in the
+    same words (400). The same path listed twice in a zip is one file.
+  - **The safety rules are slice 42's.** A web address, an absolute path
+    (`/…`, `C:\…`, `\\server\…`) or any `..` (also `%2E%2E`, `..\`) is never
+    looked for by name, and nothing is ever fetched. A `..` that stays inside
+    the zip's folders is still followed from the model's folder, as before.
+  - **A zip among files sent is unpacked into the same bundle** (`_Mixed`).
+    It passes every check a zip sent alone does: names that climb out,
+    passwords, sizes, damage. Its files keep their folders and the loose files
+    sit at the top, so the model, the textures and the display copy are those
+    of one zip holding them all. The 200 MB and 2,000-file limits count what
+    the zip unpacks to, together with the loose files. A zip inside the zip
+    is not read: *"'scan.zip/more/inner.zip' is a zip inside a zip, which is
+    not read. Unzip it and send what is in it."* The answer says *"'scan.zip'
+    was unpacked and read together with the other files sent."* A second file
+    at a path already held is left alone and said, as a name sent twice is.
+  - A single zip, and loose files without a zip, read exactly as before.
+- **Frontend**: the Room Scan dialog says a zip missing a texture can be
+  chosen together with that image.
+- **Nothing about DMX, Art-Net or fixture positions changes.** No new
+  dependency, no migration, no network call.
+
+**How to try it.** Zip a `.gltf`, its `.bin` and its image all at the top,
+with the `.gltf` naming the image `textures/…`. Send the zip on Room Scan:
+the preview has no texture note, and after **Store the room** the 3D view's
+**Scanned room** is textured. Put a second copy of the image in another
+folder of the zip and send it again: the room is stored untextured and the
+note says the name was ambiguous. Then zip only the `.gltf` and `.bin`, and
+choose that zip together with the image (Ctrl-click): it is read textured,
+with the "was unpacked" note. With curl: `-F files=@scan.zip -F files=@hall.png`.
+
+- **Tests.** Backend:
+  - `tests/unit/test_room_scan_zip_fallback.py` (30) covers:
+    - a flat zip's `.gltf` texture and `.bin`, and an OBJ's `map_Kd
+      textures/wall.jpg`, found at the top or in another folder;
+    - the `.mtl` found elsewhere, and the uri's own folder still first;
+    - an image beside the `.mtl` not made ambiguous by another of its name;
+    - two textures, two `.mtl`s or two `.bin`s of a name, noted or refused as
+      ambiguous;
+    - 9 image and 6 buffer uris (`..`, encoded `..`, absolute, drive, UNC,
+      http, file) never found by name, and an in-zip `..` still followed.
+
+    With the zip-wide match switched off, the 10 that depend on it fail.
+  - `tests/unit/test_room_scan_zip_with_files.py` (13) covers:
+    - an OBJ zip with its image loose, and a glTF zip with its texture loose,
+      giving the one zip's mesh, room and display copy;
+    - the top model chosen;
+    - an ambiguous name across the zip and a loose file;
+    - a loose file at a held path, and files left alone still named;
+    - a nested zip noted, a hidden `._scan.zip` left alone as before, and a
+      damaged or climbing-out zip refused by name;
+    - both limits counting the unpacked files.
+  - `tests/integration/test_api_room_scan_zip_with_files.py` (3) covers a zip
+    plus a loose PNG applied over HTTP giving the one zip's room and served
+    mesh, a flat zip textured and an ambiguous one untextured with its note,
+    and a climbing-out zip among files being a 400 that stores nothing.
+
+  Two slice 41 tests in `test_room_scan_obj_multifile.py` said a zip among
+  files is left alone, which this slice changes on purpose. They now say it
+  is unpacked and read.
+- **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
+  tests/ -q -k scan` **1413 passed**; `-k room` **1627 passed**. Before the
+  slice these gave 1367 and 1581: each is the 46 new tests more. Frontend tests were not run
+  here (no `node_modules` in the worktree); the change there is one sentence
+  of dialog text and a comment. Nobody has yet sent a real app's flat zip
+  with it, or seen it in a browser.
+- **What is left.** A glTF with more than one texture image is still drawn
+  untextured (slice 39). Loose files sent without a zip still match by name
+  alone and keep the first of a name sent twice. A zip inside a zip is not
+  read.
 
 ## What slice 42 built
 
