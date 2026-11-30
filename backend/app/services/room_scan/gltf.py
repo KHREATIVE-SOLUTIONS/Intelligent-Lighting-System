@@ -7,9 +7,11 @@ Polycam, Scaniverse and most LiDAR apps hand a scan over as glTF by default:
     .glb    one binary file: a 12-byte header, a JSON part and a BIN part
     .gltf   the JSON on its own, with its buffers inside it as base64 `data:`
             URIs. A .gltf that keeps its mesh in a separate .bin is read when
-            the two arrive together in a zip (bundle.py hands this reader a
-            way to fetch the file a `uri` names). Sent alone it cannot be
-            read: the message says to send the zip, or to export .glb.
+            the two arrive together, in a zip or as files sent together
+            (slice 42; bundle.py hands this reader a way to fetch the file a
+            `uri` names). Sent alone it cannot be read: the message says to
+            send the .bin with it, or to export .glb. Its textures are found
+            the same way; one that is missing is a note, never a refusal.
 
 What is read: every mesh the default scene draws, each primitive's POSITION
 (float, three to a point) and its indices, with the transforms of the nodes
@@ -35,8 +37,10 @@ Standard library and numpy only.
 import base64
 import binascii
 import json
+import re
 import struct
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from urllib.parse import unquote
 
 import numpy as np
 
@@ -58,6 +62,9 @@ _COMPONENT_NAMES = {
 }
 
 _POINTS, _TRIANGLES, _STRIP, _FAN = 0, 4, 5, 6
+
+# A uri with a scheme (http:, file:, and a drive letter's C: too): never a file of the scan.
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 
 # Past this many nodes the file is not a scan of a room.
 MAX_NODES = 1_000_000
@@ -86,13 +93,20 @@ def _whole(value: Any) -> bool:
 class _Reader:
     """One glTF document and its buffers, read into world-space triangles and points."""
 
-    def __init__(self, doc: Any, binary: Optional[memoryview], kind: str, resolve: Optional[Resolve] = None):
+    def __init__(
+        self, doc: Any, binary: Optional[memoryview], kind: str, resolve: Optional[Resolve] = None,
+        inside: str = "sent with it",
+    ):
         if not isinstance(doc, dict):
             raise _damaged(kind, "its JSON is not a glTF document")
         self.doc: Dict[str, Any] = doc
         self.binary = binary
         self.kind = kind
         self.resolve = resolve
+        # Where a texture the file names was looked for, for the note when it is not there (slice 42).
+        self.inside = inside
+        # Why the base-colour image could not be used, as a note, or None (slice 42).
+        self.image_problem: Optional[str] = None
         self._buffers: Dict[int, Any] = {}
 
         self.mesh_vertices: List[np.ndarray] = []
@@ -348,19 +362,43 @@ class _Reader:
                     head, _, body = uri.partition(",")
                     data = base64.b64decode(body, validate=False)
                     mime = mime or head[5:].split(";")[0]
-                elif self.resolve is not None:
-                    data = self.resolve(uri)
                 else:
-                    return None, None
+                    return self._image_file(uri)
             else:
                 return None, None
         except (RoomScanError, KeyError, TypeError, IndexError, ValueError, AttributeError, binascii.Error):
             return None, None
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return data, "image/png"
-        if data[:3] == b"\xff\xd8\xff":
-            return data, "image/jpeg"
-        return None, None
+        return _png_or_jpeg(data)
+
+    def _image_file(self, uri: str) -> Tuple[Optional[bytes], Optional[str]]:
+        """A texture kept as a file beside the glTF (slice 42). What cannot be used is a note, never a refusal."""
+        name = unquote(uri)
+        shown = name if len(name) <= 60 else name[:57] + "..."
+        plain = name.replace("\\", "/")
+        outside = (
+            f"The texture '{shown}' the glTF names is not a file of the scan (a web address, or a path "
+            "outside it), so it was never read; the room is drawn without it."
+        )
+        if _SCHEME.match(plain) or plain.startswith("/"):
+            # Never fetched, never looked for.
+            self.image_problem = outside
+            return None, None
+        data = None
+        if self.resolve is not None:
+            try:
+                data = self.resolve(uri)
+            except RoomScanError:
+                data = None
+        if data is None:
+            # A `..` is the resolver's to judge: a zip's folders may hold it, the files sent may not.
+            self.image_problem = outside if ".." in plain.split("/") else (
+                f"The texture '{shown}' the glTF names is not {self.inside}; the room is drawn without it."
+            )
+            return None, None
+        found = _png_or_jpeg(data)
+        if found[0] is None:
+            self.image_problem = f"The texture '{shown}' is not a PNG or JPEG image; the room is drawn without it."
+        return found
 
     def _apply_looks(self, found: ScanMesh, notes: List[str]) -> None:
         """Colours, UVs and one image onto the mesh read, where the file has them."""
@@ -373,6 +411,8 @@ class _Reader:
             if data is not None:
                 found.uvs = np.concatenate([uvs for _, uvs, _, _ in self.looks]).astype(np.float32)
                 found.texture, found.texture_mime = data, mime
+            elif self.image_problem:
+                notes.append(self.image_problem)
         elif len(images - {None}) > 1:
             notes.append("The glTF has more than one texture image; its display copy is drawn without them.")
         elif images - {None}:
@@ -522,6 +562,15 @@ class _Reader:
         return _checked(found)
 
 
+def _png_or_jpeg(data: Any) -> Tuple[Optional[bytes], Optional[str]]:
+    """(the bytes, the MIME type) where they are a PNG or a JPEG, else (None, None)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return data, "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return data, "image/jpeg"
+    return None, None
+
+
 def _placed(local: np.ndarray, world: np.ndarray) -> np.ndarray:
     """A primitive's points where its nodes put them."""
     return local.astype(np.float64) @ world[:3, :3].T + world[:3, 3]
@@ -580,8 +629,9 @@ def _document(text: bytes, kind: str) -> Any:
 
 def _scan(
     doc: Any, binary: Optional[memoryview], kind: str, fmt: str, source_file: str, resolve: Optional[Resolve] = None,
+    inside: str = "sent with it",
 ) -> ScanMesh:
-    reader = _Reader(doc, binary, kind, resolve)
+    reader = _Reader(doc, binary, kind, resolve, inside)
     reader.refuse_what_cannot_be_unpacked()
     reader.read_scene()
     return reader.mesh(fmt, source_file)
@@ -594,18 +644,25 @@ def looks_like_gltf(content: bytes) -> bool:
     return any(key in content for key in (b'"accessors"', b'"meshes"', b'"buffers"', b'"scenes"', b'"nodes"'))
 
 
-def parse_gltf(content: bytes, source_file: str = "", resolve: Optional[Resolve] = None) -> ScanMesh:
+def parse_gltf(
+    content: bytes, source_file: str = "", resolve: Optional[Resolve] = None, inside: str = "sent with it",
+) -> ScanMesh:
     """A .gltf: the JSON, with its buffers inside it as base64 data URIs.
 
     `resolve` is given when the file's neighbours are at hand (it came in a
-    zip): called with a buffer's `uri` as the file writes it, it answers that
-    file's bytes or raises a RoomScanError that says what is missing.
+    zip, or with the files sent, slice 42): called with a buffer's or image's
+    `uri` as the file writes it, it answers that file's bytes or raises a
+    RoomScanError that says what is missing. A missing buffer refuses the
+    file; a missing image is a note naming it (`inside` says where it was
+    looked for), and the room is drawn without it.
     """
     kind = "glTF"
-    return _read(lambda: _scan(_document(content, kind), None, kind, "gltf", source_file, resolve), kind)
+    return _read(lambda: _scan(_document(content, kind), None, kind, "gltf", source_file, resolve, inside), kind)
 
 
-def parse_glb(content: bytes, source_file: str = "", resolve: Optional[Resolve] = None) -> ScanMesh:
+def parse_glb(
+    content: bytes, source_file: str = "", resolve: Optional[Resolve] = None, inside: str = "sent with it",
+) -> ScanMesh:
     """A .glb: header, JSON chunk, BIN chunk. `resolve` as for parse_gltf."""
     kind = "GLB"
 
@@ -642,6 +699,6 @@ def parse_glb(content: bytes, source_file: str = "", resolve: Optional[Resolve] 
             offset = start + size
         if text is None:
             raise _damaged(kind, "it has no JSON part")
-        return _scan(_document(text, kind), binary, kind, "glb", source_file, resolve)
+        return _scan(_document(text, kind), binary, kind, "glb", source_file, resolve, inside)
 
     return _read(build, kind)

@@ -45,6 +45,12 @@ texture lookup, the same 200 MB and MAX_ZIP_ENTRIES limits. A file is known
 by its name alone. Only LOOSE_ENDINGS are kept; anything else is left alone
 and named in the notes.
 
+A .gltf sent with its .bin and textures (slice 42) is read the same way. Its
+uris are matched among the files sent by their last part alone, capitals let
+off and percent-decoded; a web address, an absolute path or any `..` is never
+looked for. A missing .bin refuses that model, naming the file; a missing
+texture is a note naming it, and the room is drawn without it.
+
 Standard library only.
 """
 
@@ -150,6 +156,8 @@ class _Bundle:
 
     where = "the zip"
     inside = "in the zip"
+    # What to do when a .gltf's .bin is not at hand.
+    send_buffer = "Zip the .gltf together with its .bin and send that, or export the scan as .glb"
     files: List[Tuple[str, Any]]
 
     def find(self, path: str) -> Any:
@@ -167,7 +175,7 @@ class _Bundle:
     def resolver(self, model_path: str) -> Callable[[str], bytes]:
         """How a glTF (or an OBJ) at `model_path` gets the file one of its buffers names."""
         folder = posixpath.dirname(model_path)
-        where, inside = self.where, self.inside
+        where, inside, send_buffer = self.where, self.inside, self.send_buffer
 
         def resolve(uri: str) -> bytes:
             if _SCHEME.match(uri) or uri.startswith(("/", "\\")):
@@ -187,13 +195,11 @@ class _Bundle:
                     return self.read(info)
             if outside:
                 raise RoomScanError(
-                    f"It keeps its mesh at '{_shown(uri)}', which is outside {where}. "
-                    "Zip the .gltf together with its .bin and send that, or export the scan as .glb."
+                    f"It keeps its mesh at '{_shown(uri)}', which is outside {where}. {send_buffer}."
                 )
             raise RoomScanError(
                 f"It needs '{_shown(unquote(uri))}', and that file is not {inside}. "
-                "Zip the .gltf together with its .bin and send that, or export the scan as .glb, "
-                "which is the whole scan in one file."
+                f"{send_buffer}, which is the whole scan in one file."
             )
 
         return resolve
@@ -310,10 +316,14 @@ class _Zip(_Bundle):
         )
 
 
-# What may be sent beside a scan as separate files (slice 41): an OBJ's .mtl and its images, and the models.
-LOOSE_ENDINGS = frozenset(("obj", "mtl", "png", "jpg", "jpeg", "usd") + PREFERENCE)
-LOOSE_SHOWN = ".obj, .mtl, .png, .jpg, .jpeg and the scan files (.ply, .glb, .gltf, .usdz, .usdc, .usda, .json)"
-SEND_AGAIN = "Send the .obj with its .mtl and texture image, or one scan file, or a zip of the scan's files."
+# What may be sent beside a scan as separate files: an OBJ's .mtl and its images (slice 41),
+# a .gltf's .bin buffers (slice 42), and the models.
+LOOSE_ENDINGS = frozenset(("obj", "mtl", "png", "jpg", "jpeg", "bin", "usd") + PREFERENCE)
+LOOSE_SHOWN = ".obj, .mtl, .png, .jpg, .jpeg, .bin and the scan files (.ply, .glb, .gltf, .usdz, .usdc, .usda, .json)"
+SEND_AGAIN = (
+    "Send the .obj with its .mtl and texture image, or the .gltf with its .bin and textures, "
+    "or one scan file, or a zip of the scan's files."
+)
 
 
 class _Files(_Bundle):
@@ -329,6 +339,7 @@ class _Files(_Bundle):
 
     where = "the files sent"
     inside = "among the files sent"
+    send_buffer = "Send the .gltf together with its .bin (choose them all at once), or export the scan as .glb"
 
     def __init__(self, sent: List[Tuple[str, bytes]], max_bytes: int, max_entries: int):
         if len(sent) > max_entries:
@@ -367,6 +378,41 @@ class _Files(_Bundle):
 
     def read(self, handle: str) -> bytes:
         return self._data[handle]
+
+    def resolver(self, model_path: str) -> Callable[[str], bytes]:
+        """A file a .gltf (or an OBJ) names, among the files sent, by its name alone (slice 42).
+
+        The files sent have no folders, so a uri is matched on its last part
+        ('buffers/Scene%20Mesh.bin' finds 'scene mesh.bin'). Never a web
+        address, never an absolute path, and never a uri with `..` in it,
+        however spelled: there is no folder here for it to climb out of.
+        """
+
+        def resolve(uri: str) -> bytes:
+            spellings = [unquote(uri), uri]
+            for spelling in spellings:
+                plain = spelling.replace("\\", "/").strip()
+                if _SCHEME.match(plain) or plain.startswith("/") or _DRIVE.match(plain):
+                    raise RoomScanError(
+                        f"It keeps its mesh at '{_shown(uri)}', which is not a file among the files sent "
+                        "(a web address or a path on another computer is never read). "
+                        "Export the scan as .glb, which is the whole scan in one file, or send its .bin with it."
+                    )
+                if ".." in plain.split("/"):
+                    raise RoomScanError(
+                        f"It keeps its mesh at '{_shown(uri)}', which is outside the files sent. "
+                        f"{self.send_buffer}."
+                    )
+            for spelling in spellings:
+                handle = self.find(posixpath.basename(spelling.replace("\\", "/")))
+                if handle is not None:
+                    return self.read(handle)
+            raise RoomScanError(
+                f"It needs '{_shown(unquote(uri))}', and that file is not among the files sent. "
+                f"{self.send_buffer}, which is the whole scan in one file."
+            )
+
+        return resolve
 
     def notes(self) -> List[str]:
         """What was left alone of what was sent, for the report."""
@@ -428,9 +474,9 @@ def _parse(
     if not data:
         raise RoomScanError("The file is empty.")
     if kind == "glb":
-        return parse_glb(data, source_file, resolve)
+        return parse_glb(data, source_file, resolve, inside)
     if kind == "gltf" or (kind == "json" and looks_like_gltf(data)):
-        return parse_gltf(data, source_file, resolve)
+        return parse_gltf(data, source_file, resolve, inside)
     if kind == "usdz":
         return parse_usdz(data, source_file)
     if kind in ("usdc", "usda"):
