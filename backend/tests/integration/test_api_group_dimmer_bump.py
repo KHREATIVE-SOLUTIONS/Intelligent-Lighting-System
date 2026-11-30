@@ -201,3 +201,17 @@ class TestGroupDimmerApi:
         assert (await client.post(BASE + "/start", json={"group": "Spots", "order_mode": "by_id"})).status_code == 400
         assert (await client.post(BASE + "/start", json={"group": "Spots", "decay_ms": 5})).status_code == 422
         assert not live_engine.group_dimmers.active
+
+    @pytest.mark.asyncio
+    async def test_the_automatic_layer_is_reported_and_switched(self, client: AsyncClient, live_engine):
+        """D5: on by default, read-only status in the group dimmer status, and an on/off switch."""
+        status = (await client.get(BASE)).json()
+        auto = status["auto"]
+        assert auto["enabled"] is True and auto["engaged"] is False  # no playback yet
+        for key in ("effect", "rate_beats", "group", "order_mode", "order", "layers", "history"):
+            assert key in auto
+        off = (await client.post(BASE + "/auto", json={"enabled": False})).json()
+        assert off["enabled"] is False and live_engine.config.auto_dimmer_effects is False
+        assert (await client.get(BASE + "/auto")).json()["enabled"] is False
+        assert (await client.post(BASE + "/auto", json={"enabled": True})).json()["enabled"] is True
+        assert (await client.post(BASE + "/auto", json={})).status_code == 422

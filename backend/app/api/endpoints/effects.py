@@ -486,6 +486,11 @@ class GroupDimmerStop(BaseModel):
     group: Optional[str] = None  # omitted: stop every group
 
 
+class GroupDimmerAuto(BaseModel):
+    """D5: whether the show picks the group dimmer effects itself during playback."""
+    enabled: bool
+
+
 def _engine_for(request: Request) -> EffectsEngine:
     return getattr(request.app.state, "effects_engine", None) or get_effects_engine()
 
@@ -515,7 +520,28 @@ async def group_dimmer_status(request: Request):
     status["groups"] = {
         name: list(group.fixture_ids) for name, group in engine.fixtures.groups.items() if group.fixture_ids
     }
+    status["auto"] = _auto_status(engine)
     return status
+
+
+def _auto_status(engine: EffectsEngine) -> dict:
+    return engine.auto_dimmer.status(bool(getattr(engine.config, "auto_dimmer_effects", True)))
+
+
+@router.get("/group-dimmer/auto")
+async def group_dimmer_auto_status(request: Request):
+    """D5, read only: the automatic dimmer effect, its rate, group and order, and why it was chosen."""
+    return _auto_status(_engine_for(request))
+
+
+@router.post("/group-dimmer/auto")
+async def group_dimmer_auto_set(body: GroupDimmerAuto, request: Request):
+    """Switch D5 on or off. Off, the look's own intensity runs; operator-started effects are untouched."""
+    engine = _engine_for(request)
+    engine.config.auto_dimmer_effects = bool(body.enabled)
+    if not body.enabled:
+        engine.auto_dimmer.release()
+    return {"status": "ok", **_auto_status(engine)}
 
 
 @router.post("/group-dimmer/start")
