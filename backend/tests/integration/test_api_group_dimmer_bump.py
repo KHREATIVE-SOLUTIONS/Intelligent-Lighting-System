@@ -60,6 +60,32 @@ async def three_spots(db):
 class TestGroupDimmerApi:
 
     @pytest.mark.asyncio
+    async def test_phase_reset_is_in_the_start_body_and_the_status(self, client: AsyncClient, db_session,
+                                                                   live_engine):
+        rig, ids = await three_spots(db_session)
+        live_engine.set_fixture_manager(await build_manager_for_rig_id(db_session, rig.id))
+        app.state.live_rig = {"id": rig.id, "demo": True}
+
+        # D6: a chase defaults to the phrase line; a bump has no lap to reset.
+        response = await client.post(BASE + "/start", json={"group": "Spots", "fixture_ids": ids, "effect": "chase"})
+        assert response.status_code == 200, response.text
+        effect = response.json()["effects"][0]
+        assert effect["reset"] == "phrase"
+        assert {"resets", "resets_skipped_for_flash_limit", "reset_every_beats", "first_step_beat"} <= set(effect)
+        assert response.json()["reset_modes"] == ["none", "bar", "phrase"]
+
+        response = await client.post(BASE + "/start", json={"group": "Spots", "effect": "wave", "reset": "bar"})
+        assert response.json()["effects"][0]["reset"] == "bar"
+        status = (await client.get(BASE)).json()
+        assert status["effects"][0]["reset"] == "bar"
+        assert "reset" in status["auto"]
+
+        response = await client.post(BASE + "/start", json={"group": "Spots", "effect": "beat_bump"})
+        assert response.json()["effects"][0]["reset"] == "none"
+        response = await client.post(BASE + "/start", json={"group": "Spots", "effect": "chase", "reset": "often"})
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
     async def test_selection_order_is_kept_saved_and_reloaded(self, client: AsyncClient, db_session, live_engine):
         rig, ids = await three_spots(db_session)
         live_engine.set_fixture_manager(await build_manager_for_rig_id(db_session, rig.id))

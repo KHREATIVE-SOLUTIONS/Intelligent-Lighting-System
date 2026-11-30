@@ -478,6 +478,9 @@ class GroupDimmerStart(BaseModel):
     # The chase's and the wave's high and low, MA style. Given, they replace level and floor.
     high: Optional[float] = Field(None, ge=0.0, le=1.0)
     low: Optional[float] = Field(None, ge=0.0, le=1.0)
+    # D6, chase and wave: restart the step or cycle on each "bar" or "phrase"
+    # (4 bars) line, or "none". Omitted: phrase.
+    reset: Optional[str] = None
     # Keep a given selection as the group's order, on the live rig as well.
     save_order: bool = True
 
@@ -571,7 +574,7 @@ async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: Async
         direction=body.direction, speed_beats=body.speed_beats, width=body.width, fade=body.fade,
         blocks=body.blocks, wings=body.wings, phase_deg=body.phase_deg,
         shape=body.shape, cycle_beats=body.cycle_beats, spread_deg=body.spread_deg, duty=body.duty,
-        groups=body.groups,
+        groups=body.groups, reset=body.reset,
     )
     try:
         bump = engine.group_dimmers.start(name, selection, settings, positions=known)

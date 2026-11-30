@@ -562,8 +562,13 @@ class AutoDimmer:
                     "shape": s.shape if s.effect == "wave" else None,
                     "direction": s.direction if s.effect in ("chase", "wave") else None,
                     "downbeat_only": s.downbeat_only if s.effect == "beat_bump" else None,
+                    # D6: the chase or wave restarts its lap on this line (phrase by default).
+                    "reset": e.get("reset") or s.cleaned().reset,
                 })
         order = running.get(GROUP, {}).get("order") or []
+        # The phase reset of the layer that has one (a chase or wave); none for hits alone.
+        reset = next((layer["reset"] for layer in layers if layer["effect"] in ("chase", "wave")), "none") \
+            if layers else None
         return {
             "enabled": bool(enabled),
             "engaged": bool(self.engaged and current is not None),
@@ -582,6 +587,7 @@ class AutoDimmer:
             "situation": current.situation if current is not None else None,
             "rate_beats": current.rate_beats if current is not None else None,
             "order_mode": current.order_mode if current is not None else None,
+            "reset": reset,
             "order": order,
             "layers": layers,
             "since_bar": d.landed_bar,
