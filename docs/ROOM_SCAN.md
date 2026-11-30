@@ -1950,6 +1950,9 @@ the 3D view has the rig again, the switch is gone.
   drawn as points. The copy is not updated by Edit Room: walls moved by hand
   leave the scan where it was, which is the point, but is worth saying in the
   dialog.
+- **Measured.** Decimating a 1,009,212-triangle room (the size of a dense
+  phone scan) to the cap took 1.1 s, 2.1 s with UVs, on the dev machine, inside
+  the apply's worker thread.
 
 ## What slice 37 built
 
