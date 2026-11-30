@@ -250,8 +250,15 @@ def _obj_looks(
     total = len(faces)
 
     # Triangles by the image they are drawn with: materials that share an image count together.
-    counts = np.bincount(tri_materials[tri_materials >= 0], minlength=len(material_names)) \
-        if (tri_materials >= 0).any() else np.zeros(len(material_names), dtype=np.int64)
+    def per_material(chosen: np.ndarray) -> np.ndarray:
+        named = tri_materials[chosen]
+        named = named[named >= 0]
+        return np.bincount(named, minlength=len(material_names)) if len(named) \
+            else np.zeros(len(material_names), dtype=np.int64)
+
+    counts = per_material(np.ones(total, dtype=bool))
+    # A triangle can show the image only where all three corners have a texture coordinate.
+    mapped = per_material(((tri_uvs >= 0) & (tri_uvs < len(texcoords))).all(axis=1))
     by_image: Dict[Tuple[str, str], List[int]] = {}
     for index, name in enumerate(material_names):
         material = materials.get(name)
@@ -259,29 +266,36 @@ def _obj_looks(
             by_image.setdefault((homes[name], material.map_kd), []).append(index)
 
     if by_image:
-        ranked = sorted(by_image.items(), key=lambda item: -int(counts[item[1]].sum()))
+        # A named texture that cannot be used leaves the plain mesh: no Kd tint stands in for it.
+        ranked = sorted(by_image.items(), key=lambda item: (-int(mapped[item[1]].sum()), -int(counts[item[1]].sum())))
         (folder, file), chosen = ranked[0]
-        covered = int(counts[chosen].sum())
+        covered = int(mapped[chosen].sum())
+        if not covered:
+            notes.append(
+                f"The OBJ's triangles have no texture coordinates (`vt`) for '{file}'; the room is drawn without it."
+            )
+            return
         data = _fetch(resolve, file, folder)
         mime = image_mime(data) if data is not None else None
         if data is None:
             notes.append(f"The texture '{file}' the .mtl names is not in the zip; the room is drawn without it.")
-        elif mime is None:
-            notes.append(f"The texture '{file}' is not a PNG or JPEG image; the room is drawn without it.")
-        else:
-            if len(ranked) > 1:
-                notes.append(
-                    f"The OBJ has {len(ranked)} texture images; its display copy uses '{file}', "
-                    f"which covers {covered:,} of its {total:,} triangles. The others take one colour of it."
-                )
-            elif covered < total:
-                notes.append(
-                    f"Only {covered:,} of the OBJ's {total:,} triangles are textured; "
-                    "the others take one colour of the texture."
-                )
-            _split_for_uvs(mesh, np.isin(tri_materials, chosen), tri_uvs, texcoords)
-            mesh.texture, mesh.texture_mime = data, mime
             return
+        if mime is None:
+            notes.append(f"The texture '{file}' is not a PNG or JPEG image; the room is drawn without it.")
+            return
+        if len(ranked) > 1:
+            notes.append(
+                f"The OBJ has {len(ranked)} texture images; its display copy uses '{file}', "
+                f"which covers {covered:,} of its {total:,} triangles. The others take one colour of it."
+            )
+        elif covered < total:
+            notes.append(
+                f"Only {covered:,} of the OBJ's {total:,} triangles are textured; "
+                "the others take one colour of the texture."
+            )
+        _split_for_uvs(mesh, np.isin(tri_materials, chosen), tri_uvs, texcoords)
+        mesh.texture, mesh.texture_mime = data, mime
+        return
 
     # No texture to draw with: each material's Kd as a flat colour, where any is not plain white.
     tints = {}
@@ -348,6 +362,8 @@ def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[
     material_index: Dict[str, int] = {}
     current = -1
     bad_lines = 0
+    # Texture coordinates and materials are gathered only where the .mtl beside the OBJ can be read.
+    looks = resolve is not None
     for line in content.splitlines():
         if line.startswith(b"v "):
             parts = line.split()
@@ -355,7 +371,7 @@ def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[
                 vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
             except (IndexError, ValueError):
                 bad_lines += 1
-        elif line.startswith(b"vt "):
+        elif looks and line.startswith(b"vt "):
             parts = line.split()
             try:
                 texcoords.append((float(parts[1]), float(parts[2]) if len(parts) > 2 else 0.0))
@@ -371,6 +387,8 @@ def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[
                     index = int(pieces[0])
                     # Counted from 1; a negative index counts back from the last point read.
                     corners.append(index - 1 if index > 0 else len(vertices) + index)
+                    if not looks:
+                        continue
                     if len(pieces) > 1 and pieces[1]:
                         tex = int(pieces[1])
                         coords.append(tex - 1 if tex > 0 else len(texcoords) + tex)
@@ -381,9 +399,10 @@ def parse_obj(content: bytes, source_file: str = "", resolve: Optional[Callable[
                 continue
             if len(corners) >= 3:
                 faces.extend(fan(corners))
-                tri_uvs.extend(fan(coords))
-                tri_materials.extend([current] * (len(corners) - 2))
-        elif resolve is not None:
+                if looks:
+                    tri_uvs.extend(fan(coords))
+                    tri_materials.extend([current] * (len(corners) - 2))
+        elif looks:
             name = _keyword(line, b"usemtl")
             if name is not None:
                 current = material_index.setdefault(name, len(material_names))

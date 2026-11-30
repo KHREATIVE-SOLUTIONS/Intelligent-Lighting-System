@@ -95,6 +95,43 @@ class TestZipPreviewAndApply:
         assert_the_hall({"summary": {**stored["room"], "raised_areas": len(stored["risers"])}, "room_shell": stored})
 
     @pytest.mark.asyncio
+    async def test_a_textured_obj_zip_serves_its_texture_and_says_which(
+        self, client: AsyncClient, sample_rig_data, sample_fixture_data,
+    ):
+        """Slice 40: the .mtl's image with most triangles is in the served GLB, and the answer says so."""
+        import numpy as np
+
+        from app.services.room_scan.gltf import parse_glb
+        from tests.unit.test_room_scan_display_mesh import png
+        from tests.unit.test_room_scan_obj_texture import textured_obj
+
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data, lights=[])
+        vertices, faces = as_a_phone_has_it()
+        uvs = (vertices[:, [0, 2]] - vertices[:, [0, 2]].min(axis=0)) / np.ptp(vertices[:, [0, 2]], axis=0)
+        most = len(faces) * 2 // 3
+        obj = textured_obj(vertices, faces, uvs, [("wall", np.arange(most)), ("floor", np.arange(most, len(faces)))],
+                           mtllib="hall.mtl")
+        wall = png(16, 16)
+        archive = write_zip([
+            ("hall.obj", obj), ("hall.mtl", b"newmtl wall\nmap_Kd wall.png\nnewmtl floor\nmap_Kd floor.png\n"),
+            ("wall.png", wall), ("floor.png", png(4, 4, (0, 255, 0))),
+        ], compression=zipfile.ZIP_DEFLATED)
+
+        response = await client.post(
+            f"/api/rigs/{rig_id}/room-scan", files=upload("hall.zip", archive), params={"apply": True},
+        )
+
+        assert response.status_code == 200, response.text
+        applied = response.json()
+        assert any("2 texture images" in line and "'wall.png'" in line for line in applied["assumptions"])
+        info = (await client.get(f"/api/rigs/{rig_id}")).json()["room_mesh_info"]
+        assert info["textured"] is True and info["texture_px"] == [16, 16]
+        served = await client.get(f"/api/rigs/{rig_id}/room-scan/mesh")
+        assert served.status_code == 200
+        back = parse_glb(served.content, "room.glb")
+        assert back.texture == wall and back.uvs is not None
+
+    @pytest.mark.asyncio
     async def test_of_several_models_one_is_read_and_the_answer_says_which(
         self, client: AsyncClient, sample_rig_data, sample_fixture_data,
     ):

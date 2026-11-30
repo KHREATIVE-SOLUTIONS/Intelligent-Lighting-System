@@ -84,6 +84,23 @@ class TestTexture:
         assert found.shell["room"] == expected.shell["room"]
         assert found.shell["risers"] == expected.shell["risers"]
 
+    def test_the_room_is_unchanged_when_every_corner_has_its_own_vt(self):
+        # The worst seams: each triangle its own three coordinates, so every point is split.
+        vertices, faces, scanned = scanned_room()
+        uvs = room_uvs(vertices)[faces.reshape(-1)]
+        lines = ["mtllib model.mtl"] + [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in scanned]
+        lines += [f"vt {u:.6f} {v:.6f}" for u, v in uvs] + ["usemtl wall"]
+        lines += [f"f {a + 1}/{3 * i + 1} {b + 1}/{3 * i + 2} {c + 1}/{3 * i + 3}" for i, (a, b, c) in enumerate(faces)]
+        obj = ("\n".join(lines) + "\n").encode()
+        mesh = read_scan_file("scan.zip", write_zip([
+            ("model.obj", obj), ("model.mtl", b"newmtl wall\nmap_Kd wall.png\n"), ("wall.png", WALL),
+        ]))
+        alone = read_scan_file("model.obj", obj)
+        assert mesh.texture == WALL and len(mesh.vertices) > len(alone.vertices)
+        found, expected = extract_room(mesh), extract_room(alone)
+        assert found.shell["room"] == expected.shell["room"]
+        assert found.shell["risers"] == expected.shell["risers"]
+
     def test_a_seam_gives_a_point_one_vertex_for_each_coordinate(self):
         obj = (b"mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\n"
                b"vt 0 0\nvt 1 0\nvt 1 1\nvt 0.5 0.25\nvt 0.5 0.5\nvt 0.5 0.75\n"
@@ -140,7 +157,8 @@ class TestTexture:
 class TestFallBack:
 
     def test_a_missing_texture_leaves_the_plain_mesh_with_a_warning(self):
-        archive, obj = one_material_zip(texture=None)
+        # Kd 0.8 is what exporters write beside a map: it must not stand in for the missing image.
+        archive, obj = one_material_zip(texture=None, mtl=b"newmtl wall\nKd 0.8 0.8 0.8\nmap_Kd textures/wall.png\n")
         mesh = read_scan_file("polycam.zip", archive)
         alone = read_scan_file("model.obj", obj)
         assert mesh.texture is None and mesh.uvs is None and mesh.colors is None
@@ -162,6 +180,18 @@ class TestFallBack:
         display = display_of(mesh)
         assert display.info["textured"] is False and read_back(display).texture is None
         assert any("could not be read" in note for note in display.info["notes"])
+
+    def test_faces_without_vt_are_not_drawn_with_one_texel(self):
+        vertices, faces, scanned = scanned_room()
+        obj = ("mtllib model.mtl\n" + "\n".join(f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in scanned)
+               + "\nusemtl wall\n" + "\n".join(f"f {a + 1}//1 {b + 1}//1 {c + 1}//1" for a, b, c in faces)
+               + "\n").encode()
+        mesh = read_scan_file("scan.zip", write_zip([
+            ("model.obj", obj), ("model.mtl", b"newmtl wall\nKd 0.8 0.8 0.8\nmap_Kd wall.png\n"), ("wall.png", WALL),
+        ]))
+        assert mesh.texture is None and mesh.uvs is None and mesh.colors is None
+        assert any("no texture coordinates" in note for note in mesh.notes)
+        assert display_of(mesh).info["textured"] is False
 
     def test_a_missing_mtl_is_a_warning(self):
         vertices, faces, scanned = scanned_room()
