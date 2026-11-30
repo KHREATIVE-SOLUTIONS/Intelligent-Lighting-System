@@ -312,7 +312,7 @@ class _Zip(_Bundle):
 
 # What may be sent beside a scan as separate files (slice 41): an OBJ's .mtl and its images, and the models.
 LOOSE_ENDINGS = frozenset(("obj", "mtl", "png", "jpg", "jpeg", "usd") + PREFERENCE)
-LOOSE_SHOWN = ".obj, .mtl, .png, .jpg, .jpeg and the scan files listed"
+LOOSE_SHOWN = ".obj, .mtl, .png, .jpg, .jpeg and the scan files (.ply, .glb, .gltf, .usdz, .usdc, .usda, .json)"
 SEND_AGAIN = "Send the .obj with its .mtl and texture image, or one scan file, or a zip of the scan's files."
 
 
@@ -381,11 +381,19 @@ class _Files(_Bundle):
         return said
 
     def nothing_to_read(self) -> RoomScanError:
+        # What was left alone is named too: a zip chosen with a thumbnail is otherwise a dead end.
+        alone = (
+            f" {_listed(self.ignored, most=3)} {'was' if len(self.ignored) == 1 else 'were'} left alone: "
+            "a zip is read only when it is sent on its own."
+            if any(_ending(name) == "zip" for name in self.ignored)
+            else f" {_listed(self.ignored, most=3)} {'was' if len(self.ignored) == 1 else 'were'} left alone."
+            if self.ignored else ""
+        )
         if not self.files:
-            return RoomScanError(f"None of the files sent is a scan or part of one. {SEND_AGAIN}")
+            return RoomScanError(f"None of the files sent is a scan or part of one.{alone} {SEND_AGAIN}")
         return RoomScanError(
             f"None of the files sent is a scan this can read: no {MODEL_ENDINGS} was among them "
-            f"(they are {_listed([path for path, _ in self.files], most=3)}). {SEND_AGAIN}"
+            f"(they are {_listed([path for path, _ in self.files], most=3)}).{alone} {SEND_AGAIN}"
         )
 
     def not_read(self, others: List[str]) -> str:

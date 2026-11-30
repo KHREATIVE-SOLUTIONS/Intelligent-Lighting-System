@@ -1869,9 +1869,11 @@ this, the upload took one file, so the `.mtl` and image could not be sent.
     **Left alone and named** in `assumptions`: anything else, hidden names
     such as `.DS_Store`, and a `.zip` sent among several files. *"'notes.txt'
     was sent with the scan and left alone: only .obj, .mtl, .png, .jpg, .jpeg
-    and the scan files listed are read."* A second file with the same name
-    (capitals aside) is left alone: *"'WALL.png' was sent twice; the first
-    was read."*
+    and the scan files (.ply, .glb, .gltf, .usdz, .usdc, .usda, .json) are
+    read."* A second file with the same name (capitals aside) is left alone:
+    *"'WALL.png' was sent twice; the first was read."* Where nothing sent is a
+    model, the refusal names what was left alone, and for a zip says *"a zip
+    is read only when it is sent on its own"*.
   - **Where a file is missing**, the fallback is slice 40's and so is the
     sentence, with the place named truly: *"The OBJ names 'hall.mtl', which is
     not among the files sent; the room is drawn without its colours."* and
@@ -1913,7 +1915,7 @@ on: the walls carry the texture, as with the zip. `room_mesh_info` says
 `"textured": true`. With curl: `-F files=@room.obj -F files=@room.mtl -F
 files=@room.png`.
 
-- **Tests.** Backend: `tests/unit/test_room_scan_obj_multifile.py` (21).
+- **Tests.** Backend: `tests/unit/test_room_scan_obj_multifile.py` (22).
   - The loose files give the zip's vertices, faces, UVs and texture exactly,
     and UVs flipped to glTF through the display copy. A seam keeps both
     coordinates, and the image with the most triangles is chosen.
@@ -1924,8 +1926,9 @@ files=@room.png`.
     list is refused.
   - Ignored files are named, as is a zip among several, a folder in a name is
     dropped, and a name sent twice reads the first.
-  - `.obj` is chosen over `.ply` with the note, and a set with no model is
-    refused naming the files.
+  - `.obj` is chosen over `.ply` with the note. A set with no model is
+    refused, naming the files kept and those left alone, and a zip sent with a
+    thumbnail is told to be sent on its own.
   - The byte and file limits are tested at their edge, and ignored files
     count toward them.
 
@@ -1952,7 +1955,7 @@ files=@room.png`.
   `roomScan.test.ts` (+2): `filesProblem` and `chosenFilesText`; the accept
   list's expected endings are updated.
 - **What was run** (Nov 29, the main checkout's venv). Backend: `pytest
-  tests/ -k "scan or room"` **1549 passed** (1522 after slice 40, plus the 27
+  tests/ -k "scan or room"` **1550 passed** (1522 after slice 40, plus the 28
   new). Frontend: `npx tsc --noEmit -p .` shows only the 13 known baseline
   errors, none in the Room Scan files. **`npx vitest run` needed approval in
   this session and did not run: the frontend tests above have not been

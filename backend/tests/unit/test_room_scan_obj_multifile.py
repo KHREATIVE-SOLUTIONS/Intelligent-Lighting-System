@@ -175,8 +175,17 @@ class TestWhatIsSent:
         with pytest.raises(RoomScanError, match="None of the files sent is a scan this can read") as raised:
             read_scan_files([("model.mtl", MTL), ("wall.png", WALL)])
         assert "'model.mtl' and 'wall.png'" in str(raised.value)
-        with pytest.raises(RoomScanError, match="None of the files sent is a scan or part of one"):
+        with pytest.raises(RoomScanError, match="None of the files sent is a scan or part of one") as raised:
             read_scan_files([("a.txt", b"x"), ("b.txt", b"y")])
+        assert "'a.txt' and 'b.txt' were left alone." in str(raised.value)
+
+    def test_a_zip_sent_with_a_thumbnail_is_told_to_be_sent_alone(self):
+        sent, _ = three_files()
+        with pytest.raises(RoomScanError) as raised:
+            read_scan_files([("polycam.zip", write_zip(sent)), ("thumb.png", WALL)])
+        said = str(raised.value)
+        assert "'polycam.zip' was left alone: a zip is read only when it is sent on its own." in said
+        assert "(they are 'thumb.png')" in said
 
 
 class TestLimits:
