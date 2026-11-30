@@ -1853,6 +1853,50 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 44 built
+
+**A scanned point cloud drawn as round dots, and the frontend checked whole**
+(backlog #54). Slice 39 drew each point of a point cloud's copy as a square.
+
+- **Frontend** (`components/rig/previs/ScannedRoomMesh.tsx`):
+  - **Each point is a soft round dot.** `makeRoundDotTexture()` makes one
+    32 × 32 white `DataTexture` whose alpha is solid to 0.6 of the radius,
+    then falls smoothly to 0 at the rim. It is the `PointsMaterial`'s `map`,
+    with an alpha test that cuts the corners away. It is made once per mount,
+    used for the life of the copy, and disposed on unmount. It is a
+    `DataTexture` and not a canvas, so it is made the same way in jsdom.
+  - **The cut follows the opacity.** three compares the alpha test with
+    opacity × map alpha, so a fixed 0.5 would hide every dot once the slider
+    went under 0.5. The test is set to 0.5 × opacity in the frame loop that
+    already reads the refs, and never to 0, so the shader is not rebuilt
+    while the slider moves.
+  - **The rest is slice 39's:** still one `THREE.Points` and one draw call,
+    vertex colours, size in metres with `sizeAttenuation`, no shadows, no
+    depth written, never hit by a ray, and no React state per frame.
+- **No backend change, no new dependency.**
+
+**How to try it.** Apply a point cloud scan (a `.ply` or a points `.glb`) on
+Room Scan, open the 3D view and switch **Scanned room** on. Up close the
+points are round dots, not squares. Drag the point size slider: the dots
+grow and stay round. Drag the opacity slider down to about 0.2: the dots
+fade and do not vanish.
+
+- **Tests.** `ScannedRoom3d.test.tsx` has one new test. It checks that the
+  points' material has a `DataTexture` map that is opaque white in the
+  middle and clear at the corners and the rim, and an alpha test of 0.5 at
+  full opacity. At opacity 0.3 the test is 0.15, at 0 it is still above 0,
+  and the map is disposed once when the view unmounts.
+- **What was run** (Nov 30 2026, at the head of backlog #54). Before this
+  slice, in `frontend/`, the team runner ran the whole `npx vitest run`
+  (**89 files, 1505 tests, all passed**), `npx tsc --noEmit -p .` (only the
+  13 older errors) and `npx vite build` (passed, with only the chunk size
+  warning). After it: `npx tsc --noEmit -p .` still showed exactly the 13
+  older errors, and `npx vitest run src/components/previs src/__tests__ -t
+  Scanned` passed (21 tests in 2 files; `ScannedRoom3d.test.tsx` alone 13).
+  The whole suite and the build were not run again after the change.
+  **Not seen in a browser**: how the dots look on a real scan, and whether
+  the edge looks right at every size.
+
 ## What slice 43 built
 
 **A scanned room's zip whose paths do not match, and a zip sent with loose
@@ -5477,46 +5521,15 @@ Pixar's USD library from the same rooms (slice 24).
 
 ## What is left
 
-- **Slice 32's frontend test has not been run, and nor has the build with
-  it.** `npx vitest run` and `npx vite build` were refused in the session
-  that wrote it, as for slices 29 to 31; `npx tsc --noEmit -p .` ran with
-  its 13 older errors and no new one, and the backend suite ran. Before
-  relying on it, in `frontend/`: `npx vitest run` (it adds one file,
-  `RoomScanDialogHandEdits.test.tsx`, 8 tests) and `npx vite build`. The
-  likeliest thing for a first run to find is the `alert` role it tells the
-  warning by. **Not seen in a browser**: the line under the preview note.
-- **Slice 33's frontend test has not been run, and nor has the build with
-  it.** `npx vitest run` and `npx vite build` were refused in the session
-  that wrote it, as for slices 29 to 32; `npx tsc --noEmit -p .` ran with
-  its 13 older errors and no new one, and the backend suite ran. Before
-  relying on it, in `frontend/`: `npx vitest run` (it adds one file,
-  `RoomScanDialogHandEditsOverhead.test.tsx`, 7 tests, and the 8 of
-  `RoomScanDialogHandEdits.test.tsx` must still pass with the helper
-  changed) and `npx vite build`. **Not seen in a browser.**
-- **Slice 34's frontend tests have not been run, and nor has the build
-  with it.** `npx vitest run` and `npx vite build` were refused in the
-  session that wrote it, as for slices 29 to 33; `npx tsc --noEmit -p .`
-  ran with its 13 older errors and no new one, and the backend suite ran.
-  Before relying on it, in `frontend/`: `npx vitest run` (two new tests,
-  and three older ones hold the new delete question) and `npx vite build`.
-  **Not seen in a browser.**
-- **Slice 35's frontend test has not been run, nor the type-check, nor
-  the build.** `npx vitest run` and `npx vite build` were refused in the
-  session that wrote it, as for slices 29 to 34, and this time the
-  worktree had no `frontend/node_modules`, so `npx tsc --noEmit -p .`
-  could not run either: **the dialog change is checked by no tool.**
-  Before relying on it, in `frontend/`: `npx tsc --noEmit -p .` (13 older
-  errors; none should be in `roomScan.ts`, `RoomScanDialog.tsx` or the new
-  test), `npx vitest run` (one new file,
-  `RoomScanDialogHandEditItems.test.tsx`, 13 tests; the tests of the
-  two older hand-edits files, 8 each, must still pass with
-  `handEditsLine` changed) and `npx vite build`. **Not seen in a browser.**
-- **Slice 36's frontend test has not been run, nor the build.** `npx
-  vitest run` was refused in the session that wrote it; `npx tsc --noEmit
-  -p .` ran with its 13 older errors and no new one, and the backend suite
-  ran. Before relying on it, in `frontend/`: `npx vitest run` (one new file,
-  `RoomScanDialogCarryOver.test.tsx`, 5 tests) and `npx vite build`.
-  **Not seen in a browser.**
+- **The frontend of slices 29 to 43 has been run.** Many of those sessions
+  were refused `npx vitest run` or `npx vite build`, or had no
+  `node_modules`. On Nov 30 2026, at the head of backlog #54, the whole
+  frontend vitest suite passed in `frontend/` (**89 files, 1505 tests**),
+  `npx tsc --noEmit -p .` showed only the 13 older errors, and `npx vite
+  build` passed. **Still not seen in a browser:** slice 29's Turn column at
+  the dialog's width, where Why is already the wide one; slice 30's warning
+  under the stored message; the line under the preview note for slices 31
+  and 32; and none of slices 33 to 36.
 - **What slice 37 leaves** (keep all, the stored list):
   - **The second entry of the two-entry HTTP test is made by hand** (a
     raised area renamed): the test room loses one truss only. Two real
@@ -5693,25 +5706,8 @@ Pixar's USD library from the same rooms (slice 24).
   - **After Apply the dialog's line counts areas**; the names are in the
     list under it since slice 35. Which fields were kept (name, height)
     is still only in the answer's `hand_edits.message`.
-- **Slice 31's frontend tests have not been run, and nor has the build
-  with it.** `npx vitest run` and `npx vite build` were refused in the
-  session that wrote it, as for slices 29 and 30; `npx tsc --noEmit -p .`
-  ran with its 13 older errors and no new one, and the backend suite ran.
-  Before relying on it, in `frontend/`: `npx vitest run` (it adds one file,
-  `RoomScanDialogDjBoothPreview.test.tsx`, 8 tests) and `npx vite build`.
-  The likeliest thing for a first run to find is in that file: it tells
-  the warning from the plain line by the `alert` role and a class name of
-  the MUI Alert. **Not seen in a browser**: the line under the preview
-  note.
 - **The preview's mark goes only so far** (slice 31): see the slice 30
   list below, which it closes two points of and adds to.
-- **Slice 30's frontend tests have not been run, and nor has the build
-  with it.** `npx vitest run` and `npx vite build` were refused in the
-  session that wrote it; `npx tsc --noEmit -p .` ran with its 13 older
-  errors and no new one, and the backend suite ran. Before relying on it,
-  in `frontend/`: `npx vitest run` (it adds one file,
-  `RoomScanDialogDjBoothDropped.test.tsx`, 6 tests) and `npx vite build`.
-  **Not seen in a browser**: the warning under the stored message.
 - **Keeping the DJ booth mark goes only so far** (slices 30 and 31):
   - *Closed by slice 31:* a kind changed by hand no longer loses the mark
     at the next scan. It is kept, mark and kind, where the stored `basis`
@@ -5755,18 +5751,6 @@ Pixar's USD library from the same rooms (slice 24).
   - **Heights are not compared.** Two raised areas of one kind stacked on
     the same footprint are told apart only by their place in the list.
 
-- **Slice 29's tests have not been run, and nor has the build with it.**
-  `npx vitest run` and `npm run build` were refused in the session that
-  wrote it; `npx tsc --noEmit -p .` ran, with its 13 older errors and no
-  new one. Before relying on it, in `frontend/`: `npx vitest run` (1222
-  passed in 59 files before the slice; it adds 13 tests and one file,
-  `RoomScanDialogTurn.test.tsx`, and 6 of the 13 are in `roomScan.test.ts`)
-  and `npm run build`. The likeliest thing for a first run to find is in
-  `RoomScanDialogTurn.test.tsx`: it is the first test to draw the Room Scan
-  dialog at all, and it chooses a file through the hidden file input and
-  reads the table by its roles. **Not seen in a browser**: how the Turn
-  column sits in the table at the dialog's width, where Why is already the
-  wide one.
 - **The Turn column goes only so far** (slice 29):
   - **It is the number the server gives**, clockwise seen from above. It
     does not say what the fixture's `rotation_y` was or will be, which runs
