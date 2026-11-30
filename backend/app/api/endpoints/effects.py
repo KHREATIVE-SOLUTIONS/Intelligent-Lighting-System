@@ -458,6 +458,8 @@ class GroupDimmerStart(BaseModel):
     floor: float = Field(0.0, ge=0.0, le=1.0)
     level: float = Field(1.0, ge=0.0, le=1.0)
     beat_source: str = "auto"
+    # odd_even effect only: odd_even, left_right or inside_outside.
+    split: str = "odd_even"
     # Keep a given selection as the group's order, on the live rig as well.
     save_order: bool = True
 
@@ -519,7 +521,7 @@ async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: Async
     settings = group_dimmer.BumpSettings(
         effect=body.effect, decay_ms=body.decay_ms, downbeat_only=body.downbeat_only,
         order_mode=body.order_mode, seed=body.seed, floor=body.floor, level=body.level,
-        beat_source=body.beat_source,
+        beat_source=body.beat_source, split=body.split,
     )
     try:
         bump = engine.group_dimmers.start(name, selection, settings, positions=known)

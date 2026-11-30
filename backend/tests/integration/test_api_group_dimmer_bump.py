@@ -96,6 +96,32 @@ class TestGroupDimmerApi:
         assert not live_engine.group_dimmers.active
 
     @pytest.mark.asyncio
+    async def test_start_odd_even_with_a_split(self, client: AsyncClient, db_session, live_engine):
+        rig, ids = await three_spots(db_session)
+        live_engine.set_fixture_manager(await build_manager_for_rig_id(db_session, rig.id))
+        picked = [ids[2], ids[0], ids[1]]
+
+        response = await client.post(BASE + "/start", json={
+            "group": "Spots", "fixture_ids": picked, "effect": "odd_even", "save_order": False,
+        })
+        assert response.status_code == 200, response.text
+        effect = response.json()["effects"][0]
+        assert effect["effect"] == "odd_even" and effect["split"] == "odd_even"
+        # Odd by selection order: the 1st and 3rd picked.
+        assert effect["sides"] == {"a": [ids[2], ids[1]], "b": [ids[0]]}
+
+        response = await client.post(BASE + "/start", json={"group": "Spots", "fixture_ids": picked,
+                                                            "effect": "odd_even", "split": "inside_outside",
+                                                            "save_order": False})
+        assert response.json()["effects"][0]["sides"] == {"a": [ids[0]], "b": [ids[2], ids[1]]}
+        status = (await client.get(BASE)).json()
+        assert "odd_even" in status["available_effects"] and "left_right" in status["splits"]
+        assert (await client.post(BASE + "/start", json={"group": "Spots", "fixture_ids": picked,
+                                                         "effect": "odd_even", "split": "zigzag"})).status_code == 400
+        await client.post(BASE + "/stop", json={})
+        assert not live_engine.group_dimmers.active
+
+    @pytest.mark.asyncio
     async def test_tap_tempo(self, client: AsyncClient, live_engine):
         first = (await client.post(BASE + "/tap")).json()
         assert first["tap_bpm"] is None
