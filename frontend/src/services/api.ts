@@ -40,6 +40,22 @@ import {
   roomScanParams, roomScanPath, roomScanUndoPath, roomShellItemPath, roomShellListPath, roomShellPath, roomShellUndoPath,
 } from '../utils/roomScan';
 import type { OutlineAnswer, OutlineChanges, OutlineRead } from '../utils/roomWallsEdit';
+import { pillarListPath, pillarPath } from '../utils/roomPillarEdit';
+import type { PillarAdd } from '../utils/roomPillarEdit';
+import type { RoomShell, RoomShellPillar } from '../types';
+
+/** What the pillar routes answer (slice 45): the room as stored, and the undo the change left. */
+export interface PillarChanged {
+  rig_id: number;
+  kind: 'pillars';
+  index: number;
+  item?: RoomShellPillar;
+  removed?: RoomShellPillar;
+  room_shell: RoomShell;
+  undo: { available: number; label: string | null };
+  fixtures_moved: never[];
+  message: string;
+}
 import {
   autoGroupsPath, handoffPackPath, patchSheetPath, readdressPath, readinessPath, setModesPath, undoFixPath,
 } from '../utils/readiness';
@@ -1606,6 +1622,18 @@ export const roomScanApi = {
    */
   addShellItem: async (rigId: number, kind: ShellItemKind, item: ShellItemAdd): Promise<ShellItemAdded> => {
     const response = await api.post(roomShellListPath(rigId, kind), item);
+    return response.data;
+  },
+
+  /** Puts a pillar into the stored room by hand (slice 45). Refused (422) when any of it is outside the walls. */
+  addPillar: async (rigId: number, pillar: PillarAdd): Promise<PillarChanged> => {
+    const response = await api.post(pillarListPath(rigId), pillar);
+    return response.data;
+  },
+
+  /** Takes one pillar out of the stored room. `undoShellEdit` brings it back. */
+  deletePillar: async (rigId: number, index: number): Promise<PillarChanged> => {
+    const response = await api.delete(pillarPath(rigId, index));
     return response.data;
   },
 

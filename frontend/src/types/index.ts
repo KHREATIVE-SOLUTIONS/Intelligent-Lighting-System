@@ -268,6 +268,31 @@ export interface RoomShellRing {
 }
 
 /**
+ * A pillar standing in the room (slice 45): round or a box on the plan, from
+ * its base up to the ceiling unless it has a height of its own.
+ */
+export interface RoomShellPillar {
+  name?: string;
+  shape: 'round' | 'box';
+  center_x: number;
+  center_z: number;
+  /** Round: centre to its face. */
+  radius?: number;
+  /** Box: along its heading, and square to it. */
+  width?: number;
+  depth?: number;
+  /** Box: degrees clockwise from across the room seen from above, as a raised area's. */
+  heading_deg?: number;
+  /** How far above the floor it starts: 0 on the floor. */
+  base_height?: number;
+  /** How tall it is from its base. Left out, it reaches the ceiling. */
+  height?: number;
+  suggested?: boolean;
+  added_by_hand?: boolean;
+  basis?: string;
+}
+
+/**
  * The room around a rig, in metres and in the rig's own axes: origin at the
  * centre of the floor, X across, Y up, -Z upstage. Mirrors `RoomShell` in
  * backend/app/services/demo/venue_presets.py. Angles are degrees clockwise
@@ -328,6 +353,8 @@ export interface RoomShell {
   truss_lines?: RoomShellLine[] | null;
   /** Rings of truss found overhead. Absent from a shell stored before rings were read. */
   truss_rings?: RoomShellRing[] | null;
+  /** Pillars standing in the room (slice 45). Absent from a shell stored before pillars were read. */
+  pillars?: RoomShellPillar[] | null;
   hanging_bands?: Array<{
     height: number; top?: number; lines?: number; rings?: number; suggested?: boolean; basis?: string;
   }> | null;

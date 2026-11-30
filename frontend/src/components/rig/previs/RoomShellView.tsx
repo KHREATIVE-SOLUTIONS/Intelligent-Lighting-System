@@ -9,7 +9,7 @@
  * with the walls, the dome is drawn only while the camera is under it, so a
  * camera outside the room looks straight in.
  */
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { RoomShell } from '../../../types';
@@ -41,9 +41,80 @@ import {
   usableLine,
 } from './roomShell';
 import type { OutlinePoint } from './roomShell';
+import { pillarMatrices, scanPillars } from './pillars';
+import type { DrawnPillar } from './pillars';
 
 /** One array for "no truss", so a caller that passes none does not rebuild the room each render. */
 const NO_ROWS: TrussRow[] = [];
+
+/** A pillar is bare structure: a little lighter than the walls, so it reads against them. */
+const PILLAR_COLOUR = '#4a4c56';
+
+/** Never hit by a ray: a pillar is scenery, and must not take a press meant for a fixture behind it. */
+const NO_RAYCAST = () => undefined;
+
+/**
+ * The pillars of a scanned room (slice 45): one InstancedMesh for the round
+ * ones and one for the boxes, so a room full of columns is two draw calls.
+ * Matrices are written once when the pillars change, never per frame, and no
+ * React state is touched while the view runs. Each mesh is keyed on its count:
+ * an InstancedMesh's count is fixed when it is made.
+ */
+const ScanPillars = memo(function ScanPillars({ pillars }: { pillars: DrawnPillar[] }) {
+  const round = useMemo(() => pillars.filter((pillar) => pillar.shape === 'round'), [pillars]);
+  const boxes = useMemo(() => pillars.filter((pillar) => pillar.shape === 'box'), [pillars]);
+  const parts = useMemo(() => {
+    const cylinder = new THREE.CylinderGeometry(1, 1, 1, 24);
+    cylinder.translate(0, 0.5, 0);
+    const cube = new THREE.BoxGeometry(1, 1, 1);
+    cube.translate(0, 0.5, 0);
+    const material = new THREE.MeshStandardMaterial({ color: PILLAR_COLOUR, roughness: 0.9, metalness: 0 });
+    return { cylinder, cube, material };
+  }, []);
+  useEffect(() => () => {
+    parts.cylinder.dispose();
+    parts.cube.dispose();
+    parts.material.dispose();
+  }, [parts]);
+
+  const roundRef = useRef<THREE.InstancedMesh>(null);
+  const boxRef = useRef<THREE.InstancedMesh>(null);
+  useLayoutEffect(() => {
+    for (const [mesh, list] of [[roundRef.current, round], [boxRef.current, boxes]] as const) {
+      if (!mesh) continue;
+      pillarMatrices(list).forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+  }, [round, boxes]);
+
+  return (
+    <group>
+      {round.length > 0 && (
+        <instancedMesh
+          key={`round-${round.length}`}
+          ref={roundRef}
+          args={[parts.cylinder, parts.material, round.length]}
+          raycast={NO_RAYCAST}
+          castShadow
+          receiveShadow
+          dispose={null}
+        />
+      )}
+      {boxes.length > 0 && (
+        <instancedMesh
+          key={`box-${boxes.length}`}
+          ref={boxRef}
+          args={[parts.cube, parts.material, boxes.length]}
+          raycast={NO_RAYCAST}
+          castShadow
+          receiveShadow
+          dispose={null}
+        />
+      )}
+    </group>
+  );
+});
 
 /** The club room's own floor and ceiling colours (ClubRoom.tsx), so an outlined room matches a box one. */
 const OUTLINE_FLOOR = '#3c3d45';
@@ -168,6 +239,7 @@ export const RoomShellView = memo(function RoomShellView({
       walls: buildLedWalls((shell.led_walls ?? []).filter(usableBox)),
     };
   }, [shell, dome, layout, trussRows]);
+  const pillars = useMemo(() => scanPillars(shell), [shell]);
 
   useEffect(() => () => {
     built.overhead?.dispose();
@@ -200,6 +272,7 @@ export const RoomShellView = memo(function RoomShellView({
       {built.risers && <mesh geometry={built.risers} material={mattMaterial} receiveShadow dispose={null} />}
       {built.overhead && <mesh geometry={built.overhead} material={mattMaterial} dispose={null} />}
       {built.rings && <mesh geometry={built.rings} material={mattMaterial} dispose={null} />}
+      {pillars.length > 0 && <ScanPillars pillars={pillars} />}
       {outline && <OutlineRoom outline={outline} height={layout.ceilingY} ceiling={!dome} />}
       {built.walls && (
         <>

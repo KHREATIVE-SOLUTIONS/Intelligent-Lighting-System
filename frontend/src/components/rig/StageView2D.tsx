@@ -69,6 +69,9 @@ const ROOM_WALL = '#90a4ae';
 const ROOM_RAISED = '#8d6e63';
 const ROOM_RAISED_TEXT = '#d7ccc8';
 const ROOM_TRUSS = '#4db6ac';
+/** A pillar: solid grey, a little lighter than the floor, with a darker edge. */
+const ROOM_PILLAR = '#6b6e7a';
+const ROOM_PILLAR_EDGE = '#2f3138';
 // The tag on the DJ's booth where it is only a guess: the amber of a guessed position in the 3D view (GUESS_COLOR).
 const DJ_BOOTH_GUESS = '#ffb74d';
 // The selection's own blue, as the ring round a selected fixture.
@@ -1476,6 +1479,29 @@ export default function StageView2D({
                   strokeWidth={0.05}
                 />
                 {labels && roomLabel(labels.trussRings[index], ROOM_TRUSS)}
+              </g>
+            ))}
+            {/* Pillars (slice 45): solid footprints, drawn over the floor and under the fixtures. */}
+            {plan.pillars.map((pillar) => (
+              <g key={`scan-pillar-${pillar.index}`} data-testid="room-plan-pillar" data-shape={pillar.shape}>
+                <title>{pillar.tooltip}</title>
+                {pillar.shape === 'round' ? (
+                  <circle
+                    cx={toSvgX(pillar.centerX)}
+                    cy={toSvgY(pillar.centerZ)}
+                    r={pillar.radius}
+                    fill={ROOM_PILLAR}
+                    stroke={ROOM_PILLAR_EDGE}
+                    strokeWidth={0.03}
+                  />
+                ) : (
+                  <polygon
+                    points={pillar.corners.map((corner) => `${toSvgX(corner.x)},${toSvgY(corner.z)}`).join(' ')}
+                    fill={ROOM_PILLAR}
+                    stroke={ROOM_PILLAR_EDGE}
+                    strokeWidth={0.03}
+                  />
+                )}
               </g>
             ))}
           </g>

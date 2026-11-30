@@ -25,6 +25,7 @@ import { pickDjBooth } from './previs/boothPick';
 import type { BoothSource } from './previs/boothPick';
 import { boxCorners, boxHeading, headingText } from './previs/raisedArea';
 import { scanRings, scanRisers, usableLine } from './previs/roomShell';
+import { pillarCorners, pillarWords, scanPillars } from './previs/pillars';
 
 export type PlanPoint = { x: number; z: number };
 export type PlanBounds = { xMin: number; xMax: number; zMin: number; zMax: number };
@@ -93,12 +94,27 @@ export interface PlanTrussRing {
   tooltip: string;
 }
 
+export interface PlanPillar {
+  index: number;
+  shape: 'round' | 'box';
+  centerX: number;
+  centerZ: number;
+  /** Round: its radius. */
+  radius: number;
+  /** Box: its four corners, turned to its heading. Empty for a round one. */
+  corners: PlanPoint[];
+  label: string;
+  tooltip: string;
+}
+
 export interface RoomPlan {
   /** Null when the shell has things in it but no room that can be drawn. */
   walls: PlanWalls | null;
   raised: PlanRaised[];
   trussLines: PlanTrussLine[];
   trussRings: PlanTrussRing[];
+  /** Pillars standing in the room (slice 45): a circle, or a box turned to its heading. */
+  pillars: PlanPillar[];
   /** The box round everything above. */
   bounds: PlanBounds;
 }
@@ -213,7 +229,18 @@ export function roomPlan(shell: RoomShell | null | undefined): RoomPlan | null {
     };
   });
 
-  if (!walls && raised.length + trussLines.length + trussRings.length === 0) return null;
+  const pillars: PlanPillar[] = scanPillars(shell).map((pillar) => ({
+    index: pillar.index,
+    shape: pillar.shape,
+    centerX: pillar.x,
+    centerZ: pillar.z,
+    radius: pillar.radius,
+    corners: pillar.shape === 'box' ? pillarCorners(pillar).map(([x, z]) => ({ x, z })) : [],
+    label: pillar.name,
+    tooltip: pillarWords(pillar, room && usableRoom(room) ? room.height : null),
+  }));
+
+  if (!walls && raised.length + trussLines.length + trussRings.length + pillars.length === 0) return null;
 
   const xs: number[] = [];
   const zs: number[] = [];
@@ -233,9 +260,17 @@ export function roomPlan(shell: RoomShell | null | undefined): RoomPlan | null {
     xs.push(ring.centerX - reach, ring.centerX + reach);
     zs.push(ring.centerZ - reach, ring.centerZ + reach);
   }
+  for (const pillar of pillars) {
+    if (pillar.corners.length) {
+      for (const corner of pillar.corners) { xs.push(corner.x); zs.push(corner.z); }
+    } else {
+      xs.push(pillar.centerX - pillar.radius, pillar.centerX + pillar.radius);
+      zs.push(pillar.centerZ - pillar.radius, pillar.centerZ + pillar.radius);
+    }
+  }
   const bounds = { xMin: Math.min(...xs), xMax: Math.max(...xs), zMin: Math.min(...zs), zMax: Math.max(...zs) };
 
-  return { walls, raised, trussLines, trussRings, bounds };
+  return { walls, raised, trussLines, trussRings, pillars, bounds };
 }
 
 export interface PlanViewBox {

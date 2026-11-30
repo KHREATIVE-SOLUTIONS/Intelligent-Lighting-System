@@ -699,7 +699,8 @@ export interface ShellEditUndone {
    * to the walls changes that (utils/roomWallsEdit.ts `OutsideReport`).
    */
   outside?: {
-    items: Array<{ kind: ShellItemKind; index: number; name: string; reason: string; already_outside?: boolean }>;
+    // `pillars` since slice 45: a pillar a wall moved in past is listed too.
+    items: Array<{ kind: ShellItemKind | 'pillars'; index: number; name: string; reason: string; already_outside?: boolean }>;
     fixtures: Array<{ rig_fixture_id: number; name: string; reason: string; already_outside?: boolean }>;
     count: number;
   };

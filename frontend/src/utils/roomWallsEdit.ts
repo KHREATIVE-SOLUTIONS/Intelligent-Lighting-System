@@ -137,7 +137,8 @@ export function readRoomHeight(stored: number | null, typed: string): HeightRead
 
 /** One raised area, overhead line or ring beyond a wall or above the ceiling. */
 export interface OutsideItem {
-  kind: 'risers' | 'truss_lines' | 'truss_rings';
+  /** `pillars` since slice 45: a pillar is held to nothing, so a wall moved in past one leaves it outside. */
+  kind: 'risers' | 'truss_lines' | 'truss_rings' | 'pillars';
   /** Its place in the stored list, from 0. */
   index: number;
   name: string;
@@ -167,6 +168,7 @@ const KIND_WORDS: Record<string, string> = {
   risers: 'raised area',
   truss_lines: 'overhead line',
   truss_rings: 'overhead ring',
+  pillars: 'pillar',
 };
 
 /** A report read safely: an answer from an older server, or none, is an empty one. */
