@@ -481,11 +481,12 @@ class GroupDimmerEffects:
               positions=None, start_beat: Optional[float] = None, start_full: bool = False) -> GroupBump:
         """Start (or reconfigure) the effect on a group, walking `selection` in order.
 
-        `start_beat`, for a fresh start only: a whole beat of the beat clock,
-        at most one beat ago, that the effect begins on as though it had been
-        started just before it. The first hit fires on it and a chase or wave
-        grid is anchored to it. Without it the effect begins on the next whole
-        beat, as it always has.
+        `start_beat`, for a fresh start only: a whole beat of the beat clock
+        that the effect begins on as though it had been started just before
+        it. At most one beat ago, the first hit fires on it; up to a bar ago,
+        the run carries on in place from it with no late hit. A chase or wave
+        grid is anchored to it either way. Without it the effect begins on the
+        next downbeat (D6).
 
         `start_full`, for a fresh chase: its first step already has every one
         of its `width` heads lit, instead of filling up one step at a time. For
@@ -574,6 +575,8 @@ class GroupDimmerEffects:
             # A new source counts from wherever it is: no hit on the switch.
             bump.source = source
             bump.last_index = None
+            # A first downbeat still to come is read again on the new count.
+            bump.first_beat = None
         bpm = self.tap_clock.bpm if source == "tap" else beat.bpm
         bump.stride = fit_stride(bpm or 120.0, settings.downbeat_only, beat.flash_hz)
 
@@ -587,6 +590,12 @@ class GroupDimmerEffects:
                 bump.start_beat = None
                 bump.awaiting_first = False
                 index = max(index, int(start))
+            elif bump.last_index is None and start is not None and 1.0 <= position - start < 4.0:
+                # Started further into the bar (D5 carrying on after the
+                # selection changed): no late hit, the beat grid carries on.
+                bump.last_index = index
+                bump.start_beat = None
+                bump.awaiting_first = False
             if bump.awaiting_first and (bump.first_beat is None or (
                     offset != bump.first_offset and position < bump.first_beat - 1e-6)):
                 # D6: the first hit waits for beat 1 of a bar (again, if the

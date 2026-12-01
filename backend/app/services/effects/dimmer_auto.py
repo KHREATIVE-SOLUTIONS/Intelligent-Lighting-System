@@ -525,12 +525,13 @@ class AutoDimmer:
         if self._set_selection(selection, positions) and self.director.current is not None:
             # The fixtures changed under a running look (a manual group took
             # some): carry on with the same look on the rest, from this bar.
+            # The bar line just crossed is the start beat however far into
+            # the bar it is, so a chase or wave carries on in place and nothing
+            # waits dark for the next downbeat (D6).
             bar_beat = None
             if beat.audio_beats is not None:
                 bars = (beat.audio_beats - beat.bar_offset) / 4.0
                 bar_beat = math.floor(bars) * 4.0 + beat.bar_offset
-                if beat.audio_beats - bar_beat >= 1.0:
-                    bar_beat = None
             self._start(self.director.current, bar_beat)
         landing = self.director.update(FrameInput(section=section, energy=energy,
                                                   beats=beat.audio_beats, bar_offset=beat.bar_offset))

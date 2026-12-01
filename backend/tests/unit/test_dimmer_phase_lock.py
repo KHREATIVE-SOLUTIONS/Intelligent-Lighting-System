@@ -8,6 +8,7 @@ import pytest
 
 from app.services.effects.dimmer_chase import ChaseClock, ChasePattern, next_downbeat
 from app.services.effects.dimmer_wave import WavePattern, stage_passes
+from app.services.effects.effects_engine import EffectsEngine
 from app.services.effects.group_dimmer import (
     FOLLOW_MAX_RATE, BeatInput, BumpSettings, GroupDimmerEffects,
 )
@@ -83,6 +84,24 @@ def test_the_status_names_the_downbeat_a_start_is_waiting_for():
     assert fx.status()["effects"][0]["first_step_beat"] == 13.0
 
 
+def test_a_bump_waiting_for_its_downbeat_reads_it_again_when_the_source_changes():
+    fx = GroupDimmerEffects()
+    fx.start("g", ["a"], BumpSettings(effect="beat_bump", decay_ms=100))
+    # Waiting on the audio clock (beat 5.3, beat 1 on 2, 6...): the first hit would be beat 6.
+    fx.render(BeatInput(audio_beats=5.3, bar_offset=2, bpm=120.0), 1.55)
+    assert fx._groups["g"].first_beat == 6.0
+    # The audio drops; a tapped tempo (taps at 0, 0.5, 1.0, 1.5 s: beat 3 at 1.5 s) takes over.
+    for t in (0.0, 0.5, 1.0, 1.5):
+        fx.tap(t)
+    hits = []
+    for i in range(int(2.0 * FPS)):
+        t = 1.6 + i * DT
+        if fx.render(BeatInput(audio_beats=None, bpm=120.0), t)["a"] == 1.0:
+            hits.append(t)
+    # Beat 1 of the tap count is the first tap, so the next downbeat is tap beat 4 (2.0 s), not 6.
+    assert hits and hits[0] == pytest.approx(2.0, abs=DT + 1e-9)
+
+
 def test_an_explicit_start_beat_is_kept():
     fx = GroupDimmerEffects()
     fx.start("g", list("abcd"), BumpSettings(effect="chase"), start_beat=5.0)
@@ -132,6 +151,36 @@ def test_a_chase_resets_to_its_first_step_on_the_line(reset, line, expected):
         assert status["last_reset_beat"] is not None and status["last_reset_beat"] % 8 == 0
     else:
         assert status["resets"] == 0 and status["reset_every_beats"] is None
+
+
+def test_phrases_count_from_the_runs_own_start_so_a_bar_landing_is_not_reset():
+    # D5 lands a change on a bar line, not necessarily on the clock's phrase
+    # line. An 8-step chase landed on beat 4 starts its lap again every 8
+    # beats from there: on the run's own phrase lines (20, 36) it is already
+    # at a lap start, so nothing resets. Counted on the clock's phrases (16,
+    # 32) it would have jumped half a lap, three bars after landing.
+    fx = GroupDimmerEffects()
+    fx.start("g", [f"f{i}" for i in range(8)], BumpSettings(effect="chase", reset="phrase"), start_beat=4.0)
+    drive(fx, 26.0, 90.0, beats=4.2, offset=0)
+    clock = fx._groups["g"].chase.clock
+    assert clock.phrase_origin == 4.0
+    assert clock.resets == 0 and clock.resets_skipped == 0
+
+
+def test_a_start_beat_up_to_a_bar_ago_carries_on_in_place_with_no_dark_wait():
+    # D5 restarting on the beams left after an operator took some, 2.6 beats
+    # into the bar: the chase picks up mid-bar, lit from the first frame.
+    fx = GroupDimmerEffects()
+    fx.start("g", list("abcd"), BumpSettings(effect="chase"), start_beat=8.0)
+    frames = drive(fx, 0.5, 120.0, beats=10.6, offset=0)
+    assert lit(frames[0][2]) == ("c",)  # step 2 of the bar that began on beat 8
+    # A bump started the same way does not fire a late hit; it carries on from
+    # the next beat (at 90 BPM the flash fit lets it hit every beat).
+    fx = GroupDimmerEffects()
+    fx.start("g", ["a"], BumpSettings(effect="beat_bump", decay_ms=100), start_beat=8.0)
+    frames = drive(fx, 1.0, 90.0, beats=10.6, offset=0)
+    hits = [b for _, b, lv in frames if lv["a"] == 1.0]
+    assert hits and math.floor(hits[0] + 1e-9) == 11
 
 
 def test_the_chase_step_index_is_monotonic_through_resets():
@@ -283,7 +332,8 @@ def test_128_to_140_and_back_keeps_chase_steps_and_wave_phase_continuous(monkeyp
             if last[name] is not None:
                 dx = x - last[name]
                 assert dx >= 0.0, (name, last[name], x)
-                assert dx <= 2.0 * DT * bpm / 60.0 * FOLLOW_MAX_RATE / length + 1e-9, (name, dx)
+                # At most the follower's cap on the tempo's share of a frame.
+                assert dx <= DT * bpm / 60.0 * FOLLOW_MAX_RATE / length * 1.001 + 1e-9, (name, dx)
                 assert int(math.floor(x + 1e-9)) - int(math.floor(last[name] + 1e-9)) <= 1
             last[name] = x
             seen[name] += 1
@@ -319,13 +369,80 @@ def test_a_line_frame_on_200_fixtures_is_well_under_50_ms():
         if i:
             beats += DT * 2.0
         if 5.0 <= beats < 5.0 + 2 * DT:
-            beats = 4.6  # put the wave off its grid, so the next bar line checks a reset
+            # A clock step back: the wave (fitted to a 2-beat cycle) re-anchors
+            # on beat 3, off its grid, so the next bar line checks a reset.
+            beats = 2.5
         t0 = time.perf_counter()
         levels = fx.render(BeatInput(audio_beats=beats, bpm=120.0, rig_size=200), i * DT)
         worst = max(worst, time.perf_counter() - t0)
         assert len(levels) == 200
     assert fx._groups["chase"].chase.clock.resets + fx._groups["chase"].chase.clock.resets_skipped >= 1
+    assert fx._groups["wave"].wave.clock.resets + fx._groups["wave"].wave.clock.resets_skipped >= 1
     assert worst < 0.050
+
+
+def test_the_slowest_square_reset_check_is_well_under_50_ms():
+    # The most a check plays: 16 distinct phases (more is refused), bounce, an
+    # 8-beat cycle at 60 BPM, through the stage's rule for each and for the rig.
+    pattern = WavePattern([f"f{i}" for i in range(16)], shape="square", spread_deg=360, direction="bounce")
+    t0 = time.perf_counter()
+    pattern.reset_fits(0.3, 2, 8.0, 2, 1.1, 1.0, 0.0, 16)
+    assert time.perf_counter() - t0 < 0.050
+
+
+def test_a_square_wave_off_its_grid_reaches_the_stage_rule_check():
+    fx = GroupDimmerEffects()
+    fx.start("g", list("abcd"), BumpSettings(effect="wave", shape="square", cycle_beats=4.0, spread_deg=0,
+                                              reset="bar"))
+    calls = []
+    original = WavePattern.reset_fits
+
+    def spy(self, *args, **kwargs):
+        calls.append(args)
+        return original(self, *args, **kwargs)
+
+    WavePattern.reset_fits = spy
+    try:
+        # At 6.0 the clock steps back to 4.5: the wave re-anchors on beat 5, so
+        # the bar line at 8 falls three quarters into a cycle, in its off half.
+        frames = drive(fx, 12.0, 90.0, beats=-0.3, offset=0, jump_at=6.0, jump_to=4.5)
+    finally:
+        WavePattern.reset_fits = original
+    clock = fx._groups["g"].wave.clock
+    assert calls and clock.resets + clock.resets_skipped >= 1
+    x_from, x_to = calls[0][0], calls[0][1]
+    assert x_from % 1.0 == pytest.approx(0.75) and x_to == math.ceil(x_from)
+    if clock.resets:
+        # Restarted: the square opens on the line.
+        assert next(lv for _, b, lv in frames if b >= clock.last_reset_beat)["a"] == 1.0
+
+
+def test_a_wave_reset_through_the_real_output_stage_adds_no_flash():
+    from app.services.dmx.output_stage import OutputStage
+    from .test_dimmer_chase import _rig
+
+    engine = EffectsEngine()
+    engine.set_fixture_manager(_rig(4))
+    stage = OutputStage()
+    engine.attach_output_stage(stage)
+    sent = {}
+    engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
+    selection = ["rf0", "rf1", "rf2", "rf3"]
+    engine.group_dimmers.start("g", selection, BumpSettings(effect="wave", shape="square", cycle_beats=2.0,
+                                                            spread_deg=0, reset="bar"))
+    engine._clock_period = 60.0 / 96.0
+    for i in range(int(16 * FPS)):
+        if i == int(4 * FPS):
+            engine._clock_bar_offset = 1  # the bar line was voted a beat later
+        engine.update_audio(energy=0.6, bass=0.5, bpm=96.0)
+        engine.update(DT)
+        out = stage.process({0: sent[0]}, now=i * DT)[0]
+        for fid in selection:
+            if engine.fixtures.fixtures[fid].dimmer == 0.0:
+                assert out[8 * int(fid[2:])] == 0
+    clock = engine.group_dimmers._groups["g"].wave.clock
+    assert clock.resets + clock.resets_skipped >= 1
+    assert stage.limited_frames == 0
 
 
 def test_chase_clock_without_quantize_keeps_the_next_whole_beat():

@@ -488,6 +488,9 @@ class ChaseClock:
         self.resets = 0
         self.resets_skipped = 0
         self.last_reset_beat: Optional[float] = None
+        # Phrases are counted in bars from the run's first step, so a run's
+        # phrase is its own (D5's begins on the bar it landed on).
+        self.phrase_origin: Optional[float] = None
 
     def _anchor(self, beats: float, step: int, step_len: float) -> None:
         self.anchor_beat = float(math.ceil(beats - 1e-6))
@@ -498,6 +501,7 @@ class ChaseClock:
     def _anchor_first(self, beats: float, bar_offset: int) -> None:
         if self.quantize_start:
             self.anchor_beat = self.origin = next_downbeat(beats, bar_offset)
+        self.phrase_origin = self.anchor_beat
         self.first_offset = bar_offset
         self.awaiting_first = True
 
@@ -522,11 +526,13 @@ class ChaseClock:
             # Dark until the first step, as a run from step 0 is.
             self.dark_until_anchor = self.anchor_step > 0
             start = self.start_beat
-            if start is not None and -1e-6 <= beats - start < 1.0:
-                # Started just after its beat: the grid begins on that beat.
+            if start is not None and -1e-6 <= beats - start < BEATS_PER_BAR:
+                # Started after its beat (within the bar): the grid begins on
+                # that beat, and a run started late carries on in place.
                 self.anchor_beat = self.origin = float(start)
             else:
                 self._anchor_first(beats, bar_offset)
+            self.phrase_origin = self.anchor_beat
             reanchored = True
         elif self.awaiting_first and bar_offset != self.first_offset and beats < self.anchor_beat - 1e-6:
             # The bar line moved before the first step: wait for the new beat 1.
@@ -598,8 +604,16 @@ class ChaseClock:
                      reset_ok: Optional[Callable[[float, int], bool]]) -> Optional[float]:
         """The position after a reset on a line crossed this frame, or None for no jump."""
         interval = self.reset_interval(reset_beats, lap)
-        line = bar_offset + interval * math.floor((beats - bar_offset) / interval + 1e-9)
+        # The bar line crossed this frame, on the clock's live bar line.
+        line = bar_offset + BEATS_PER_BAR * math.floor((beats - bar_offset) / BEATS_PER_BAR + 1e-9)
         if not (last_beats < line - 1e-9 and line <= beats + 1e-9) or line < self.anchor_beat - 1e-9:
+            return None
+        # A reset line every `interval` beats, in whole bars from the run's
+        # start (rounded, so a bar line voted elsewhere still counts).
+        origin = self.phrase_origin if self.phrase_origin is not None else self.anchor_beat
+        bars_in = int(round((line - origin) / BEATS_PER_BAR))
+        every = max(1, int(round(interval / BEATS_PER_BAR)))
+        if bars_in <= 0 or bars_in % every:
             return None
         x_line = self.anchor_step + (line - self.anchor_beat) / self.step_len
         # Laps count from the step the run started on (a D5 chase starts full,

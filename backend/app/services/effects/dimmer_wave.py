@@ -415,7 +415,9 @@ class WavePattern:
         step_s = cycle_s * headroom
         warm = window + 0.25
         join = warm + 2.0 / ENGINE_FPS
-        seconds = join + window + step_s * self.period + 2.0 / ENGINE_FPS
+        # Only the window after the join can hold a flash the join added;
+        # past it the run is the steady one `fits` passed.
+        seconds = join + window + 2.0 / ENGINE_FPS
 
         def spliced(offset: float, start: float) -> Callable[[float], float]:
             def curve(t: float) -> float:
