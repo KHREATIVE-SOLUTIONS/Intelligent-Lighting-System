@@ -40,6 +40,8 @@ from .decision_engine import (
 from .lfo_engine import LFOEngine
 from . import live_dimmer
 from . import dimmer_auto, dimmer_mix, group_dimmer
+from . import strobe_safety
+from .fixture_groups import strobe_drive_channel
 from .selection_order import group_selection
 from . import live_library
 from . import live_looks
@@ -674,6 +676,14 @@ class EffectsEngine:
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
+        # D8: the strobe switch (off until someone switches it on) and the
+        # rate cap. Every strobe path asks `strobe_armed()` and goes through
+        # `_drive_strobe`; nothing else sets a fixture strobing.
+        self.strobe_safety = strobe_safety.StrobeSafety()
+        self._strobe_frame_armed = False
+        self._strobe_frame_dimmers = 0
+        self._strobe_frame_dimmer_hz = 0.0
+        self._strobe_frame_ids: set = set()
         self._auto_quiet_since: Optional[float] = None
         self._rebuild_roles: Dict[str, str] = {}
         # How much of the auto layer is on the rig (1) against the look (0),
@@ -1485,13 +1495,10 @@ class EffectsEngine:
         drop_from = min(energy * base_floor, drop_target)
         drop_bed = drop_from + (drop_target - drop_from) * self._drop_bed_mix
 
-        # Drop strobes: pure white only, gated by safety policy.
-        policy = str(getattr(self.config, "accessibility_mode", "performance") or "performance").lower()
-        venue_mode = str(getattr(self.config, "venue_mode", "concert") or "concert").lower()
-        camera_mode = bool(getattr(self.config, "camera_mode", False))
-        visibility_first_mode = venue_mode in {"theatre", "broadcast", "corporate"}
-        strobe_allowed_by_policy = (policy not in {"no_strobe", "off"}) and (not camera_mode) and (not visibility_first_mode)
-        strobe_enabled_runtime = bool(self.config.strobe_enabled) and strobe_allowed_by_policy
+        # Drop strobes: pure white only, gated by safety policy. One predicate
+        # for every strobe path (D8): the strobe switch, the strobe layer, the
+        # venue's profile, camera mode and the venue mode.
+        strobe_enabled_runtime = self._strobe_frame_armed = self.strobe_armed()
         strobe_duty = max(0.15, min(float(self.config.strobe_max_duty_cycle), 0.75))
         drop_strobe_target_freq = 22.0 if energy > 0.65 else 18.0
         # The look's strobe mode (live_strobe) may name a slower, musical rate
@@ -1507,7 +1514,10 @@ class EffectsEngine:
             if bool(getattr(self.config, "look_strobe_modes", True)):
                 self._rebuild_strobe_mode_hz = live_strobe.mode_hz(
                     self._rebuild_strobe_mode, clock_bpm, self._strobe_grid_hz(1.0e9, strobe_duty))
-        drop_strobe_freq = self._strobe_grid_hz(drop_strobe_target_freq, strobe_duty)
+        # The venue's clamp first, as before, then D8's rate cap on top of it
+        # (the configured cap, the hard maximum, half the output tick). Both
+        # only ever lower the rate.
+        drop_strobe_freq = self._strobe_rate(self._strobe_grid_hz(drop_strobe_target_freq, strobe_duty))
         drop_strobe_clamped = drop_strobe_freq < drop_strobe_target_freq
         # A slower grid at the same duty would be a longer flash: a flash is
         # `duty / hz` seconds, so once a beat at the venue's duty is the whole
@@ -1563,7 +1573,7 @@ class EffectsEngine:
             snare_burst_s = min(0.11, max(0.05, float(self.config.strobe_burst_max_s)))
             self._rebuild_snare_strobe_until = now + snare_burst_s
         snare_strobe_target_freq = 30.0 if high > 0.72 else 24.0
-        snare_strobe_freq = self._strobe_grid_hz(snare_strobe_target_freq, strobe_duty)
+        snare_strobe_freq = self._strobe_rate(self._strobe_grid_hz(snare_strobe_target_freq, strobe_duty))
         snare_strobe_on = (
             strobe_enabled_runtime
             and snare_strobe_freq > 0.0
@@ -1586,6 +1596,11 @@ class EffectsEngine:
 
         strobe_on = drop_strobe_on or snare_strobe_on
         strobe_flash = drop_strobe_flash or snare_strobe_flash
+        if snare_strobe_on:
+            # A snare burst is shorter than one period of any rate a shutter
+            # may run at, so it is one flash, and it stays on the dimmer under
+            # the stage's flash limit. Only the drop's window goes to shutters.
+            self._note_dimmer_strobe(snare_strobe_freq, total)
 
         # Hold base color for musical phrases so mood color is stable: a new
         # colour on a section change or a phrase line, and none at all while a
@@ -1762,6 +1777,11 @@ class EffectsEngine:
             # Dimmer policy: chase in verse/buildup/chorus, strobe on drop, calm breakdown.
             # All paths scale from zero when no audio — beams form on activation.
             role = roles.get(str(fixture.id), live_roles.BED)
+            # D8: the drop's strobe runs on the fixture's own shutter or strobe
+            # channel where its profile has one that can run at this rate.
+            # Its dimmer is then held steady for the window, not flicked.
+            # Every other fixture flicks its dimmer, as before.
+            shutter_strobe = drop_strobe_on and self._drive_strobe(fixture, drop_strobe_freq)
             if role == live_roles.ACCENT and (section == "breakdown" or not (drop_look or snare_strobe_on)):
                 # A strobe is dark outside the drop. Inside it, it does exactly
                 # what the rest of the rig does - the sustained drop level with
@@ -1772,7 +1792,7 @@ class EffectsEngine:
             elif section == "breakdown":
                 dim = energy * beam_levels.get(str(fixture.id), _BREAKDOWN_LEVEL)
             elif drop_look:
-                dim = 1.0 if strobe_flash else drop_bed
+                dim = 1.0 if (strobe_flash or shutter_strobe) else drop_bed
             elif snare_strobe_on:
                 dim = 1.0 if snare_strobe_flash else energy * 0.16
             elif role == live_roles.BAR:
@@ -1822,7 +1842,7 @@ class EffectsEngine:
                 fixture.tilt = max(-cap, min(cap, fixture.tilt))
 
             # Color policy: stable mood color + beat accents, pure white only on strobe flash.
-            if strobe_on and strobe_flash:
+            if (strobe_on and strobe_flash) or shutter_strobe:
                 fixture.red = 1.0
                 fixture.green = 1.0
                 fixture.blue = 1.0
@@ -2134,6 +2154,7 @@ class EffectsEngine:
             # No rate is a gentle one: the strobe is off for as long as any of
             # the look is showing.
             fixture.strobe = 0.0
+            fixture.strobe_hz = 0.0
             for attr in _IDLE_HELD_ATTRS[1:]:
                 was = held[attr]
                 setattr(fixture, attr, was + (targets.get(attr, 0.0) - was) * mix)
@@ -2667,19 +2688,205 @@ class EffectsEngine:
         """Say whether this rig is being kept off the wire (the unpatched demo)."""
         self._output_held = bool(held)
 
-    def flash_policy(self) -> Tuple[bool, float]:
-        """Whether strobing is allowed right now, and the flash-rate cap."""
+    def _strobe_blocked_by(self) -> Optional[str]:
+        """Why no strobe may run right now, in words, or None if one may."""
+        if not self.strobe_safety.enabled:
+            return "strobe is switched off"
+        if not bool(self.config.strobe_enabled):
+            return "the strobe layer is switched off"
         # Named rather than excluded: a profile this does not recognise is not
         # a licence to strobe.
         policy = str(getattr(self.config, "accessibility_mode", "no_strobe")).lower()
+        if policy not in {"conservative", "performance"}:
+            return f"the venue's safety profile is {policy}"
+        if bool(getattr(self.config, "camera_mode", False)):
+            return "camera mode is on"
         venue_mode = str(getattr(self.config, "venue_mode", "concert") or "concert").lower()
-        allowed = (
-            bool(self.config.strobe_enabled)
-            and policy in {"conservative", "performance"}
-            and not bool(getattr(self.config, "camera_mode", False))
-            and venue_mode not in {"theatre", "broadcast", "corporate"}
+        if venue_mode in {"theatre", "broadcast", "corporate"}:
+            return f"the venue mode is {venue_mode}"
+        return None
+
+    def strobe_armed(self) -> bool:
+        """May anything strobe right now? The one predicate every strobe path asks.
+
+        D8's switch (off by default) and everything a strobe needed before it:
+        the strobe layer on, a venue profile that allows strobing, no camera
+        mode, not a theatre, broadcast or corporate room.
+        """
+        return self._strobe_blocked_by() is None
+
+    def strobe_max_hz(self) -> float:
+        """The fastest any strobe may run (D8): the lowest of the configured
+        cap, the hard maximum, half the output tick and the venue's flash cap."""
+        return self.strobe_safety.effective_max_hz(self._strobe_cap_hz())
+
+    def flash_policy(self) -> Tuple[bool, float]:
+        """Whether strobing is allowed right now, and the flash-rate cap.
+
+        The cap is the venue's, for the stage's flash limit. D8's rate cap is
+        not passed here: it bounds a strobe's rate and never raises the limit.
+        """
+        return self.strobe_armed(), self._strobe_cap_hz()
+
+    # --- D8: the one strobe path -------------------------------------------
+
+    def _begin_strobe_frame(self) -> None:
+        """Start a frame with no fixture strobing; a renderer asks again each frame."""
+        self._strobe_frame_armed = self.strobe_armed()
+        self._strobe_frame_dimmers = 0
+        self._strobe_frame_dimmer_hz = 0.0
+        self._strobe_frame_ids = set()
+
+    def _strobe_rate(self, hz: float) -> float:
+        """A requested strobe rate, clamped (D8). 0.0: no strobe."""
+        return self.strobe_safety.clamp(hz, self._strobe_cap_hz())
+
+    def _drive_strobe(self, fixture, hz: float) -> bool:
+        """Ask for a strobe at `hz` on one fixture, for this frame.
+
+        True: the fixture's own shutter or strobe channel runs it (at the
+        clamped rate), and the caller holds its dimmer steady. False: the
+        caller may flick the dimmer instead, under the stage's flash limit as
+        before, if `strobe_armed()`; with strobes off, or a rate of zero, the
+        caller must not flash it at all.
+        """
+        if not self._strobe_frame_armed:
+            return False
+        rate = self._strobe_rate(hz)
+        if rate <= 0.0:
+            return False
+        if strobe_drive_channel(fixture, rate) is None:
+            self._note_dimmer_strobe(rate)
+            return False
+        fixture.strobe_hz = rate
+        self._strobe_frame_ids.add(fixture.id)
+        return True
+
+    def _note_dimmer_strobe(self, hz: float, fixtures: int = 1) -> None:
+        """A strobe is being made on a dimmer this frame (for the status only)."""
+        self._strobe_frame_dimmers += int(fixtures)
+        self._strobe_frame_dimmer_hz = max(self._strobe_frame_dimmer_hz, float(hz))
+
+    def _finish_strobe_frame(self) -> None:
+        """The last word on every fixture's strobe before a frame is rendered.
+
+        Whatever asked, a fixture strobes only if `_drive_strobe` was asked
+        for it on this frame, strobes are armed, there is no blackout and the
+        idle look is not showing; and never above the cap. A strobe that is
+        not asked for again on the next frame is gone on the next frame, so
+        nothing is left strobing by a renderer that stopped asking.
+        """
+        armed = self.strobe_armed()
+        quiet = (not armed) or self.blackout_active or bool(getattr(self, "_idle_active", False))
+        asked = self._strobe_frame_ids
+        shutters = 0
+        top = 0.0
+        for fixture in self.fixtures.fixtures.values():
+            if quiet or fixture.id not in asked:
+                fixture.strobe_hz = 0.0
+                # The older 0-1 strobe level has no rate to clamp: off with it.
+                fixture.strobe = 0.0
+                continue
+            rate = getattr(fixture, "strobe_hz", 0.0) or 0.0
+            if rate:
+                rate = self._strobe_rate(rate)
+                fixture.strobe_hz = rate
+                if rate > 0.0 and strobe_drive_channel(fixture, rate) is not None:
+                    shutters += 1
+                    top = max(top, rate)
+        dimmers = 0 if quiet else self._strobe_frame_dimmers
+        if dimmers:
+            top = max(top, self._strobe_frame_dimmer_hz)
+        self.strobe_safety.note_frame(float(self.time), top, shutters, dimmers)
+        # The next frame asks again.
+        self._strobe_frame_ids = set()
+        self._strobe_frame_dimmers = 0
+        self._strobe_frame_dimmer_hz = 0.0
+
+    def strobe_safety_status(self) -> Dict:
+        """D8: the switch, the cap and each limit under it, and what is strobing."""
+        status = self.strobe_safety.status(
+            float(self.time), armed=self.strobe_armed(),
+            venue_cap_hz=self._strobe_cap_hz(), blocked_by=self._strobe_blocked_by(),
         )
-        return allowed, self._strobe_cap_hz()
+        status["flash_limit_hz"] = (
+            float(self._output_stage.flash_limit_hz) if self._output_stage is not None
+            else group_dimmer.stage_flash_hz(*self.flash_policy())
+        )
+        return status
+
+    def set_strobe_safety(self, enabled: Optional[bool] = None, cap_hz: Optional[float] = None) -> Dict:
+        """D8: switch strobes on or off and set the rate cap. Raises ValueError
+        for a cap outside the allowed range; nothing is changed then."""
+        if cap_hz is not None:
+            self.strobe_safety.set_cap_hz(cap_hz)
+        if enabled is not None:
+            self.strobe_safety.set_enabled(bool(enabled))
+            if not enabled:
+                self._clear_strobes()
+        self._record_safety_event("strobe_safety_set", {
+            "enabled": bool(self.strobe_safety.enabled), "cap_hz": float(self.strobe_safety.cap_hz)})
+        self._sync_output_stage()
+        return self.strobe_safety_status()
+
+    def _clear_strobes(self) -> None:
+        """Stop every strobe source and take the strobe off every fixture."""
+        self.strobe.stop()
+        self.config.manual_strobe = None
+        self.drop_sequence.phase = "idle"
+        try:
+            self.pro_effects.strobe.stop()
+        except Exception:
+            logger.exception("Could not stop the pro strobe")
+        self._rebuild_drop_until = -999.0
+        self._rebuild_snare_strobe_until = -999.0
+        self._white_strobe_flash = False
+        self._white_strobe_decay = 0.0
+        self._strobe_frame_dimmers = 0
+        self._strobe_frame_dimmer_hz = 0.0
+        self._strobe_frame_ids = set()
+        for fixture in self.fixtures.fixtures.values():
+            fixture.strobe_hz = 0.0
+            fixture.strobe = 0.0
+        self.strobe_safety.clear_activity()
+
+    def stop_all_fx(self) -> Dict:
+        """D8 safety control: stop every dimmer effect and every strobe, and
+        hand the rig back to the base look. Not a blackout.
+
+        * every operator group dimmer effect (D1-D4) stops;
+        * the automatic dimmer layer (D5) is switched off and released (left
+          on, it would start again on the next bar);
+        * every strobe source stops, every shutter goes to open, and strobes
+          are switched off (D8's switch, remembered), so the next drop does
+          not start one again;
+        * a forced section (an operator drop or build) is handed back.
+
+        The look itself, the layer and group levels (D7), the grand master
+        and the blackout latch are left as they are. One frame is emitted at
+        once, through the output stage like every other.
+        """
+        stopped = self.group_dimmers.stop(None)
+        auto_was_on = bool(getattr(self.config, "auto_dimmer_effects", True))
+        self.config.auto_dimmer_effects = False
+        self.auto_dimmer.release()
+        self._auto_mix = 0.0
+        self.clear_operator_section()
+        was_enabled = bool(self.strobe_safety.enabled)
+        self._clear_strobes()
+        self.strobe_safety.set_enabled(False)
+        self._record_safety_event("stop_all_fx", {
+            "stopped_groups": [str(g) for g in stopped],
+            "auto_dimmer_was_on": auto_was_on, "strobe_was_enabled": was_enabled})
+        self._emit_dmx()
+        return {
+            "stopped_groups": [str(g) for g in stopped],
+            "auto_dimmer_was_on": auto_was_on,
+            "auto_dimmer_enabled": False,
+            "strobe_was_enabled": was_enabled,
+            "blackout": bool(self.blackout_active),
+            "strobe_safety": self.strobe_safety_status(),
+        }
 
     def _sync_output_stage(self) -> None:
         """Keep the stage's flash policy and patch in step with the show.
@@ -2691,12 +2898,20 @@ class EffectsEngine:
         if stage is None:
             return
         try:
-            stage.set_flash_policy(*self.flash_policy())
+            armed, venue_cap = self.flash_policy()
+            stage.set_flash_policy(armed, venue_cap)
+            # D8: the rate a fixture's own strobe may run at goes to the stage
+            # on its own setter. It is not the flash limit and never raises it.
+            set_strobe_limit = getattr(stage, "set_strobe_limit", None)
+            if set_strobe_limit is not None:
+                set_strobe_limit(self.strobe_max_hz() if armed else None)
             fixtures = self.fixtures.fixtures
             held = self._output_held
             key = (held, id(self.fixtures), tuple(
                 (f.id, getattr(f, "universe", 0), f.dmx_address, len(f.channels),
-                 str(getattr(f, "fixture_type", "")))
+                 str(getattr(f, "fixture_type", "")),
+                 # The shutter guard is built from the profile's ranges.
+                 id(getattr(f, "range_values", None)), len(getattr(f, "range_values", None) or ()))
                 for f in fixtures.values()
             ))
             if key != self._output_stage_patch_key:
@@ -2708,7 +2923,13 @@ class EffectsEngine:
                 if held:
                     stage.set_patch({})
                 else:
-                    stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch())
+                    guards = getattr(self.fixtures, "shutter_guard_patch", None)
+                    try:
+                        stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch(),
+                                        shutter_guards=guards() if guards is not None else None)
+                    except TypeError:
+                        # A stage that knows nothing of the shutter guard.
+                        stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch())
                 self._output_stage_patch_key = key
         except Exception:
             # The stage keeps its last policy and patch; unpatched slots are
@@ -2887,6 +3108,7 @@ class EffectsEngine:
 
     def _emit_dmx(self):
         """Send one DMX frame per universe that currently holds fixtures."""
+        self._finish_strobe_frame()
         self._sync_output_stage()
         callback = self._dmx_callback
         if callback is None:
@@ -3703,6 +3925,7 @@ class EffectsEngine:
             delta_time = 0.0
         self.last_update = current_time
         self.time += delta_time
+        self._begin_strobe_frame()
         self._beat_clock_advance(delta_time)
         # Every renderer, not only the rebuild path, has to stop following a
         # feed that is no longer arriving.
@@ -4254,6 +4477,18 @@ class EffectsEngine:
             lfo_outputs = self._lfo_engine.update()
 
         section, _ = self._resolve_section_genre()
+        self._strobe_frame_armed = self.strobe_armed()
+        if self._strobe_frame_armed and self.strobe.is_active():
+            # D8: the manual strobe's rates are held to the cap where they are
+            # kept, so its dimmer strobe runs no faster than a shutter may.
+            limit = self.strobe_max_hz()
+            params = self.strobe.params
+            for name in ("frequency", "burst_frequency"):
+                try:
+                    if float(getattr(params, name)) > limit:
+                        setattr(params, name, limit)
+                except (TypeError, ValueError):
+                    setattr(params, name, 0.0)
         for i, fixture in enumerate(all_fixtures):
             strobe_white_override = False
             motion_phase_offset, effect_phase_offset = phase_offsets.get(
@@ -4332,10 +4567,19 @@ class EffectsEngine:
 
                     # Layer 4: Strobe
                     strobe_value = 0.0
-                    if self.config.strobe_enabled and self.strobe.is_active():
-                        strobe_value = self.strobe.get_strobe_value(
-                            fixture.id, i, total, effect_phase_offset
-                        )
+                    if self._strobe_frame_armed and self.strobe.is_active():
+                        # D8: a steady rate goes to the fixture's own shutter
+                        # where it has one that can run it; everything else
+                        # (and every fixture without) is a dimmer strobe.
+                        steady_hz = self.strobe.steady_rate_hz()
+                        if steady_hz and self._drive_strobe(fixture, steady_hz):
+                            strobe_value = max(0.0, min(1.0, float(self.strobe.params.strobe_intensity)))
+                        else:
+                            strobe_value = self.strobe.get_strobe_value(
+                                fixture.id, i, total, effect_phase_offset
+                            )
+                            if not steady_hz:
+                                self._note_dimmer_strobe(self.strobe.params.frequency)
 
                     # Combine layers for final intensity
                     if strobe_value > 0:
@@ -4400,7 +4644,7 @@ class EffectsEngine:
                                 fixture.dimmer *= chase_dim  # Allow full blackout for non-active chase fixtures
 
                         # Pro strobe overlay
-                        if self.section_manager.is_strobe_allowed():
+                        if self._strobe_frame_armed and self.section_manager.is_strobe_allowed():
                             pro_strobe = self.pro_effects.strobe.get_value(i, total, effect_phase_offset)
                             if pro_strobe > 0:
                                 fixture.dimmer = max(fixture.dimmer, pro_strobe)
@@ -4533,7 +4777,7 @@ class EffectsEngine:
                 fixture.blue = 1.0
 
             # White strobe flash override - full white, full intensity
-            if self._white_strobe_flash and self._white_strobe_decay > 0:
+            if self._strobe_frame_armed and self._white_strobe_flash and self._white_strobe_decay > 0:
                 fixture.dimmer = 1.0  # Full brightness
                 fixture.red = 1.0    # White
                 fixture.green = 1.0
@@ -4977,6 +5221,15 @@ class EffectsEngine:
         stand_down = getattr(self._output_stage, "stand_down_watchdog", None)
         if stand_down is not None:
             stand_down()
+        # D8: the last frame stays on the wire after a stop, and a shutter
+        # left strobing in it would strobe for as long as it stays. Send the
+        # same look once more with every shutter open.
+        if any(getattr(f, "strobe_hz", 0.0) or getattr(f, "strobe", 0.0)
+               for f in self.fixtures.fixtures.values()):
+            for fixture in self.fixtures.fixtures.values():
+                fixture.strobe_hz = 0.0
+                fixture.strobe = 0.0
+            self._emit_dmx()
         # Not the operator blackout: stopping must not leave a latch behind
         # that keeps the room dark when the engine is started again.
         self._zero_dimmers()

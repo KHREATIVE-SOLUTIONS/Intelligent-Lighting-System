@@ -247,6 +247,26 @@ class StrobeController:
         """Check if strobe is currently active."""
         return self.params.mode != StrobeMode.OFF
 
+    def steady_rate_hz(self) -> Optional[float]:
+        """The rate in Hz, when the strobe is a plain steady one right now (D8).
+
+        A continuous strobe, or a burst that is running and not in its
+        cooldown: something a fixture's own shutter can do. None for every
+        other mode (a flash on the beat, a chase, a random strobe, a blinder),
+        which have no single rate and stay on the dimmer.
+        """
+        mode = self.params.mode
+        try:
+            if mode == StrobeMode.CONTINUOUS:
+                rate = float(self.params.frequency)
+            elif mode == StrobeMode.BURST and self._burst_start is not None and self._safety_cooldown <= 0:
+                rate = float(self.params.burst_frequency)
+            else:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return rate if math.isfinite(rate) and rate > 0.0 else None
+
 
 # Preset strobe configurations
 STROBE_PRESETS = {
