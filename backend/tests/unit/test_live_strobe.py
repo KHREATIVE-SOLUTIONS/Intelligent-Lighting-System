@@ -90,6 +90,7 @@ def _night(mode, bpm=128.0, cap=3.0, modes_on=True, **config):
                     look_seed=7, look_strobe_modes=modes_on)
     settings.update(config)
     engine = EffectsEngine(EffectsConfig(**settings))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     manager, _ = create_venue_rig("club_night")
     engine.set_fixture_manager(manager)
     look = dataclasses.replace(_DROP_LOOK, strobe_mode=mode)
@@ -100,7 +101,10 @@ def _night(mode, bpm=128.0, cap=3.0, modes_on=True, **config):
         # Stepped by hand the beat clock never locks, so it is held at the tempo.
         e._clock_period = 60.0 / bpm
         fixtures = list(e.fixtures.fixtures.values())
-        flash = any(f.red == f.green == f.blue == 1.0 and f.dimmer > 0.9 for f in fixtures)
+        # A fixture strobing on its own shutter (D8) holds its dimmer steady
+        # for the window; the flashes counted here are the dimmer strobe's.
+        flash = any(f.red == f.green == f.blue == 1.0 and f.dimmer > 0.9 and not f.strobe_hz
+                    for f in fixtures)
         in_window = e._rebuild_section == "drop" and e.time < e._rebuild_drop_until
         frames.append((flash, in_window, e._rebuild_strobe_mode_hz))
 
@@ -174,6 +178,7 @@ def test_only_a_look_made_for_the_drop_names_the_drops_strobe_rate():
     chorus_look = next(look for look in LOOK_LIBRARY if "drop" not in look.sections)
     engine = EffectsEngine(EffectsConfig(fps=60.0, auto_mode=True, strobe_enabled=True, strobe_hz_cap=24.0,
                                          accessibility_mode="performance", look_seed=7))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     manager, _ = create_venue_rig("club_night")
     engine.set_fixture_manager(manager)
     look = dataclasses.replace(chorus_look, strobe_mode="beat_pulse")

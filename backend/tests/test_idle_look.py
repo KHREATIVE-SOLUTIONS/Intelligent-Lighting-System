@@ -518,6 +518,7 @@ def _wire_engine(controller, **config):
         fps=FPS, strobe_enabled=True, accessibility_mode="performance",
         strobe_hz_cap=10.0, **settings,
     ))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     engine.set_fixture_manager(manager)
     engine.set_dmx_callback(controller.write_universe)
     engine.attach_output_stage(controller.output_stage)
@@ -533,8 +534,9 @@ def _wire_silence(engine, controller, seconds):
 
 def test_the_idle_look_reaches_the_wire_with_no_strobe(controller):
     engine = _wire_engine(controller)
-    # Something left the bar's strobe channel running. Nothing in the show
-    # clears it, so it is on the wire until the look takes it over.
+    # Something left the bar's strobe channel running. Before D8 nothing in
+    # the show cleared it, so it stayed on the wire until the look took it
+    # over. Now a strobe nobody asks for on a frame is gone on that frame.
     bar = engine.fixtures.fixtures["bar0"]
     bar.strobe = 0.8
 
@@ -542,7 +544,7 @@ def test_the_idle_look_reaches_the_wire_with_no_strobe(controller):
 
     assert engine.idle_look_active
     assert sent[:FPS][:, INTENSITY].max() == 0, "the first second of silence is black"
-    assert sent[:FPS][:, BAR_STROBE].min() == 204
+    assert not sent[:, BAR_STROBE].any(), "a strobe left running is cleared at once (D8)"
     assert sent[int(2.1 * FPS):][:, BAR_STROBE].max() == 0, "no strobe once the look begins"
     last = sent[-1]
     for slot in WASH_DIMMERS + (BAR_DIMMER, PAR_RED):

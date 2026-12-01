@@ -88,10 +88,17 @@ def live_engine(controller, **config):
                     strobe_hz_cap=18.0)
     settings.update(config)
     engine = EffectsEngine(EffectsConfig(**settings))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     engine.set_fixture_manager(rig())
     engine.set_dmx_callback(controller.write_universe)
     engine.attach_output_stage(controller.output_stage)
     return engine
+
+
+def capped_rate_byte(engine):
+    """D8: the byte a strobe fixture's rate channel is held to while strobes are on."""
+    from app.services.dmx.channel_ranges import conventional_ranges
+    return conventional_ranges("strobe").strobe_byte_for_hz(engine.strobe_max_hz())
 
 
 # The ways strobes get disabled. Each leaves the stage with strobes not allowed.
@@ -130,9 +137,13 @@ EVERY_CHANNEL = sorted(
 
 async def _engine_render(ctrl, engine):
     """The engine's own way out: fixture state, rendered and handed over."""
+    # D8: the engine's one way to strobe a fixture is `_drive_strobe`, asked on
+    # every frame. A strobe level set on the fixture by hand is cleared.
+    engine._begin_strobe_frame()
     for fixture in engine.fixtures.fixtures.values():
         fixture.dimmer = 1.0
         fixture.strobe = 1.0
+        engine._drive_strobe(fixture, 99.0)
         fixture.red = fixture.green = fixture.blue = 1.0
     engine._emit_dmx()
 
@@ -225,7 +236,10 @@ async def test_strobes_off_holds_strobe_fixtures_dark_against_this_writer(contro
 
     asked, sent = await write_and_watch(controller, engine, write)
 
-    assert asked[:, STROBE_DIMMER].max() == 255 and asked[:, STROBE_RATE].max() == 255, (
+    # D8: with strobes off the engine no longer asks for a rate at all, so its
+    # own render is the one writer whose rate channel is already at rest.
+    assert asked[:, STROBE_DIMMER].max() == 255 and (
+        asked[:, STROBE_RATE].max() == 255 or write is _engine_render), (
         "the writer never drove the strobe fixture; this test proves nothing")
     assert asked[:, 210].max() == 255, "nor the second one"
     assert len(sent) == len(asked) and len(sent) > 10
@@ -244,11 +258,14 @@ async def test_strobes_off_leaves_the_other_fixtures_to_this_writer(controller, 
     for name, slot in OTHER_LIGHT.items():
         assert asked[:, slot].max() == 255
         assert sent[:, slot].max() == 255, f"the {name} never reached full with strobes disabled"
-    # A batten's strobe channel and a mover's shutter are not a strobe fixture.
-    # They go out as written.
-    assert asked[:, BATTEN_STROBE].max() == 255 and asked[:, MOVER_SHUTTER].max() == 255
-    assert np.array_equal(sent[:, BATTEN_STROBE], asked[:, BATTEN_STROBE])
-    assert np.array_equal(sent[:, MOVER_SHUTTER], asked[:, MOVER_SHUTTER])
+    # A batten's strobe channel and a mover's shutter are not a strobe fixture,
+    # so their light is the writer's. Their own strobe is not (D8): with
+    # strobes off the batten's strobe channel rests at 0 whatever was written
+    # to it, and the mover's shutter is open.
+    assert asked[:, MOVER_SHUTTER].max() == 255
+    assert not sent[:, BATTEN_STROBE].any(), "a batten strobed on its own channel with strobes disabled"
+    assert set(np.unique(sent[:, MOVER_SHUTTER])) <= {0, 255}
+    assert sent[:, MOVER_SHUTTER].max() == 255
 
 
 @pytest.mark.parametrize("write", WRITERS, ids=lambda w: w.__name__.strip("_"))
@@ -261,11 +278,15 @@ async def test_strobes_on_lets_this_writer_run_the_strobe_fixtures(controller, w
 
     assert sent[:, STROBE_DIMMER].max() == 255, "the strobe's dimmer never opened"
     assert sent[:, 210].max() == 255
-    # The rate, shutter and macro channels arrive as written.
-    for slot in (STROBE_RATE, 211):
-        assert asked[:, slot].max() == 255
-    for slot in (STROBE_RATE, 202, 203, 211, 215):
+    # The shutter and macro channels arrive as written. The rate channel is
+    # held to the strobe rate cap (D8), whoever wrote it.
+    assert asked[:, 211].max() == 255
+    # The engine's own render asks for a rate already held to the cap.
+    assert asked[:, STROBE_RATE].max() == (
+        capped_rate_byte(engine) if write is _engine_render else 255)
+    for slot in (202, 203, 211, 215):
         assert np.array_equal(sent[:, slot], asked[:, slot])
+    assert np.array_equal(sent[:, STROBE_RATE], np.minimum(asked[:, STROBE_RATE], capped_rate_byte(engine)))
     for slot in OTHER_LIGHT.values():
         assert sent[:, slot].max() == 255
 
@@ -301,7 +322,8 @@ async def test_switching_strobes_off_darkens_them_on_the_next_frame_and_on_bring
         controller._transmit_frame(t)
         t += 1.0 / WIRE_FPS
     lit = controller.socket.frames()[-1]
-    assert all(lit[slot] == 255 for slot in STROBE_SLOTS)
+    assert all(lit[slot] == 255 for slot in STROBE_SLOTS if slot != STROBE_RATE)
+    assert lit[STROBE_RATE] == capped_rate_byte(engine), "the rate is held to the D8 cap"
     assert not controller.output_stage.status()["strobe_fixtures_held_off"]
 
     engine.set_strobe_layer_enabled(False)
@@ -310,7 +332,8 @@ async def test_switching_strobes_off_darkens_them_on_the_next_frame_and_on_bring
     dark = controller.socket.frames()[-1]
     assert not dark[STROBE_SLOTS].any(), "strobes off must not wait for a fade"
     assert dark[PAR_RED] == 255 and dark[BATTEN_DIMMER] == 255 and dark[MOVER_DIMMER] == 255
-    assert dark[BATTEN_STROBE] == 255 and dark[MOVER_SHUTTER] == 255
+    # D8: the batten's own strobe channel rests too; the mover's shutter is open.
+    assert dark[BATTEN_STROBE] == 0 and dark[MOVER_SHUTTER] == 255
 
     for _ in range(2 * WIRE_FPS):
         t += 1.0 / WIRE_FPS
@@ -323,7 +346,8 @@ async def test_switching_strobes_off_darkens_them_on_the_next_frame_and_on_bring
         t += 1.0 / WIRE_FPS
         controller._transmit_frame(t)
     back = controller.socket.frames()[-1]
-    assert all(back[slot] == 255 for slot in STROBE_SLOTS)
+    assert all(back[slot] == 255 for slot in STROBE_SLOTS if slot != STROBE_RATE)
+    assert back[STROBE_RATE] == capped_rate_byte(engine)
 
 
 # ---------------------------------------------------------------------------

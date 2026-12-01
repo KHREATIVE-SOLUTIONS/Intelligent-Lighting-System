@@ -64,6 +64,7 @@ async def test_strobes_off_still_zeroes_a_strobe_fixture_whose_resting_value_is_
     engine = EffectsEngine(EffectsConfig(
         fps=ENGINE_FPS, strobe_enabled=True, accessibility_mode="performance",
         strobe_hz_cap=18.0))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     engine.set_fixture_manager(_rig())
     engine.set_dmx_callback(controller.write_universe)
     engine.attach_output_stage(controller.output_stage)

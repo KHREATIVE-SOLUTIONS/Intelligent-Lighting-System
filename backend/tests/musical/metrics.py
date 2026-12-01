@@ -327,6 +327,10 @@ def build_engine(**overrides) -> EffectsEngine:
     kwargs = dict(LIVE_ENGINE_KWARGS)
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
+    # D8: the product boots with strobes switched off until an operator
+    # switches them on. This harness measures the show with that done, so the
+    # engine's own profile is what decides whether anything flashes.
+    engine.strobe_safety.set_enabled(True)
     engine.enable_pro_lighting(True)
     from app.services.lighting.genre_profiles import Genre
     engine.set_genre(Genre.EDM)
@@ -344,6 +348,10 @@ def build_venue_engine(**overrides) -> EffectsEngine:
     kwargs = dict(VENUE_ENGINE_KWARGS)
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
+    # D8: the product boots with strobes switched off until an operator
+    # switches them on. This harness measures the show with that done, so the
+    # engine's own profile is what decides whether anything flashes.
+    engine.strobe_safety.set_enabled(True)
     engine.enable_pro_lighting(True)
     from app.services.lighting.genre_profiles import Genre
     engine.set_genre(Genre.EDM)
