@@ -624,7 +624,150 @@ to meet the layers below it, and levels that multiply.
     is tested under 50 ms. Measured: a median of 7 ms and at most 13 ms for the whole frame, of which
     the group effects and the mix take a median of 0.6 ms.
 
+## What changed (D8: strobe and flash safety)
+
+Strobes are now **off until someone switches them on**, a strobe is a **real strobe on the fixture's
+shutter or strobe channel** where the profile allows it, every strobe rate is **clamped**, and there is
+one **Stop All FX** control. Settings and arithmetic are in `strobe_safety.py`; the engine asks through
+one predicate and one function; the G2 output stage enforces the result on the wire.
+
+- **Off by default.** `StrobeSafety.enabled` starts `False`. It is remembered in `strobe_safety.json`
+  next to the database, and a missing or unreadable file means off. Only
+  `POST /api/effects/strobe-safety {"enabled": true}` switches it on.
+  - While it is off, **no path strobes**, on a shutter or by flicking a dimmer:
+
+    | Path | What stops it |
+    |---|---|
+    | The autopilot's drop and snare strobes | `strobe_armed()` in the live renderer |
+    | The manual strobe (`/effects/strobe`, bursts, presets) and the drop sequence | `strobe_armed()` in the layer renderer |
+    | The pro strobe overlay and the phrase white flash | `strobe_armed()` in the layer renderer |
+    | The automatic dimmer layer (D5) and operator group effects (D1-D4) | They never ask for a strobe. They are dimmer effects, fitted to the stage's flash limit, which is at most 3 a second while strobes are off |
+    | Raw channel writes, cues, the fixture test, walk mode, the older websocket renderer | The stage's shutter guard (below) |
+    | The `strobe` test pattern | Refused with 409 by `POST /api/dmx/test/pattern` |
+    | A dedicated strobe fixture | Held fully off by the stage, as before D8 |
+
+  - **It can only tighten.** Switched on, a strobe still needs everything it needed before: the strobe
+    layer on, a `conservative` or `performance` safety profile, no camera mode, and not a theatre,
+    broadcast or corporate room. The status says which of these is blocking (`blocked_by`). All of
+    them are one predicate now, `EffectsEngine.strobe_armed()`; `flash_policy()` returns it, so the
+    stage's strobe switch and D1-D7's flash fit follow it too.
+- **A real strobe on the shutter channel.** The engine's one strobe path is `_drive_strobe(fixture, hz)`.
+  It sets `fixture.strobe_hz`, and `_render_fixture` turns that into a byte using the profile's ranges
+  from `channel_ranges.py`.
+  - A fixture's **shutter** is used if its profile has a plain strobe range that can run at the rate;
+    otherwise its **strobe** channel if that can. Its other shutter and strobe channels rest at their
+    open value. Its dimmer is held steady and white for the strobe window, not flicked.
+  - **Dimmer fallback.** A fixture with no such channel, with no plain strobe range (only random or
+    pulse strobes), or asked for a rate below its range's slowest, strobes on its dimmer exactly as
+    before D8. That goes through the G2 flash limit, which is unchanged.
+  - The autopilot's **snare burst** always stays on the dimmer. It lasts at most 0.11 s, which is
+    shorter than one period of any allowed rate, so it is one flash, not a strobe.
+  - **Strobe off is the open value.** A strobe has to be asked for again on every frame. A fixture
+    nobody asked for is back at its open byte on the next frame, so a renderer that stops asking
+    cannot leave a fixture strobing. The same happens on blackout, on the idle look, when strobes are
+    switched off, and when the engine is stopped (one last frame goes out with every shutter open).
+- **Hz to DMX.**
+  - If the range's name states its rates ("Strobe 1Hz -> 20Hz", "Strobe 2-12Hz"), the byte is a
+    straight line between them across the range, rounded toward the slow end. "fast -> slow" ranges
+    run the other way.
+  - **If the profile has no Hz information**, the range is assumed to span **1 Hz to 30 Hz**
+    (`ASSUMED_STROBE_HZ`) and the byte is a straight line across it. The top is high on purpose: a
+    fixture that really tops out at 15 Hz then strobes slower than asked, never faster.
+  - A **strobe channel with no ranges at all** is read by convention: 0 rests, 1-255 strobes slow to
+    fast over the same assumed span. A **shutter with no ranges** is never strobed (nothing says which
+    bytes strobe); it takes the dimmer fallback.
+- **A clamped rate.** Every strobe rate is the lowest of:
+
+  | Limit | Value | Why |
+  |---|---|---|
+  | `cap_hz` | 10 Hz by default, settable from 0.5 to 20 | The configured cap |
+  | Hard maximum | 20 Hz | The cap cannot be set above it; a request for more is refused, not clipped |
+  | Half the output tick | 20 Hz at the 40 Hz tick (15 at 30, 22 at 44) | A tick cannot render more |
+  | The venue's flash cap (`strobe_hz_cap`) | 3 Hz as the app boots (`conservative`) | See below |
+
+  - The venue's cap is included because the G2 flash limiter cannot see a shutter strobe: the byte sits
+    still while the fixture flashes. Leaving it out would let a shutter flash faster than the venue
+    allows a dimmer to. So as the app boots, a switched-on strobe runs at no more than 3 Hz until the
+    safety profile is changed. `GET /api/effects/strobe-safety` lists every limit and the lowest.
+  - The D8 cap is **never** passed to the stage as a flash limit. The flash limit is still the venue's.
+- **The shutter guard in the G2 stage.** The stage now gets a second patch, `shutter_guards`: every
+  shutter and strobe slot with the profile's reading of its bytes. On every frame, from every writer:
+  - strobes off (or blackout, a master at zero, the watchdog's black): a byte that flashes the fixture
+    is sent as that channel's open value;
+  - strobes on: a byte in the plain strobe range that is faster than the limit is sent as the limit's
+    byte, and a random or pulse strobe range is sent as open, because nothing says what rate it runs at.
+  - It is one table lookup per universe. A 200-fixture frame with the guard is tested under 50 ms.
+- **Stop All FX.** `POST /api/effects/stop-all` (`EffectsEngine.stop_all_fx`):
+  - stops every operator group dimmer effect (D1-D4);
+  - switches the automatic layer (D5) **off** and releases it. Left on, it would start again on the
+    next bar. Turn it back on with its switch on the card;
+  - stops every strobe source, puts every shutter at open, and switches strobes **off** (remembered),
+    so the next drop does not start one again;
+  - hands a forced section (an operator drop or build) back to the detector;
+  - emits one frame at once, through the stage. It is **not a blackout**: the look stays lit, and
+    blackout, the grand master and the D7 levels are left as they are.
+- **API:**
+  - `GET /api/effects/strobe-safety` returns `enabled`, `armed`, `state` (`off`, `armed` or `strobing`),
+    `blocked_by`, `cap_hz`, `effective_max_hz`, `limits`, `hard_max_hz`, `active_hz`, and how many
+    fixtures are strobing on shutters and on dimmers.
+  - `POST /api/effects/strobe-safety` takes `{"enabled": true, "cap_hz": 8}`, either or both. A cap
+    outside 0.5-20 is refused (422) and nothing changes.
+  - `POST /api/effects/stop-all` takes no body.
+- **UI:** the Dashboard has a small "Strobe Safety" card. A chip reads **Strobe OFF**, **Strobe ARMED** or
+  **STROBING 6.5 Hz**, next to "cap 10 Hz" (and "held to 3 Hz here" when another limit is lower). The
+  one button is **Stop All FX**, a safety control, allowed despite the no-hit-buttons rule. There is
+  no switch for enabling strobes on the card: that is an API call, on purpose.
+- **Hard rules kept:** every byte still goes through the G2 stage, and the flash limit is not loosened
+  anywhere. Full black is still exactly 0 and D1-D7's selection order is untouched (their tests pass
+  unchanged).
+- **Known limits:**
+  - The G2 flash limiter, the venue simulator and the test suite's flash counters **cannot see a shutter
+    strobe**. They count rises in light, and a strobing shutter makes none. The rate is held by the
+    clamp and the shutter guard instead. The 3D previs does not draw a shutter strobe either: it shows
+    those fixtures steady white for the window.
+  - A profile whose stated or assumed rates are wrong gives a wrong rate. The assumed 1-30 Hz span
+    errs slow; a profile that states a range slower than the fixture really runs errs fast.
+  - A slot the patch cannot read (an unpatched universe, the unpatched demo rig) is not guarded.
+  - A shutter with no ranges is only guarded while strobes are off: 1-254 are sent as 255. Switched
+    on, those bytes pass as written.
+  - The manual strobe (`/effects/strobe`) is stopped by the section templates on the next frame while
+    templates are on. That was so before D8 and is unchanged.
+  - A flash's length on a shutter is the fixture's own. The `strobe_max_duty_cycle` setting only
+    shapes the dimmer fallback.
+  - Changing the default means the show no longer flashes on drops out of the box, at any profile,
+    until strobes are switched on.
+- **Tests** (`tests/unit/test_strobe_safety.py`, `tests/integration/test_api_strobe_safety.py`,
+  `frontend/src/__tests__/StrobeSafetyPanel.test.tsx`):
+  - Off by default. Two seconds of the same show, once left alone and once with every strobe asked
+    for: the staged frames are identical byte for byte, the shutter sits at its open value and no
+    dimmer flashes. The autopilot's drop with D5 on, a raw shutter write, and a strobe level set on a
+    fixture by hand are tested the same way.
+  - Switched on, the shutter byte is inside the profile's strobe range at the byte for the rate.
+  - A 15 Hz burst is clamped to the cap, to a lower cap, and to half the tick; the venue's 3 Hz bounds
+    a shutter strobe; the D8 cap never raises the stage's flash limit.
+  - A fixture with no strobe channel strobes on its dimmer and stays within the stage's flash limit.
+  - Stop All FX stops two group effects, the D5 layer and the strobes, opens the shutters, leaves the
+    look lit with no blackout, and every frame goes through the stage.
+  - The settings API round trip, validation and the refused test pattern. The settings file round
+    trip, with junk read as off.
+  - Older strobe tests now switch strobes on explicitly. Three assert the new contract: a batten's
+    own strobe channel rests while strobes are off, a strobe fixture's rate byte is held to the cap,
+    and a strobe level left on a fixture is cleared on the next frame.
+
 ## How to try it
+
+**D8 strobe safety:** open the Dashboard. The "Strobe Safety" card reads **Strobe OFF · cap 10 Hz**.
+Play a track with a drop: nothing strobes, and in the DMX monitor every shutter channel sits at its
+open value. Now switch strobes on and let them run faster than the boot profile's 3 Hz:
+`POST /api/effects/safety/profile` with `{"profile": "performance"}`, then
+`POST /api/effects/strobe-safety` with `{"enabled": true}`. The card reads **Strobe ARMED**. On the
+next drop it reads **STROBING** with a rate of at most 10 Hz for a second and a half (a look with a
+musical strobe mode runs slower, on the beat): fixtures with a shutter or strobe
+channel hold steady white and strobe on that channel (the DMX monitor shows one constant byte inside
+the strobe range), and pars with no such channel flick their dimmers. Send `{"cap_hz": 4}` and the
+next drop reads 4 Hz or less. Start a chase on a group, then press **Stop All FX**: the chase and the
+automatic layer stop, the card returns to **Strobe OFF**, every shutter is open, and the look stays
+lit.
 
 **D7 layers and masters:** start a **Chase** on a group of LED pars that have no dimmer channel. Each
 lit step is the full colour, and every other par is completely dark, with every colour byte at 0 in the
