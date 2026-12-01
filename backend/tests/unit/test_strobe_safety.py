@@ -364,6 +364,86 @@ def test_switching_it_on_never_overrides_the_venue(block, why):
     assert set(np.unique(frames[:, MOVER_SHUTTER])) == {OPEN} and not frames[:, BAT_STROBE].any()
 
 
+def test_under_the_accent_governor_the_status_stays_armed_between_accents():
+    """The governor holds the strobe layer off between accents, frame by frame.
+    That is not the operator switching it off, and the status must not say so."""
+    from app.services.lighting.pro_effects import attach_accent_governor
+
+    engine, stage, sent = _engine(arm=True, auto=True)
+    governor = attach_accent_governor(engine)
+    states, armed_frames = set(), []
+    for i in range(int(10.0 * FPS)):
+        engine.update_audio(energy=0.9, bass=0.95 if (i // 30) % 2 == 0 else 0.12, mid=0.6, high=0.7,
+                            spectral_flux=0.3, is_beat=i % 30 == 0, beat_number=i // 30, bpm=120.0)
+        engine.update(DT)
+        status = engine.strobe_safety_status()
+        states.add(status["state"])
+        assert status["armed"] is True and status["blocked_by"] is None
+        armed_frames.append(engine.strobe_armed())
+    assert "off" not in states
+    assert not all(armed_frames), "the governor never held the layer off; this test proves nothing"
+    assert engine.strobe_ready()
+
+    # The operator switching the layer off through the governor is standing, and is reported.
+    engine.set_strobe_layer_enabled(False)
+    assert governor._master_enable is False
+    status = engine.strobe_safety_status()
+    assert status["armed"] is False and "strobe layer" in status["blocked_by"]
+    # And D8's own switch off is off, governor or not.
+    engine.set_strobe_layer_enabled(True)
+    engine.set_strobe_safety(enabled=False)
+    for i in range(int(4.0 * FPS)):
+        engine.update_audio(energy=0.9, bass=0.95, mid=0.6, high=0.7, spectral_flux=0.3,
+                            is_beat=i % 30 == 0, beat_number=i // 30, bpm=120.0)
+        engine.update(DT)
+        assert not engine.strobe_armed() and not engine.strobe_ready()
+        assert all(f.strobe_hz == 0.0 for f in engine.fixtures.fixtures.values())
+
+
+def test_the_transmitter_stopping_mid_strobe_leaves_the_shutters_open_on_the_wire():
+    """Nodes hold the last frame they got. A shutter byte left in its strobe
+    range would go on flashing with no server left to stop it."""
+    from app.services.dmx.dmx_controller import DMXController
+    from tests.integration.test_output_stage_wire import Recorder
+
+    controller = DMXController()
+    controller.config.ip_address = "127.0.0.1"
+    controller.config.broadcast = False
+    controller.socket = Recorder()
+    controller.is_connected = True
+    controller.blackout_on_stop = False
+
+    engine = EffectsEngine(EffectsConfig(fps=FPS, auto_mode=False, strobe_enabled=True,
+                                         accessibility_mode="performance", strobe_hz_cap=18.0))
+    engine._section_templates_enabled = False
+    engine.set_fixture_manager(_rig())
+    engine.set_dmx_callback(controller.write_universe)
+    engine.attach_output_stage(controller.output_stage)
+    engine.set_strobe_safety(enabled=True)
+    engine.set_strobe(StrobeMode.CONTINUOUS, frequency=4.0)
+    for i in range(30):
+        engine.update_audio(energy=0.8, bass=0.6, bpm=120.0)
+        engine.update(DT)
+        controller._transmit_frame(i * DT)
+    strobing = controller.socket.frames()[-1]
+    assert strobing[MOVER_SHUTTER] == SHUTTER.strobe_byte_for_hz(4.0) and strobing[BAT_STROBE] > 0
+
+    sent_before = len(controller.socket.frames())
+    controller._send_final_shutters_open(controller.socket)
+    last = controller.socket.frames()[-1]
+    assert len(controller.socket.frames()) > sent_before
+    assert last[MOVER_SHUTTER] == OPEN and last[BAT_STROBE] == 0
+    assert last[MOVER_DIMMER] == strobing[MOVER_DIMMER] > 0, "the look is held, not blacked out"
+
+    # A frame with nothing strobing in it is left exactly as it was: nothing more is sent.
+    engine.strobe.stop()
+    engine.update_audio(energy=0.8, bass=0.6, bpm=120.0)
+    engine.update(DT)
+    count = len(controller.socket.frames())
+    controller._send_final_shutters_open(controller.socket)
+    assert len(controller.socket.frames()) == count
+
+
 # --- enabled: a real strobe on the shutter channel ---------------------------
 
 

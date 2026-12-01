@@ -320,6 +320,42 @@ class DMXController:
         self.current_fps = 0.0
         if self.blackout_on_stop:
             self._send_final_blackout(sock)
+        else:
+            self._send_final_shutters_open(sock)
+
+    def _send_final_shutters_open(self, sock: Optional[socket.socket]) -> None:
+        """D8: do not leave a fixture strobing on its own shutter after the stop.
+
+        The last look is held on purpose (nodes keep the last frame they
+        got), and a steady dimmer in it is steady light. A shutter byte in
+        its strobe range is not: the fixture goes on flashing with no server
+        left to stop it. If the frame being left behind has one, the same
+        frame is sent once more with those bytes at their open value. A frame
+        with no strobing shutter is left exactly as it was.
+        """
+        if sock is None:
+            return
+        try:
+            stage = self.output_stage
+            stage.set_strobe_limit(None)
+            before = stage.guarded_frames
+            requested = {number: entry.data for number, entry in list(self.universes.items())}
+            staged = stage.process(requested, time.perf_counter())
+            if stage.guarded_frames == before:
+                return
+        except Exception:
+            logger.exception("Could not open the shutters on stop")
+            return
+        for attempt in range(self.FINAL_BLACKOUT_REPEATS):
+            for universe_num, frame in staged.items():
+                try:
+                    self._put_on_wire(sock, universe_num, frame)
+                except OSError as e:
+                    logger.warning("ArtNet shutters-open-on-stop failed for universe %s: %s",
+                                   universe_num, e)
+                    return
+            if attempt + 1 < self.FINAL_BLACKOUT_REPEATS:
+                time.sleep(1.0 / max(1, self.target_fps))
 
     def _transmit_frame(self, now: float, stop: Optional[threading.Event] = None) -> None:
         """Put every live universe through the output stage, then on the wire.

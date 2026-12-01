@@ -2688,11 +2688,23 @@ class EffectsEngine:
         """Say whether this rig is being kept off the wire (the unpatched demo)."""
         self._output_held = bool(held)
 
-    def _strobe_blocked_by(self) -> Optional[str]:
-        """Why no strobe may run right now, in words, or None if one may."""
+    def _strobe_blocked_by(self, standing: bool = False) -> Optional[str]:
+        """Why no strobe may run right now, in words, or None if one may.
+
+        `standing`: read the strobe layer as the operator left it, not as it
+        is on this frame. The accent governor holds `strobe_enabled` False
+        between accents and True inside one, so on a governed engine the
+        frame's answer flickers; the standing answer is what the status and
+        the test pattern go by.
+        """
         if not self.strobe_safety.enabled:
             return "strobe is switched off"
-        if not bool(self.config.strobe_enabled):
+        layer_on = bool(self.config.strobe_enabled)
+        if standing:
+            governor = getattr(self, "accent_governor", None)
+            if governor is not None and bool(getattr(self.config, "auto_mode", True)):
+                layer_on = bool(getattr(governor, "_master_enable", layer_on))
+        if not layer_on:
             return "the strobe layer is switched off"
         # Named rather than excluded: a profile this does not recognise is not
         # a licence to strobe.
@@ -2714,6 +2726,17 @@ class EffectsEngine:
         mode, not a theatre, broadcast or corporate room.
         """
         return self._strobe_blocked_by() is None
+
+    def strobe_ready(self) -> bool:
+        """Is the rig set up so that a strobe may run when the show asks for one?
+
+        `strobe_armed()` with the strobe layer read as the operator left it.
+        On a governed engine `strobe_armed()` is only True inside an accent;
+        this is True for as long as nothing standing is in the way. It is what
+        the status calls ARMED. It never lets a strobe through by itself:
+        every frame is still gated on `strobe_armed()`.
+        """
+        return self._strobe_blocked_by(standing=True) is None
 
     def strobe_max_hz(self) -> float:
         """The fastest any strobe may run (D8): the lowest of the configured
@@ -2806,8 +2829,8 @@ class EffectsEngine:
     def strobe_safety_status(self) -> Dict:
         """D8: the switch, the cap and each limit under it, and what is strobing."""
         status = self.strobe_safety.status(
-            float(self.time), armed=self.strobe_armed(),
-            venue_cap_hz=self._strobe_cap_hz(), blocked_by=self._strobe_blocked_by(),
+            float(self.time), armed=self.strobe_ready(),
+            venue_cap_hz=self._strobe_cap_hz(), blocked_by=self._strobe_blocked_by(standing=True),
         )
         status["flash_limit_hz"] = (
             float(self._output_stage.flash_limit_hz) if self._output_stage is not None

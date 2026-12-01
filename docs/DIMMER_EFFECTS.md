@@ -651,6 +651,11 @@ one predicate and one function; the G2 output stage enforces the result on the w
     broadcast or corporate room. The status says which of these is blocking (`blocked_by`). All of
     them are one predicate now, `EffectsEngine.strobe_armed()`; `flash_policy()` returns it, so the
     stage's strobe switch and D1-D7's flash fit follow it too.
+  - The accent governor switches the strobe layer on only inside an accent, frame by frame. So
+    `strobe_armed()` is the per-frame gate, and the status goes by `strobe_ready()`: the same checks
+    with the layer read as the operator left it. ARMED means "will strobe when the show asks".
+  - **Stopping the server** with the last look held (the default) sends that look once more with any
+    strobing shutter at its open value, so no fixture is left flashing with nothing to stop it.
 - **A real strobe on the shutter channel.** The engine's one strobe path is `_drive_strobe(fixture, hz)`.
   It sets `fixture.strobe_hz`, and `_render_fixture` turns that into a byte using the profile's ranges
   from `channel_ranges.py`.
@@ -725,6 +730,11 @@ one predicate and one function; the G2 output stage enforces the result on the w
     strobe**. They count rises in light, and a strobing shutter makes none. The rate is held by the
     clamp and the shutter guard instead. The 3D previs does not draw a shutter strobe either: it shows
     those fixtures steady white for the window.
+  - **Shutters are not synchronised.** Each fixture's shutter runs on its own clock, so twelve
+    fixtures at 3 Hz are twelve 3 Hz strobes out of phase, and the room can see more than 3 flashes a
+    second in total. The stage's rig-wide limit counts dimmer rises and cannot see this. A dimmer
+    strobe is one grid for the whole rig and does not have the problem. If the rig-wide count matters
+    more than a real shutter strobe at a venue, leave strobes off there.
   - A profile whose stated or assumed rates are wrong gives a wrong rate. The assumed 1-30 Hz span
     errs slow; a profile that states a range slower than the fixture really runs errs fast.
   - A slot the patch cannot read (an unpatched universe, the unpatched demo rig) is not guarded.
@@ -750,9 +760,21 @@ one predicate and one function; the G2 output stage enforces the result on the w
     look lit with no blackout, and every frame goes through the stage.
   - The settings API round trip, validation and the refused test pattern. The settings file round
     trip, with junk read as off.
-  - Older strobe tests now switch strobes on explicitly. Three assert the new contract: a batten's
-    own strobe channel rests while strobes are off, a strobe fixture's rate byte is held to the cap,
-    and a strobe level left on a fixture is cleared on the next frame.
+  - On an engine with the accent governor attached (as the app runs it): the status stays ARMED
+    between accents, and with strobes off the governed, `performance` engine makes no flash at all.
+  - The transmitter stopping mid-strobe sends the held look once more with the shutters open.
+  - **Older tests that changed.** Their helpers now switch strobes on explicitly where they mean
+    "strobes allowed": `tests/musical/metrics.py` (both engine builders), `test_accent_governor.py`
+    (`shipped_engine`), `test_live_strobe.py`, `test_strobe_fixtures_off.py`,
+    `test_value_ranges_strobe_off.py`, `test_output_stage_wire.py` and `test_idle_look.py`. These
+    assertions changed with the contract:
+    - `test_strobe_fixtures_off.py`: with strobes off, a batten's own strobe channel now rests at 0
+      (it used to pass through as written); with strobes on, a strobe fixture's rate byte is held to
+      the cap (three tests); the engine-render writer asks through `_drive_strobe`.
+    - `test_idle_look.py`: a strobe level left on a fixture is cleared on the next frame (it used to
+      stay on the wire until the idle look began).
+    - `test_live_strobe.py`: its flash counter skips fixtures strobing on their own shutter, because
+      it counts dimmer flashes.
 
 ## How to try it
 

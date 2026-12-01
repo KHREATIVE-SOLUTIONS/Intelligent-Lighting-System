@@ -320,7 +320,7 @@ async def run_test_pattern(
     if pattern == "strobe":
         # D8: while strobes are off no path may strobe, a test pattern included.
         engine = getattr(request.app.state, "effects_engine", None)
-        if engine is not None and not engine.strobe_armed():
+        if engine is not None and not engine.strobe_ready():
             raise HTTPException(
                 status_code=409,
                 detail="Strobes are switched off (POST /api/effects/strobe-safety to switch them on)",
