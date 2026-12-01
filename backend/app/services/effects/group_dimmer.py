@@ -740,24 +740,33 @@ class GroupDimmerEffects:
         run.x = x
         return run.pattern.levels(x, x_prev, settings.level, settings.floor)
 
-    def render(self, beat: BeatInput, now: float) -> Dict[Hashable, float]:
-        """Every affected fixture's intensity on this frame. A fixture in two groups takes the higher."""
-        out: Dict[Hashable, float] = {}
-        for bump in self._groups.values():
+    def render_groups(self, beat: BeatInput, now: float) -> Dict[str, Dict[Hashable, float]]:
+        """Each running group's fixture intensities on this frame, group by group.
+
+        D7 scales each group by its own level before groups are merged, which
+        the merged `render` can no longer do for a fixture in two groups.
+        """
+        out: Dict[str, Dict[Hashable, float]] = {}
+        for name, bump in self._groups.items():
             if bump.wave is not None:
-                for fid, level in self._wave_step(bump, beat, now).items():
-                    if level > out.get(fid, -1.0):
-                        out[fid] = level
+                out[name] = self._wave_step(bump, beat, now)
                 continue
             if bump.chase is not None:
-                for fid, level in self._chase_step(bump, beat, now).items():
-                    if level > out.get(fid, -1.0):
-                        out[fid] = level
+                out[name] = self._chase_step(bump, beat, now)
                 continue
             levels = self._step(bump, beat, now)
             sides = bump.sides
-            for fid in bump.order:
-                level = levels[sides.get(fid, SIDE_A)]
+            out[name] = {fid: levels[sides.get(fid, SIDE_A)] for fid in bump.order}
+        return out
+
+    def running_groups(self) -> List[str]:
+        return list(self._groups)
+
+    def render(self, beat: BeatInput, now: float) -> Dict[Hashable, float]:
+        """Every affected fixture's intensity on this frame. A fixture in two groups takes the higher."""
+        out: Dict[Hashable, float] = {}
+        for levels in self.render_groups(beat, now).values():
+            for fid, level in levels.items():
                 if level > out.get(fid, -1.0):
                     out[fid] = level
         return out

@@ -39,7 +39,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import dimmer_auto, group_dimmer
+from . import dimmer_auto, dimmer_mix, group_dimmer
 from .selection_order import group_selection
 from . import live_library
 from . import live_looks
@@ -671,6 +671,9 @@ class EffectsEngine:
         # D5: the automatic layer under them, which picks group dimmer effects
         # from the section and energy during playback (dimmer_auto).
         self.auto_dimmer = dimmer_auto.AutoDimmer()
+        # D7: the layer order (look, auto, operator, safety), each layer's HTP
+        # or LTP and playback level, and each group's level (dimmer_mix).
+        self.dimmer_mix = dimmer_mix.DimmerMixer()
         self._auto_quiet_since: Optional[float] = None
         self._rebuild_roles: Dict[str, str] = {}
         # How much of the auto layer is on the rig (1) against the look (0),
@@ -2811,22 +2814,33 @@ class EffectsEngine:
         limit are the output stage's, downstream of this.
 
         `auto_allowed`: the look engine's section is live on this path, so the
-        automatic layer (D5) may run under the operator's effects. A fixture
-        in an operator-started group is the operator's, never the layer's.
+        automatic layer (D5) may run under the operator's effects. With the
+        operator layer on LTP (the default) a fixture in an operator-started
+        group is the operator's, never the layer's; on HTP the layer keeps it
+        and the operator's effect only adds light over it.
+
+        D7: this is the one place the layers meet (dimmer_mix). Each effect
+        level is scaled by its group level and its layer's playback level, the
+        layers combine HTP or LTP in their fixed order over the look, then the
+        audience cap. The grand master stays in the output stage, applied once.
         """
         fx = self.group_dimmers
         auto = self.auto_dimmer
+        mixer = self.dimmer_mix
+        now = float(self.time)
+        mixer.advance(now)
         beat = None
-        levels: Dict = {}
+        operator: Dict = {}
         if fx.active:
             beat = self.group_dimmer_beat()
-            levels = fx.render(beat, float(self.time))
-        now = float(self.time)
+            operator = mixer.operator_levels(fx.render_groups(beat, now))
+        auto_levels: Dict = {}
+        mix = 0.0
         dt = 0.0 if self._auto_mix_t is None else max(0.0, min(0.25, now - self._auto_mix_t))
         self._auto_mix_t = now
         if auto_allowed and self._auto_dimmer_playing():
             beat = beat or self.group_dimmer_beat()
-            manual = set(fx.owned_fixtures())
+            manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
             energy = float(self.audio_features.energy)
             if self._auto_quiet_since is not None:
                 energy = 0.0  # silence is dark at once
@@ -2846,21 +2860,22 @@ class EffectsEngine:
             if auto_levels and mix > 0.0:
                 fixtures = self.fixtures.fixtures
                 dip = 1.0 - max(0.0, min(1.0, float(self._drop_dip)))
-                for fid, level in auto_levels.items():
-                    fixture = fixtures.get(fid)
-                    if fid in manual or fixture is None:
-                        continue
-                    level *= dip
-                    # At mix 1 this is the auto level exactly, so its 0 is 0.
-                    levels[fid] = level if mix >= 1.0 else level * mix + float(fixture.dimmer) * (1.0 - mix)
+                auto_levels = {fid: level * dip for fid, level in auto_levels.items()
+                               if fid in fixtures and fid not in manual}
+            else:
+                auto_levels = {}
         else:
             self._auto_mix = 0.0
             if auto.engaged:
                 auto.release()
-        if not levels:
+        if not operator and not auto_levels:
             return
-        cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
         fixtures = self.fixtures.fixtures
+        # The look's level under every fixture a layer touches.
+        base = {fid: float(fixtures[fid].dimmer)
+                for fid in (*auto_levels, *operator) if fid in fixtures}
+        levels = mixer.mix(base, auto=auto_levels, auto_mix=mix, operator=operator)
+        cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
         for fid, level in levels.items():
             fixture = fixtures.get(fid)
             if fixture is not None:
@@ -4866,6 +4881,20 @@ class EffectsEngine:
         if self._output_stage is not None:
             return self._output_stage.output_master
         return 0.0 if self._blackout_latched else self._grand_master
+
+    def dimmer_mix_status(self) -> Dict:
+        """D7, read only: the layer order, modes and levels, group levels, and
+        the masters downstream of them (the stage's grand master and blackout)."""
+        stage = self._output_stage
+        blackout = bool(stage.blackout_active) if stage is not None else bool(self._blackout_latched)
+        try:
+            cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
+        except (TypeError, ValueError):
+            cap = 1.0
+        return self.dimmer_mix.status(
+            grand_master=self.grand_master, blackout=blackout,
+            running_groups=self.group_dimmers.running_groups(), audience_cap=cap,
+        )
 
     def _zero_dimmers(self):
         for fixture in self.fixtures.fixtures.values():
