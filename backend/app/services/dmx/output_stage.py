@@ -34,8 +34,12 @@ blackout is always immediate and the limiter cannot hold light on.
 
 What it cannot see: a fixture's own strobe. A constant value on a shutter or
 strobe channel makes the fixture flash with no change in the DMX at all, and
-which values do that differs per profile. On a par, a mover or a batten those
-slots pass through untouched.
+which values do that differs per profile. The limiter leaves those slots
+alone. The shutter guard (D8) is what holds them: where the patch can read a
+shutter or strobe channel's bytes (``set_patch(shutter_guards=...)``), a byte
+that strobes is sent as the channel's open value while strobing is off, and
+as no faster than ``set_strobe_limit`` while it is on. A slot the patch
+cannot read still passes through untouched.
 
 The strobe switch
 -----------------
@@ -172,6 +176,30 @@ class _UniversePatch:
     # Per fixture: (mastered slots, colour slots behind them). Its light is
     # the brightest of one times the brightest of the other.
     fixtures: List[Tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
+    # D8, the shutter guard: the shutter and strobe slots whose bytes the
+    # patch can read, what reads each (anything with `guard_table(max_hz)`),
+    # and the tables built from them for the limit in force.
+    guard_slots: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+    guards: List[Any] = field(default_factory=list)
+    guard_key: Any = None
+    guard_lut: Optional[np.ndarray] = None
+
+    def guard_tables(self, max_hz: Optional[float]) -> np.ndarray:
+        """One row of 256 bytes per guarded slot, for this limit (None: no strobing)."""
+        key = ("hz", max_hz)
+        if self.guard_lut is None or self.guard_key != key:
+            rows = np.empty((len(self.guards), 256), dtype=np.uint8)
+            for index, guard in enumerate(self.guards):
+                try:
+                    rows[index] = np.frombuffer(bytes(guard.guard_table(max_hz)), dtype=np.uint8)
+                except Exception:
+                    # A guard that cannot answer is not a licence to strobe,
+                    # and there is no byte known to be safe to swap in: the
+                    # slot is sent as written.
+                    rows[index] = np.arange(256, dtype=np.uint8)
+            self.guard_lut = rows
+            self.guard_key = key
+        return self.guard_lut
 
 
 _UNPATCHED = _UniversePatch()
@@ -294,6 +322,9 @@ class OutputStage:
         self._blackout = False
         self._strobe_allowed = False
         self._hz_cap: Optional[float] = None
+        # D8: the fastest a fixture's own strobe may run. None: not at all.
+        self._shutter_max_hz: Optional[float] = None
+        self.guarded_frames = 0
         self._patch: Dict[int, _UniversePatch] = {}
         self._universes: Dict[int, _UniverseState] = {}
         self._rig_history = _History(2)
@@ -457,6 +488,34 @@ class OutputStage:
             self._strobe_allowed = bool(strobe_allowed)
             self._hz_cap = cap
 
+    def set_strobe_limit(self, max_hz: Any) -> Optional[float]:
+        """D8: the fastest a fixture's own strobe (its shutter or strobe
+        channel) may run, in Hz. None, zero, or anything that cannot be read
+        as a rate: no fixture strobes at all.
+
+        This is not the flash limit and does not change it. The flash limit
+        counts rises in light, and a strobing shutter makes none: the byte
+        sits still while the fixture flashes. This limit is applied to the
+        byte itself, on the shutter and strobe slots the patch can read
+        (`set_patch(shutter_guards=...)`). It also needs the strobe switch
+        (`set_flash_policy`) to be on; with either one off, those slots are
+        sent as their open value.
+        """
+        try:
+            value: Optional[float] = float(max_hz)
+        except (TypeError, ValueError):
+            value = None
+        if value is not None and (not math.isfinite(value) or value <= 0.0):
+            value = None
+        with self._lock:
+            self._shutter_max_hz = value
+            return value
+
+    @property
+    def shutter_strobe_max_hz(self) -> Optional[float]:
+        """The fastest a fixture's own strobe is being let through at, or None."""
+        return self._shutter_max_hz if self._strobe_allowed else None
+
     @property
     def flash_limit_hz(self) -> float:
         """Flashes a second any slot, and the rig, may make."""
@@ -484,7 +543,8 @@ class OutputStage:
     # ------------------------------------------------------------------
 
     def set_patch(self, patch: Optional[Mapping[int, Iterable[Mapping[int, str]]]],
-                  strobe_slots: Optional[Mapping[int, Iterable[int]]] = None) -> None:
+                  strobe_slots: Optional[Mapping[int, Iterable[int]]] = None,
+                  shutter_guards: Optional[Mapping[int, Mapping[int, Any]]] = None) -> None:
         """Say what each patched slot is.
 
         ``patch`` maps a universe to its fixtures, each a mapping of 0-based
@@ -493,6 +553,12 @@ class OutputStage:
         ``strobe_slots`` maps a universe to the 0-based slots that belong to
         dedicated strobe fixtures. They are sent as off while strobes are
         disabled. Left out, the rig is taken to have no strobe fixtures.
+
+        ``shutter_guards`` (D8) maps a universe to its shutter and strobe
+        slots, each with whatever reads that channel's bytes: an object with
+        ``guard_table(max_hz)`` returning the 256 bytes each value may be sent
+        as (`ChannelRangeValues`). Left out, no slot is guarded and shutter
+        bytes pass through as they always did.
         """
         built: Dict[int, _UniversePatch] = {}
 
@@ -544,6 +610,18 @@ class OutputStage:
                     continue
                 if 0 <= slot < SLOTS:
                     entry.strobe[slot] = True
+        for universe, guards in (shutter_guards or {}).items():
+            entry = built.setdefault(int(universe), new_entry())
+            slots: List[int] = []
+            for slot, guard in guards.items():
+                try:
+                    slot = int(slot)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= slot < SLOTS and callable(getattr(guard, "guard_table", None)):
+                    slots.append(slot)
+                    entry.guards.append(guard)
+            entry.guard_slots = np.asarray(slots, dtype=np.intp)
         with self._lock:
             self._patch = built
 
@@ -631,6 +709,7 @@ class OutputStage:
             self.limited_frames += 1
 
         out: Dict[int, StagedFrame] = {}
+        guarded = False
         for universe, raw, patch, state, level, held_off in work:
             state.history.push(level, now)
             state.fixture_history.push(self._fixture_levels(patch, level), now)
@@ -641,7 +720,25 @@ class OutputStage:
                 # Its rate, shutter and macro channels are not light, and a
                 # constant value there flashes the fixture by itself.
                 sent[held_off & ~patch.light] = 0
+            if patch.guard_slots.size:
+                # D8. A fixture's own strobe is a byte that sits still, so the
+                # limiter above never sees it. Here every shutter and strobe
+                # byte the patch can read is held to the strobe limit, or to
+                # open when strobing is off or the light is dark anyway
+                # (blackout, a master at zero, the watchdog's black).
+                limit = self._shutter_max_hz if (self._strobe_allowed and scale > 0.0) else None
+                slots = patch.guard_slots
+                before = sent[slots]
+                after = patch.guard_tables(limit)[np.arange(slots.size), before]
+                if held_off is not None:
+                    # A strobe fixture being held off stays at zero.
+                    after = np.where(held_off[slots], before, after)
+                if not np.array_equal(before, after):
+                    guarded = True
+                    sent[slots] = after
             out[universe] = StagedFrame(sent.tobytes())
+        if guarded:
+            self.guarded_frames += 1
         return out
 
     # ------------------------------------------------------------------
@@ -778,6 +875,9 @@ class OutputStage:
             "strobe_fixtures_held_off": bool((not self._strobe_allowed) and any(
                 entry.strobe.any() for entry in self._patch.values())),
             "flash_limit_hz": self.flash_limit_hz,
+            "shutter_strobe_max_hz": self.shutter_strobe_max_hz,
+            "shutter_guarded_slots": int(sum(entry.guard_slots.size for entry in self._patch.values())),
+            "shutter_guarded_frames": self.guarded_frames,
             "frames": self.frames,
             "limited_frames": self.limited_frames,
             "patched_universes": sorted(self._patch),
