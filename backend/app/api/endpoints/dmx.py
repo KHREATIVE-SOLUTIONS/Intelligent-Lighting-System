@@ -317,6 +317,15 @@ async def run_test_pattern(
     request: Request = None,
 ):
     """Run a test pattern on a universe. BUG-035 fix: POST for state-changing operation."""
+    if pattern == "strobe":
+        # D8: while strobes are off no path may strobe, a test pattern included.
+        engine = getattr(request.app.state, "effects_engine", None)
+        if engine is not None and not engine.strobe_armed():
+            raise HTTPException(
+                status_code=409,
+                detail="Strobes are switched off (POST /api/effects/strobe-safety to switch them on)",
+            )
+
     if not hasattr(request.app.state, 'dmx_controller'):
         raise HTTPException(status_code=500, detail="DMX controller not initialized")
 

@@ -27,7 +27,7 @@ from ...schemas.lighting_look import LightingLookSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...db.database import get_db
 from ...models.rig import Rig
-from ...services.effects import dimmer_mix, group_dimmer
+from ...services.effects import dimmer_mix, group_dimmer, strobe_safety
 from ...services.effects.selection_order import ORDER_MODES, apply_stored_order, group_selection
 from ...services.lighting.look_spec import build_lighting_look_spec
 
@@ -670,6 +670,55 @@ async def group_dimmer_tap(request: Request):
     engine = _engine_for(request)
     bpm = engine.group_dimmers.tap(float(engine.time))
     return {"status": "ok", "tap_bpm": round(bpm, 2) if bpm else None}
+
+
+# === Strobe and flash safety (D8; docs/DIMMER_EFFECTS.md) ===
+
+class StrobeSafetySettings(BaseModel):
+    """D8: the strobe switch and the rate cap. Either may be left out."""
+    enabled: Optional[bool] = None
+    cap_hz: Optional[float] = Field(
+        None, ge=strobe_safety.MIN_CAP_HZ, le=strobe_safety.HARD_MAX_HZ,
+        description="The fastest any strobe may be asked to run, in Hz")
+
+
+@router.get("/strobe-safety")
+async def strobe_safety_status(request: Request):
+    """D8, read only: whether strobes are switched on (off by default), the cap,
+    every limit under it and the lowest of them, and what is strobing now."""
+    return _engine_for(request).strobe_safety_status()
+
+
+@router.post("/strobe-safety")
+async def strobe_safety_set(body: StrobeSafetySettings, request: Request):
+    """Switch strobes on or off, and set the rate cap.
+
+    Off (the default), nothing strobes: not on a shutter, not on a dimmer.
+    On, a strobe still needs the venue's safety profile to allow it, and its
+    rate is the lowest of the cap, the hard maximum, half the output tick and
+    the venue's flash cap. The setting is remembered across restarts.
+    """
+    if body.enabled is None and body.cap_hz is None:
+        raise HTTPException(400, "Give enabled, cap_hz or both")
+    engine = _engine_for(request)
+    try:
+        status = engine.set_strobe_safety(enabled=body.enabled, cap_hz=body.cap_hz)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "ok", **status}
+
+
+@router.post("/stop-all")
+async def stop_all_fx(request: Request):
+    """Stop All FX. A safety control, not a blackout.
+
+    Stops every group dimmer effect (D1-D7) and the automatic dimmer layer
+    (D5, switched off), stops every strobe, opens every shutter and switches
+    strobes off, and leaves the base look on the rig. Blackout and the grand
+    master are not touched.
+    """
+    engine = _engine_for(request)
+    return {"status": "ok", **engine.stop_all_fx()}
 
 
 # === Strobe Control ===

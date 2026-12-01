@@ -274,6 +274,12 @@ async def lifespan(app: FastAPI):
             idle_look_resume_seconds=settings.IDLE_LOOK_RESUME_SECONDS,
         ))
 
+        # D8: strobes are off until someone switches them on, and that choice
+        # (and the rate cap) is remembered next to the database. A missing or
+        # unreadable file is the safe default: off.
+        app.state.effects_engine.strobe_safety.load(settings.data_dir)
+        app.state.effects_engine.strobe_safety.set_tick_hz(settings.DMX_FPS)
+
         # Connect effects engine to DMX controller
         if app.state.dmx_controller:
             def dmx_callback(universe: int, frame: list):
