@@ -425,12 +425,17 @@ with the bar, not only with the beat.
   - A start exactly on a downbeat lights on that frame.
   - If the bar line is voted elsewhere before the first step, the first step follows it.
   - An explicit `start_beat`, which D5 uses to land a change on the bar line it has just crossed,
-    is kept.
+    is kept. Within a beat of it, the first hit fires on it. Up to a bar after it, the run carries
+    on in place with no late hit and no dark wait. D5 uses this when an operator takes some beams
+    mid-bar and it restarts on the rest.
   - The bar's beat 1 comes from the engine's bar line. With tap tempo, the first tap is beat 1.
   - The status gives `first_step_beat`, the downbeat a start is waiting for, until it lands.
 - **Phase reset** (chase and wave; `reset`: `none`, `bar`, or `phrase`, the default):
-  - On a bar line, or a phrase line (every 4 bars, from the clock's bar line), a run whose lap does
-    not start there jumps forward to the start of its next lap.
+  - On a bar line, or a phrase line, a run whose lap does not start there jumps forward to the start
+    of its next lap. Bar lines are the clock's live bar line. Phrases (every 4 bars) are counted in
+    bars from the run's own first step, so a D5 change that lands on bar 2 of the clock's phrase is
+    not reset three bars later. Counting is rounded to whole bars, so a bar line voted a beat
+    elsewhere still counts.
   - A chase starts its lap again from its first step, and a wave starts its cycle again (out and
     back, for a bounce).
   - Laps count from the step the run started on. A D5 chase starts full, `width - 1` steps in, so a
@@ -453,7 +458,9 @@ with the bar, not only with the beat.
     cannot reset, because some fixture would jump up. So it keeps running.
   - **Square and pulse:** switching on at the line is the restart. The spliced curve is played
     through the stage's own rule (`stage_passes`), for each distinct phase (at most 16; more is
-    refused) and for the rig.
+    refused) and for the rig. Only the window after the join is played, since a flash the join adds
+    can only fall there. The slowest case (16 phases, bounce, an 8-beat cycle at 60 BPM) is tested
+    under 50 ms.
   - A refused reset is counted (`resets_skipped_for_flash_limit`) and the next line tries again.
     The limit used is the effects' own, which is stricter than the stage's when strobes are off
     (2 a second rather than 3).
@@ -463,24 +470,37 @@ with the bar, not only with the beat.
   and mid-wave. The step and the wave phase only move forward, each frame by at most its share of
   the tempo, and never a whole step at once.
 - **The beat clock.** A steady 128 BPM settled on 126.7 BPM, and once jumped forward by a fraction
-  of a beat. There were three causes:
+  of a beat. There were four causes:
+  - **Neighbouring bins re-adopted.** On loose material (phase confidence around 0.1 to 0.3) the comb
+    bins either side of the held tempo traded the lead several times a second. Each one won a
+    "challenge" and was adopted. Every adopt parked the tempo on a bin (126.74, 127.50...) and moved
+    the phase by up to half a beat, which is the measured 124 to 132 BPM wander and the forward
+    jump. A challenger within 2% of the held tempo is now the same tempo, not a new one. Instead,
+    a slow trim (16 s) follows the comb's own peak between bins, and it works whatever the phase
+    confidence is. It only follows a real peak, one that stands at least 2% clear of its
+    neighbourhood, so an empty comb cannot walk the tempo.
   - **The tempo came from a comb bin.** The bins are 0.6% apart: 126.74 and 129.03 are the bins
     either side of 128. When the phase loop was unsure, it never trimmed the tempo off the bin. The
     clock now reads the peak between bins (a parabola through three of them).
   - **The period loop followed an artefact.** Analysis blocks arrive about 21.5 times a second, and
     they do not divide the beat. So where a kick falls inside its block drifts in a slow sawtooth of
     about ±0.05 beat, and the loop (gain 0.10) followed it: a steady 128 read anywhere from 127.0 to
-    129.6. The gain is now 0.02. It starts at 0.10 just after the clock takes a new tempo and
+    129.6. The gain is now 0.01. It starts at 0.10 just after the clock takes a new tempo and
     decays over 4 s, so pull-in stays quick.
   - **A late timestamp reset the clock.** A block stamped at or before the last one reset it
     completely, and relocking snapped the phase by up to half a beat. That happens with the 15.6 ms
     tick of the Windows monotonic clock, or when the audio thread reads the frame time while the
     render thread moves it. Only a step back of more than a second now counts as a new time base.
 
-  Measured on kick trains at 122 to 174 BPM, from three start phases: every case is within 0.5 BPM
-  by about 11 s and stays within 0.15 BPM. A tempo change of 128 to 140 is followed within about
-  4 s, and the phase never steps back or more than half a frame ahead (the existing slew cap). The
-  full backend suite passed with the new clock (3865 tests).
+  Measured on clean kick trains at 122 to 174 BPM, from three start phases: every case is within
+  0.5 BPM by about 11 s, and a steady 128 then stays within 0.2 BPM. With an off-beat hit, level
+  noise and ±10 ms block jitter (phase confidence about 0.25), a steady 128 stays within 0.45 BPM,
+  with at most one adopt after the first 10 s. A tempo change of 128 to 140 is followed within
+  about 4 s, and the phase never steps back or more than half a frame ahead (the existing slew
+  cap).
+  - **Limit:** material whose off-beat is as loud as its beat, under heavy noise, is ambiguous to a
+    loudness comb. There the clock can still lose the tempo, or briefly sit about 1 BPM off at phase
+    confidence near 0.1.
 - **API:**
   - `POST /api/effects/group-dimmer/start` takes `"reset"`.
   - Each effect's status adds `reset`, `reset_every_beats` (after any doubling), `resets`,
