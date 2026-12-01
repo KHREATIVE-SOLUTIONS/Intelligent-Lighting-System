@@ -522,7 +522,107 @@ with the bar, not only with the beat.
   where it did before. The D1 downbeat test now expects the beat-0 hit that a start exactly on a
   downbeat makes.
 
+## What changed (D7: layer mixing and masters)
+
+Every group dimmer effect now goes through **one** mixer, `dimmer_mix.py`, called from
+`_apply_group_dimmers` just before `_emit_dmx`. It has a fixed layer order, a defined way for each layer
+to meet the layers below it, and levels that multiply.
+
+- **Layer order, bottom to top:**
+
+  | # | Layer | What it is | Combines with what is below | Settable |
+  |---|---|---|---|---|
+  | 1 | `base` | The running look, with the ambient hold or idle look on it | (the bottom) | no |
+  | 2 | `auto` | The automatic dimmer layer (D5) | LTP (default) or HTP | mode and level |
+  | 3 | `operator` | The operator's group dimmer effects (D1-D4, D6 timing) | LTP (default) or HTP | mode and level |
+  | 4 | `safety` | The output stage's blackout latch and watchdog | always wins | no |
+
+  - **LTP** (latest takes precedence): where the layer has a fixture, its level replaces everything below
+    it. An effect's black is therefore exactly 0.0 (DMX 0), even over a lit look. This is the default for
+    both layers, and it is exactly how D1-D6 behaved.
+  - **HTP** (highest takes precedence): the higher of the layer's level and whatever is below it. An
+    effect then only adds light, and its black shows the layer underneath. A chase in HTP over a lit look
+    is a chase of peaks over the look, not a chase to black.
+  - **Inside the operator layer**, groups always combine HTP with each other, as before: a fixture in two
+    running groups takes the higher level.
+  - **Ownership:** with the operator layer on LTP, a fixture in an operator group is taken out of D5's
+    order (as in D5). On HTP, D5 keeps it, and the operator's effect adds to it.
+  - **D5's handover** to and from the look's drop is still a 0.15 s crossfade on LTP. On HTP the layer
+    fades in as a contribution to the highest-wins comparison.
+- **Levels multiply:**
+
+  `fixture level = effect level x group level x layer level`, then the layers combine as above, then
+  the audience cap. In the G2 output stage come `x grand master x blackout/watchdog`, and then the
+  flash limit.
+
+  - The **group level** is a fader for one operator group (default 100%). It is applied before the
+    groups are compared, so a group at 30% loses to a full group's 50% step.
+  - The **layer level** is the playback level of the whole `auto` or `operator` layer (default 100%).
+  - At 100% a level is not multiplied at all, so an effect's high and its 0.0 pass through unchanged.
+  - **50% group x 50% grand master = 25% of the effect's high on the wire.** The byte is 63: the engine
+    sends 127 for 0.5, and the stage floors 127 x 0.5.
+- **Where the grand master is applied.** The task asked for the masters to be applied in one place
+  before the G2 stage. The grand master is the exception, on purpose: it is still applied once, in
+  the stage. The stage is the only place that sees every writer, so raw channel writes, the fixture test
+  and walk mode stay under it too, and applying it in the mixer as well would square it. The mixer
+  owns everything else in the chain, and its status reports the grand master and blackout after its
+  own levels. With no stage attached, the engine applies the master once when it renders the frame, as
+  before.
+- **A level move is never a flash.** Every layer and group level glides at 0.5 of full a second. That
+  is 0.05 in any 100 ms, far below the stage's flash line of 0.18. A group that is not running takes
+  its new level at once, so it starts at it.
+  - Scaling by 1 or less only makes rises smaller, so the D1-D6 flash fits stay valid. The fits are
+    worked out on the unscaled effect.
+  - The output stage and its flash limit are unchanged.
+- **The virtual dimmer (RGB and LED fixtures with no dimmer channel).** The fixture's `dimmer` is a
+  virtual intensity channel: `_render_fixture` multiplies every colour channel by it. That covers red,
+  green, blue, white, amber, UV, lime, indigo and additive CMY. The stage's patch marks those channels
+  as intensity, so the master, blackout and flash limit treat them as dimmers.
+  - Every dimmer effect therefore works on these fixtures unchanged.
+  - Full black (0.0) is exactly 0 on every colour channel, including a white or amber channel the look
+    has left lit.
+  - The previs reads the same post-stage frames and takes such a fixture's level from its colour
+    (`beamState.ts`), so the console and the 3D view agree.
+  - D7 adds tests for this rather than new code.
+- **API:**
+  - `GET /api/effects/group-dimmer/mix` returns the layers in order, each with its mode, level and
+    target (while gliding). It also gives the group levels (with `running`), `grand_master`,
+    `blackout`, `audience_cap` and `chain` (the formula in words). `GET /api/effects/group-dimmer` carries
+    the same data as `mix`.
+  - `POST /api/effects/group-dimmer/mix` takes
+    `{"layers": {"operator": {"mode": "htp", "level": 0.8}}, "groups": {"Front": 0.5}, "reset": false}`.
+  - Only `auto` and `operator` can be set. A level outside 0-1, an unknown mode, or the `base` or
+    `safety` layer is refused. `reset` returns to LTP and 100% everywhere.
+  - These are settings that glide, never a hit.
+- **UI** (read only): the Dashboard's "Group Dimmer Effect" card lists the layers bottom to top. Each
+  line shows its mode ("LTP: replaces below", "HTP: highest wins", "always wins") and its level, and a
+  gliding level shows "60% → 80%". Below that come chips for each running or non-full group level, and
+  the grand master, the audience cap and the blackout state. It has no buttons, switches or sliders.
+- **Hard rules kept:** off fixtures read exactly 0.0 and DMX 0 on the default LTP layers, on dimmer
+  and colour channels alike. Order still follows the selection, never ids. There are no hit, flash or
+  bump buttons. The flash limit is untouched. One output frame feeds both the console and the previs.
+- **Tests** (`tests/unit/test_dimmer_layer_mix.py`, `tests/integration/test_api_group_dimmer_mix.py`):
+  - Group level and grand master multiply a bump's high through the real `OutputStage`, with 50% x 50%
+    giving 25% and black giving byte 0. This is also tested with no stage.
+  - HTP and LTP stack two layers, in all four combinations.
+  - HTP over a lit look: the effect's black shows the look.
+  - A virtual-dimmer RGB and RGBW+A+UV chase walks the selection order, with every off step at 0 on every
+    colour byte and no frame limited by the stage.
+  - The glide stays under the flash line.
+  - A 200-fixture engine frame (half of them dimmerless, two groups, levels and master) plus the stage
+    is tested under 50 ms. Measured: a median of 7 ms and at most 13 ms for the whole frame, of which
+    the group effects and the mix take a median of 0.6 ms.
+
 ## How to try it
+
+**D7 layers and masters:** start a **Chase** on a group of LED pars that have no dimmer channel. Each
+lit step is the full colour, and every other par is completely dark, with every colour byte at 0 in the
+console's DMX monitor. Then set the group's level to half and the grand master to half:
+`POST /api/effects/group-dimmer/mix` with `{"groups": {"<group>": 0.5}}`, then the grand master. The
+chase glides down over a second and peaks at a quarter. The card's layer list shows "Group dimmer
+effects · LTP: replaces below", the group chip at 50%, and "Grand master 50%". Then send
+`{"layers": {"operator": {"mode": "htp"}}}`. The chase's black now shows the look underneath, and only
+the peaks rise above it. `{"reset": true}` puts everything back.
 
 **D6 phase lock:** on the Dashboard's "Group Dimmer Effect" card, start a **Chase** on a group of 5
 fixtures (Speed 1 beat) with music playing. Nothing lights until the next "one" of the bar, then the
