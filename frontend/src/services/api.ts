@@ -1442,6 +1442,33 @@ export interface GroupDimmerStatus {
   groups?: Record<string, string[]>;
   /** D5: the effect the show picked by itself from the section and energy. */
   auto?: GroupDimmerAutoStatus;
+  /** D7: the layer order, each layer's HTP/LTP and level, group levels, and the masters. */
+  mix?: GroupDimmerMixStatus;
+}
+
+export type GroupDimmerLayerName = 'base' | 'auto' | 'operator' | 'safety';
+
+export interface GroupDimmerMixLayer {
+  layer: GroupDimmerLayerName;
+  name: string;
+  /** 'base' for the look, 'stop' for the safety layer, otherwise how it combines with what is below. */
+  mode: 'base' | 'htp' | 'ltp' | 'stop';
+  level: number;
+  target: number;
+  configurable: boolean;
+  blackout?: boolean;
+}
+
+/** D7, read only on the Dashboard: how the intensity layers combine, bottom to top. */
+export interface GroupDimmerMixStatus {
+  layers: GroupDimmerMixLayer[];
+  groups: Record<string, { level: number; target: number; running: boolean }>;
+  grand_master: number;
+  blackout: boolean;
+  audience_cap: number;
+  chain: string;
+  modes: ('htp' | 'ltp')[];
+  glide_per_s: number;
 }
 
 export interface GroupDimmerAutoLayer {
