@@ -81,6 +81,69 @@ def test_steady_input_settles_within_half_a_bpm(monkeypatch, bpm, shift):
     assert worst < 0.5, f"{bpm} BPM read up to {worst:.2f} off after 15 s"
 
 
+class LooseFeed(PulseFeed):
+    """The same kicks with an off-beat hit, level noise and jittered block times: a loose phase."""
+
+    def __init__(self, monkeypatch, schedule, seed=1, offbeat=0.3, noise=0.2, jitter=0.01):
+        super().__init__(monkeypatch, schedule)
+        import random
+        self.rng = random.Random(seed)
+        self.offbeat, self.noise, self.jitter = offbeat, noise, jitter
+        self.last_off = -10.0
+
+    def frame(self):
+        bpm = self.schedule(self.sim)
+        prev = self.true_beats
+        self.true_beats += DT * bpm / 60.0
+        if math.floor(self.true_beats) > math.floor(prev):
+            self.beat_index += 1
+            self.last_kick = self.sim
+        if math.floor(self.true_beats + 0.5) > math.floor(prev + 0.5):
+            self.last_off = self.sim
+        while self.next_block <= self.sim:
+            since = self.next_block - self.last_kick
+            energy = (0.2 + 0.5 * math.exp(-max(0.0, since) / 0.09)
+                      + self.offbeat * math.exp(-max(0.0, self.next_block - self.last_off) / 0.07)
+                      + self.noise * self.rng.random())
+            self.clock.t = 1000.0 + self.next_block + self.rng.uniform(-self.jitter, self.jitter)
+            self.engine.update_audio(energy=energy, bass=energy, mid=0.4, high=0.3, bpm=bpm,
+                                     is_beat=0.0 <= since < HOP, beat_number=max(0, self.beat_index))
+            self.next_block += HOP
+        self.sim += DT
+        self.clock.t = 1000.0 + self.sim
+        self.engine.update(DT)
+        return bpm
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_loose_phase_neither_wanders_the_tempo_nor_keeps_moving_the_phase(monkeypatch, seed):
+    """Phase confidence about 0.25: the loop barely trims, and neighbouring comb bins trade the lead.
+
+    That used to re-adopt a neighbouring bin about twice a second, each time
+    parking the tempo on a bin (126.74, 127.50...) and moving the phase.
+    """
+    feed = LooseFeed(monkeypatch, lambda t: 128.0, seed=seed)
+    adopts = []
+    original = feed.engine._beat_clock_adopt
+
+    def counting(index, t, snap, score=None):
+        adopts.append(feed.sim)
+        original(index, t, snap, score=score)
+
+    feed.engine._beat_clock_adopt = counting
+    worst, confs = 0.0, []
+    for _ in range(int(60 * FPS)):
+        feed.frame()
+        if feed.sim > 20.0:
+            assert feed.engine._clock_locked
+            worst = max(worst, abs(60.0 / feed.engine._clock_period - 128.0))
+            confs.append(feed.engine._clock_conf)
+    confs.sort()
+    assert confs[len(confs) // 2] < 0.35  # the phase loop really is running weak here
+    assert worst < 0.5, worst
+    assert len([t for t in adopts if t > 10.0]) <= 1, adopts
+
+
 def test_adopt_reads_the_comb_peak_between_bins():
     # A parabola through three bins: its vertex lies between them, not on one.
     score = [0.0] * 5

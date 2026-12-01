@@ -210,9 +210,17 @@ _CLOCK_KP = 0.40             # share of the phase error corrected per beat
 # only trims what is left. Just after the clock takes a tempo, that tempo can
 # be a bin or two out (the comb has only a couple of seconds behind it), so
 # the gain starts higher and decays to the steady one over a few seconds.
-_CLOCK_KI = 0.02
-_CLOCK_KI_PULL_IN = 0.08
+_CLOCK_KI = 0.01
+_CLOCK_KI_PULL_IN = 0.09
 _CLOCK_KI_PULL_IN_TAU_S = 4.0
+# Two tempi this close (natural log, about 2%: three bins) are one tempo. A
+# challenger inside it is not adopted; the trim follows the comb there instead.
+_CLOCK_SAME_TEMPO_LOG = 0.02
+_CLOCK_TRIM_BINS = 3
+_CLOCK_TRIM_TAU_S = 16.0
+# The trim follows a comb peak only when it stands at least this share above
+# the lowest score within the trim's reach.
+_CLOCK_TRIM_MIN_CONTRAST = 0.02
 # One block arriving at or before the last one is a timing artefact (the
 # monotonic clock ticks every 15.6 ms on Windows, and the audio thread reads
 # the frame time while the render thread moves it), not a restarted stream.
@@ -2435,7 +2443,14 @@ class EffectsEngine:
             corrected = self._beat_clock_level(here, score, reported)
         if corrected != here:
             challenger = corrected
-        elif not same_tempo_other_level and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO:
+        elif (not same_tempo_other_level
+              and abs(math.log(float(_CLOCK_CAND_BPM[best]) / held_bpm)) >= _CLOCK_SAME_TEMPO_LOG
+              and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO):
+            # A neighbouring bin is the same tempo, not a new one: on a noisy
+            # comb the bins either side of the held tempo trade the lead
+            # several times a second, and adopting each moved the phase by up
+            # to half a beat and parked the tempo on a bin. The trim below
+            # follows the comb within this range instead.
             challenger = best
         else:
             challenger = None
@@ -2448,7 +2463,9 @@ class EffectsEngine:
         else:
             self._clock_challenge = max(0.0, self._clock_challenge - hop)
 
-        gain = (self._clock_conf - _CLOCK_CONF_MIN) / max(1e-6, _CLOCK_CONF_GOOD - _CLOCK_CONF_MIN)
+        self._beat_clock_trim(here, score, hop)
+
+        gain =(self._clock_conf - _CLOCK_CONF_MIN) / max(1e-6, _CLOCK_CONF_GOOD - _CLOCK_CONF_MIN)
         gain = max(0.0, min(1.0, gain))
         if gain <= 0.0:
             return
@@ -2513,6 +2530,37 @@ class EffectsEngine:
         self._clock_absorbed = 0.0
         self._clock_locked = True
         self._clock_adopted_at = float(self.time)
+
+    def _beat_clock_trim(self, here: int, score: np.ndarray, hop: float) -> None:
+        """Ease the held tempo toward the comb's peak near it, whatever the phase confidence.
+
+        The phase loop trims the tempo only as far as it trusts its phase, so
+        on loose material it barely trims at all. This follows the comb's own
+        peak (between bins) within `_CLOCK_SAME_TEMPO_LOG` of the held tempo,
+        slowly enough to average the comb's block-to-block noise. It changes
+        only the rate, never the phase.
+        """
+        lo = max(1, here - _CLOCK_TRIM_BINS)
+        hi = min(len(score) - 1, here + _CLOCK_TRIM_BINS + 1)
+        if hi - lo < 3:
+            return
+        window = score[lo:hi]
+        peak = lo + int(np.argmax(window))
+        top = float(score[peak])
+        # Only a real peak: one that stands clear of its neighbourhood and is
+        # higher than both of its neighbours. A comb with nothing in it (one
+        # onset, a flat level) scores the same everywhere, and following its
+        # float noise walked the tempo by a bin every few seconds.
+        if not (top > 0.0 and (top - float(np.min(window))) >= _CLOCK_TRIM_MIN_CONTRAST * top
+                and 0 < peak < len(score) - 1
+                and top > float(score[peak - 1]) and top > float(score[peak + 1])):
+            return
+        f_peak = self._beat_clock_peak_f(peak, score)
+        f_held = 1.0 / self._clock_period
+        if not abs(math.log(f_peak / f_held)) < _CLOCK_SAME_TEMPO_LOG:
+            return
+        f = f_held + (f_peak - f_held) * min(1.0, hop / _CLOCK_TRIM_TAU_S)
+        self._clock_period = min(60.0 / _CLOCK_MIN_BPM, max(60.0 / _CLOCK_MAX_BPM, 1.0 / f))
 
     @staticmethod
     def _beat_clock_peak_f(index: int, score: Optional[np.ndarray]) -> float:
