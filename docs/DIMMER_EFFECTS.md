@@ -573,6 +573,14 @@ to meet the layers below it, and levels that multiply.
   its new level at once, so it starts at it.
   - Scaling by 1 or less only makes rises smaller, so the D1-D6 flash fits stay valid. The fits are
     worked out on the unscaled effect.
+  - A test pushes a group level from 0 to full under a running sine wave through the real stage, and
+    the stage limits no frame.
+  - **A mode switch does not glide.** Changing a layer from LTP to HTP mid-effect lifts every fixture
+    in the effect's black to the look's level on the next frame. That can be a large rise; the output
+    stage treats it as a flash and fades it if it is over budget. Switch modes between songs, not in
+    the middle of a chase.
+  - `reset` glides the levels back to full too: modes return to LTP at once, running groups and the
+    layer levels glide to 100%, and levels for groups that are not running are dropped.
   - The output stage and its flash limit are unchanged.
 - **The virtual dimmer (RGB and LED fixtures with no dimmer channel).** The fixture's `dimmer` is a
   virtual intensity channel: `_render_fixture` multiplies every colour channel by it. That covers red,
@@ -605,6 +613,9 @@ to meet the layers below it, and levels that multiply.
   - Group level and grand master multiply a bump's high through the real `OutputStage`, with 50% x 50%
     giving 25% and black giving byte 0. This is also tested with no stage.
   - HTP and LTP stack two layers, in all four combinations.
+  - The D5 layer, engaged in a verse: its layer level x the grand master scale its own levels on the
+    wire. On HTP, an operator bump on one of its fixtures leaves that fixture in D5's order, and the
+    fixture reads the higher of the two on every frame.
   - HTP over a lit look: the effect's black shows the look.
   - A virtual-dimmer RGB and RGBW+A+UV chase walks the selection order, with every off step at 0 on every
     colour byte and no frame limited by the stage.

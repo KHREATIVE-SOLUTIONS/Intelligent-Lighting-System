@@ -236,6 +236,9 @@ def test_virtual_dimmer_rgb_chase_off_steps_are_exactly_zero_on_every_colour(cha
             elif fixture.dimmer == 0.5:
                 lit_seen += 1
                 assert max(colour) > 0
+                if fixture.has_channel("white"):
+                    # The white the look left lit is scaled, not dropped: on when lit, 0 when off.
+                    assert out[base + fixture.channels["white"]] > 0
                 if not lit_order or lit_order[-1] != fixture.id:
                     lit_order.append(fixture.id)
     assert lit_seen > 0 and off_seen > 3 * lit_seen - 10
@@ -243,6 +246,115 @@ def test_virtual_dimmer_rgb_chase_off_steps_are_exactly_zero_on_every_colour(cha
     assert len(lit_order) >= 8
     assert all(order.index(b) == (order.index(a) + 1) % len(order) for a, b in zip(lit_order, lit_order[1:]))
     assert stage.limited_frames == 0
+
+
+def test_a_group_level_glide_under_a_running_wave_is_never_limited_by_the_stage():
+    stage = OutputStage()
+    engine, sent = _engine(_rig(), stage)
+    engine.group_dimmers.start("all", ["rf0", "rf1", "rf2", "rf3"],
+                               BumpSettings(effect="wave", shape="sine", cycle_beats=4.0))
+    engine.dimmer_mix.set_group_level("all", 0.0, snap=True)
+    levels = []
+    for i in range(int(10 * FPS)):
+        if i == int(2 * FPS):
+            engine.dimmer_mix.set_group_level("all", 1.0)  # a fader pushed from 0 to full
+        engine.update_audio(energy=0.6, bass=0.5, bpm=120.0)
+        engine.update(DT)
+        stage.process({0: sent[0]}, now=i * DT)
+        levels.append(engine.dimmer_mix.group_level("all"))
+    assert levels[int(2 * FPS)] < 0.05 and levels[-1] == 1.0
+    assert stage.limited_frames == 0
+
+
+# --- the automatic layer (D5) through the mixer -------------------------------
+
+
+def _auto_engine(stage=None):
+    from app.services.effects.effects_engine import EffectsConfig
+
+    engine = EffectsEngine(EffectsConfig(fps=60.0, auto_mode=True, strobe_enabled=False))
+    manager = FixtureGroupManager()
+    manager.add_fixtures([
+        Fixture(id=f"rf{i}", name=f"Par {i}", dmx_address=1 + 8 * i, x=float((i * 3) % 8), z=float(i % 2),
+                fixture_type="wash", pan_range=0.0, tilt_range=0.0,
+                channels={"dimmer": 0, "red": 1, "green": 2, "blue": 3})
+        for i in range(8)
+    ])
+    engine.set_fixture_manager(manager)
+    if stage is not None:
+        engine.attach_output_stage(stage)
+    sent = {}
+    engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
+    # What the D5 layer and the operator groups asked for, before the mixer.
+    seen = {}
+    render, render_groups = engine.auto_dimmer.render, engine.group_dimmers.render_groups
+
+    def auto_render(*a, **k):
+        seen["auto"] = dict(render(*a, **k))
+        return seen["auto"]
+
+    def operator_render(*a, **k):
+        seen["operator"] = {g: dict(lv) for g, lv in render_groups(*a, **k).items()}
+        return seen["operator"]
+
+    engine.auto_dimmer.render = auto_render
+    engine.group_dimmers.render_groups = operator_render
+    return engine, sent, seen
+
+
+def _auto_frame(engine, i, section="verse", bpm=120.0):
+    engine._force_section(section, 1e9)
+    engine._clock_locked = True
+    engine._clock_period = 60.0 / bpm
+    if i % 3 == 0:
+        engine.update_audio(energy=0.6, bass=0.6, mid=0.6, high=0.36, bpm=bpm, programme_level=0.5)
+    engine.update(DT)
+
+
+def test_auto_layer_level_and_grand_master_multiply_the_automatic_effect():
+    stage = OutputStage()
+    engine, sent, seen = _auto_engine(stage)
+    engine.dimmer_mix.set_layer_level(LAYER_AUTO, 0.5, snap=True)
+    engine.set_grand_master(0.5)
+    checked, blacks = 0, 0
+    for i in range(int(12 * FPS)):
+        _auto_frame(engine, i)
+        out = stage.process({0: sent[0]}, now=i * DT)[0]
+        if engine._auto_mix < 1.0 or "auto" not in seen:
+            continue
+        dip = 1.0 - max(0.0, min(1.0, float(engine._drop_dip)))
+        for fid, asked in seen["auto"].items():
+            level = engine.fixtures.fixtures[fid].dimmer
+            assert level == pytest.approx(asked * dip * 0.5, abs=1e-12)
+            byte = out[8 * int(fid[2:])]
+            assert abs(byte - asked * dip * 0.25 * 255.0) <= 1.0
+            checked += asked > 0.0
+            if asked == 0.0:
+                blacks += 1
+                assert byte == 0
+    assert engine.auto_dimmer.engaged
+    assert checked > 50 and blacks > 0
+
+
+def test_operator_htp_keeps_the_fixture_in_the_automatic_layer_and_takes_the_higher():
+    engine, sent, seen = _auto_engine()
+    engine.group_dimmers.start("mine", ["rf0"], BumpSettings(decay_ms=120))
+    engine.dimmer_mix.set_mode(LAYER_OPERATOR, HTP)
+    both, auto_wins, operator_wins = 0, 0, 0
+    for i in range(int(12 * FPS)):
+        _auto_frame(engine, i)
+        if engine._auto_mix < 1.0 or "rf0" not in seen.get("auto", {}):
+            continue
+        dip = 1.0 - max(0.0, min(1.0, float(engine._drop_dip)))
+        auto_level = seen["auto"]["rf0"] * dip
+        operator_level = seen["operator"]["mine"]["rf0"]
+        assert engine.fixtures.fixtures["rf0"].dimmer == pytest.approx(max(auto_level, operator_level), abs=1e-12)
+        both += 1
+        auto_wins += auto_level > operator_level
+        operator_wins += operator_level > auto_level
+    # On HTP the layer keeps the operator's fixture in its order (on LTP it is taken out).
+    assert "rf0" in engine.auto_dimmer.status(True)["order"]
+    assert both > 50 and auto_wins > 0 and operator_wins > 0
 
 
 def test_two_hundred_fixture_frame_is_under_50ms_through_the_stage():
