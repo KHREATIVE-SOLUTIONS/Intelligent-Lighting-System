@@ -76,6 +76,14 @@ class TestGroupDimmerMixApi:
                     {"groups": {"Leds": -0.1}}):
             assert (await client.post(BASE + "/mix", json=bad)).status_code in (400, 422), bad
 
+        # Let the running group reach its 50 %, then reset: it glides back, never jumps.
+        mixer = live_engine.dimmer_mix
+        for i in range(200):
+            mixer.advance(i / 60.0)
+        assert mixer.group_level("Leds") == 0.5
         reset = (await client.post(BASE + "/mix", json={"reset": True})).json()
         assert [row["mode"] for row in reset["layers"]] == ["base", "ltp", "ltp", "stop"]
-        assert reset["groups"]["Leds"]["target"] == 1.0
+        assert reset["groups"]["Leds"] == {"level": 0.5, "target": 1.0, "running": True}
+        assert "Idle" not in reset["groups"]  # not running: simply back to full
+        operator = next(row for row in reset["layers"] if row["layer"] == "operator")
+        assert operator["target"] == 1.0

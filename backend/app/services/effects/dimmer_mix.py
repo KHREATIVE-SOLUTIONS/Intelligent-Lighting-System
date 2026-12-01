@@ -151,9 +151,19 @@ class DimmerMixer:
         glide = self._group_levels.get(str(group))
         return glide.value if glide is not None else 1.0
 
-    def reset(self) -> None:
-        """Back to the defaults: LTP everywhere, every level full."""
-        self.__init__()
+    def reset(self, running_groups: Iterable[str] = ()) -> None:
+        """Back to the defaults: LTP everywhere, every level full.
+
+        Levels glide back like any other level move, so a running group at 20%
+        is not snapped to full in one frame. A group that is not running is
+        simply forgotten (it is at full from then on)."""
+        self.modes = dict(DEFAULT_MODES)
+        for glide in self._layer_levels.values():
+            glide.set(1.0)
+        running = {str(g) for g in running_groups}
+        self._group_levels = {name: glide for name, glide in self._group_levels.items() if name in running}
+        for glide in self._group_levels.values():
+            glide.set(1.0)
 
     # --- per frame ---------------------------------------------------------
 

@@ -577,9 +577,9 @@ async def group_dimmer_mix_set(body: GroupDimmerMix, request: Request):
     """
     engine = _engine_for(request)
     mixer = engine.dimmer_mix
-    if body.reset:
-        mixer.reset()
     running = set(engine.group_dimmers.running_groups())
+    if body.reset:
+        mixer.reset(running)
     try:
         for layer, setting in body.layers.items():
             if layer not in dimmer_mix.MIXED_LAYERS:
