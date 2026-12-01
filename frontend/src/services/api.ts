@@ -1538,6 +1538,44 @@ export interface GroupDimmerStartRequest {
   reset?: GroupDimmerReset;
 }
 
+/** D8: the strobe switch (off by default), the rate cap, and what is strobing now. */
+export interface StrobeSafetyStatus {
+  enabled: boolean;
+  /** Enabled and allowed by the venue's safety profile: a strobe may run. */
+  armed: boolean;
+  state: 'off' | 'armed' | 'strobing';
+  blocked_by: string | null;
+  cap_hz: number;
+  /** The lowest of the cap, the hard maximum, half the output tick and the venue's flash cap. */
+  effective_max_hz: number;
+  limits: Record<string, number>;
+  hard_max_hz: number;
+  min_cap_hz: number;
+  tick_hz: number;
+  strobing: boolean;
+  active_hz: number;
+  shutter_fixtures: number;
+  dimmer_fixtures: number;
+  flash_limit_hz?: number;
+}
+
+export interface StopAllFxResult {
+  stopped_groups: string[];
+  auto_dimmer_was_on: boolean;
+  auto_dimmer_enabled: boolean;
+  strobe_was_enabled: boolean;
+  blackout: boolean;
+  strobe_safety: StrobeSafetyStatus;
+}
+
+export const strobeSafetyApi = {
+  status: async (): Promise<StrobeSafetyStatus> => (await api.get('/effects/strobe-safety')).data,
+  set: async (body: { enabled?: boolean; cap_hz?: number }): Promise<StrobeSafetyStatus> =>
+    (await api.post('/effects/strobe-safety', body)).data,
+  /** The safety control: stops every dimmer effect and strobe, keeps the base look. Not a blackout. */
+  stopAll: async (): Promise<StopAllFxResult> => (await api.post('/effects/stop-all')).data,
+};
+
 export const groupDimmerApi = {
   status: async (): Promise<GroupDimmerStatus> => (await api.get('/effects/group-dimmer')).data,
   start: async (body: GroupDimmerStartRequest): Promise<GroupDimmerStatus> =>

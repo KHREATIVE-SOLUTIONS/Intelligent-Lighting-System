@@ -26,6 +26,7 @@ import AudioDeviceChooser from '../common/AudioDeviceChooser';
 import SetupChecklist from './SetupChecklist';
 import GenreCheckPanel from './GenreCheckPanel';
 import GroupDimmerPanel from './GroupDimmerPanel';
+import StrobeSafetyPanel from './StrobeSafetyPanel';
 
 export default function Dashboard() {
   const {
@@ -290,6 +291,18 @@ export default function Dashboard() {
                 <Typography variant="h6">Section Timeline</Typography>
               </Box>
               <SectionTimeline />
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* Strobe status and Stop All FX (D8) */}
+        <Grid item xs={12}>
+          <Card>
+            <CardContent>
+              <Typography variant="h6" gutterBottom>
+                Strobe Safety
+              </Typography>
+              <StrobeSafetyPanel />
             </CardContent>
           </Card>
         </Grid>
