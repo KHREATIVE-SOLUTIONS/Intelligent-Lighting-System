@@ -27,7 +27,7 @@ from ...schemas.lighting_look import LightingLookSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...db.database import get_db
 from ...models.rig import Rig
-from ...services.effects import group_dimmer
+from ...services.effects import dimmer_mix, group_dimmer
 from ...services.effects.selection_order import ORDER_MODES, apply_stored_order, group_selection
 from ...services.lighting.look_spec import build_lighting_look_spec
 
@@ -494,6 +494,19 @@ class GroupDimmerAuto(BaseModel):
     enabled: bool
 
 
+class DimmerLayerSetting(BaseModel):
+    """D7: one mixed layer's combine mode and playback level."""
+    mode: Optional[str] = None  # "htp" or "ltp"
+    level: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class GroupDimmerMix(BaseModel):
+    """D7: layer modes and playback levels, and group levels. Levels glide; none is a hit."""
+    layers: Dict[str, DimmerLayerSetting] = Field(default_factory=dict)  # "auto", "operator"
+    groups: Dict[str, float] = Field(default_factory=dict)  # group name -> level 0-1
+    reset: bool = False  # back to LTP and full levels first
+
+
 def _engine_for(request: Request) -> EffectsEngine:
     return getattr(request.app.state, "effects_engine", None) or get_effects_engine()
 
@@ -524,6 +537,7 @@ async def group_dimmer_status(request: Request):
         name: list(group.fixture_ids) for name, group in engine.fixtures.groups.items() if group.fixture_ids
     }
     status["auto"] = _auto_status(engine)
+    status["mix"] = engine.dimmer_mix_status()
     return status
 
 
@@ -545,6 +559,44 @@ async def group_dimmer_auto_set(body: GroupDimmerAuto, request: Request):
     if not body.enabled:
         engine.auto_dimmer.release()
     return {"status": "ok", **_auto_status(engine)}
+
+
+@router.get("/group-dimmer/mix")
+async def group_dimmer_mix_status(request: Request):
+    """D7, read only: the layer order (look, auto, operator, safety), each layer's
+    HTP/LTP and level, each group's level, and the grand master after them."""
+    return _engine_for(request).dimmer_mix_status()
+
+
+@router.post("/group-dimmer/mix")
+async def group_dimmer_mix_set(body: GroupDimmerMix, request: Request):
+    """D7: set layer modes and playback levels, and group levels.
+
+    A level glides to its new value (full travel in 2 s), so a change is never
+    a flash. A group that is not running takes its level at once.
+    """
+    engine = _engine_for(request)
+    mixer = engine.dimmer_mix
+    if body.reset:
+        mixer.reset()
+    running = set(engine.group_dimmers.running_groups())
+    try:
+        for layer, setting in body.layers.items():
+            if layer not in dimmer_mix.MIXED_LAYERS:
+                raise ValueError(f"layer must be one of {', '.join(dimmer_mix.MIXED_LAYERS)}; "
+                                 "the look is the base and the safety stop always wins")
+            if setting.mode is not None:
+                mixer.set_mode(layer, setting.mode)
+            if setting.level is not None:
+                mixer.set_layer_level(layer, setting.level)
+        for group, level in body.groups.items():
+            name = str(group).strip()
+            if not name:
+                raise ValueError("group name must not be empty")
+            mixer.set_group_level(name, level, snap=name not in running)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "ok", **engine.dimmer_mix_status()}
 
 
 @router.post("/group-dimmer/start")
