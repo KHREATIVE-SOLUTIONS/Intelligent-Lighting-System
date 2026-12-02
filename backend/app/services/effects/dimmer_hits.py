@@ -126,8 +126,24 @@ DRAIN_MARGIN_S = 0.05
 # How fast a called-off drain or blackout gives the light back: 0.15 of full
 # per 100 ms, under the stage's flash line of 0.18.
 RELEASE_PER_S = 1.5
-# A frame may cross the target beat this late and still fire the drop.
+# The drop hit waits this long past the target beat for the audio to confirm
+# it; with no confirmation the blackout glides back and nothing is hit. A drop
+# that never comes therefore only ever took light away.
 LATE_FIRE_BEATS = 0.25
+# A confirming block this early (the clock's beat a touch behind the music)
+# still counts; the hit then fires on the frame that crosses the target.
+CONFIRM_EARLY_BEATS = 0.25
+# What confirmation means, the engine's own drop confirmation restated
+# (effects_engine `_drop_confirms`): louder than the build's peak (which
+# forgets at 0.25 a second), the low end back by a real step, and the
+# programme loud in its own normalised terms. A moderate one-shot over a
+# decaying build, then a breakdown, is refused on every term.
+CONFIRM_ENERGY_STEP = 1.15
+CONFIRM_BASS_STEP = 0.25
+CONFIRM_BASS_HEADROOM = 0.45
+CONFIRM_BASS_FLOOR = 0.45
+CONFIRM_MIN_PROGRAMME = 0.60
+CONFIRM_REF_DECAY = 0.25
 # A drop the detector names this soon after a downbeat is hit at once.
 REACTIVE_GRACE_BEATS = 0.1
 
@@ -232,11 +248,13 @@ class FlashLedger:
         self.lanes: Dict[Hashable, _Lane] = {}
         self.rig = _Lane()
         self.last_t: Optional[float] = None
+        self._fresh = True
 
     def clear(self) -> None:
         self.lanes.clear()
         self.rig = _Lane()
         self.last_t = None
+        self._fresh = True
 
     def observe(self, now: float, levels: Mapping[Hashable, float]) -> None:
         now = float(now)
@@ -255,7 +273,12 @@ class FlashLedger:
             # Fixtures that left the rig.
             for fid in [f for f in self.lanes if f not in levels]:
                 del self.lanes[fid]
-        self.rig.push(now, total / len(levels) if levels else 0.0)
+        rig_level = total / len(levels) if levels else 0.0
+        if not self.rig.levels and not self.rig.flashes and self.rig.open_until < 0.0 and self._fresh:
+            # The first frame seen is where the rig is, not a rise from 0.
+            self.rig.last = rig_level
+        self._fresh = False
+        self.rig.push(now, rig_level)
 
     def last(self, fid: Hashable) -> float:
         lane = self.lanes.get(fid)
@@ -346,6 +369,9 @@ class AudioBlock:
     high: float = 0.0
     flux: float = 0.0
     is_beat: bool = False
+    # Loudness against this material's own reference (0.5 = the reference),
+    # or None when the source publishes none.
+    programme: Optional[float] = None
 
 
 @dataclass
@@ -498,7 +524,9 @@ class HitInput:
     # The section manager's projected drop.
     predicted: bool = False
     predicted_confidence: float = 0.0
-    predicted_bar: float = 0.0
+    # Seconds to the projected drop (negative once it has passed). Projected on
+    # the beat clock and snapped to the nearest bar line: the drop is on a 1.
+    predicted_seconds: float = 0.0
     # The fixtures, each list in selection order.
     rig: Sequence[Hashable] = ()
     accents: Sequence[Hashable] = ()
@@ -547,6 +575,13 @@ class DropPlan:
     # scale of the last frame. Output <= held x scale <= the frame before's.
     held: Dict[Hashable, float] = field(default_factory=dict)
     last_scale: float = 1.0
+    # The hit needs the audio to agree that the drop landed (a reactive plan
+    # is the detector's own drop, so it already has). The build's level and
+    # low end, measured before the target, are what the drop has to beat.
+    confirmed: bool = False
+    ref_energy: float = 0.0
+    ref_bass: float = 0.0
+    ref_t: Optional[float] = None
 
 
 class SmartHits:
@@ -632,8 +667,10 @@ class SmartHits:
         dt = 1.0 / 21.5 if self._last_block_t is None else max(1e-3, min(0.25, block.t - self._last_block_t))
         self._last_block_t = block.t
         energy = max(0.0, _finite(block.energy, 0.0))
+        bass = max(0.0, _finite(block.bass, 0.0))
+        self._confirm_block(block, energy, bass, inp)
         ze = self._tracks["energy"].z(energy, dt)
-        zb = self._tracks["bass"].z(max(0.0, _finite(block.bass, 0.0)), dt)
+        zb = self._tracks["bass"].z(bass, dt)
         zh = self._tracks["high"].z(max(0.0, _finite(block.high, 0.0)), dt)
         zf = self._tracks["flux"].z(max(0.0, _finite(block.flux, 0.0)), dt)
         on = onset_threshold(self.settings.sensitivity)
@@ -651,6 +688,29 @@ class SmartHits:
         if inp.beats is not None:
             bar = int(math.floor((inp.beats - inp.bar_offset) / 4.0))
         self.build.observe(block, bar, inp.section)
+
+    def _confirm_block(self, block: AudioBlock, energy: float, bass: float, inp: HitInput) -> None:
+        """Before the target: follow the build's peak. From just before it: did the drop land?"""
+        plan = self.plan
+        if plan is None or plan.confirmed or inp.beats is None:
+            return
+        r = plan.target_beat - float(inp.beats)
+        if r > CONFIRM_EARLY_BEATS:
+            dt = 0.0 if plan.ref_t is None else max(0.0, min(0.25, block.t - plan.ref_t))
+            plan.ref_t = block.t
+            plan.ref_energy = max(energy, plan.ref_energy - CONFIRM_REF_DECAY * dt)
+            plan.ref_bass = max(bass, plan.ref_bass - CONFIRM_REF_DECAY * dt)
+            return
+        if plan.ref_t is None:
+            plan.ref_energy = self._tracks["energy"].mean or 0.0
+            plan.ref_bass = self._tracks["bass"].mean or 0.0
+            plan.ref_t = block.t
+        ref_b = plan.ref_bass
+        bass_gate = max(CONFIRM_BASS_FLOOR, ref_b + CONFIRM_BASS_STEP, ref_b + (1.0 - ref_b) * CONFIRM_BASS_HEADROOM)
+        programme = block.programme
+        if energy >= ABS_ENERGY_FLOOR and energy >= plan.ref_energy * CONFIRM_ENERGY_STEP \
+                and bass >= bass_gate and programme is not None and programme >= CONFIRM_MIN_PROGRAMME:
+            plan.confirmed = True
 
     # --- per frame -------------------------------------------------------------
 
@@ -719,6 +779,12 @@ class SmartHits:
         self._apply_release(frame, now)
         return frame
 
+    def release_frame(self, now: float) -> HitFrame:
+        """Not playing: no hits, only the glide back of a drain or blackout that was let go."""
+        frame = HitFrame()
+        self._apply_release(frame, float(now))
+        return frame
+
     def _apply_release(self, frame: HitFrame, now: float) -> None:
         if not self._release:
             self._release_t = now
@@ -729,7 +795,10 @@ class SmartHits:
         for fid in list(self._release):
             if fid in frame.ceilings:
                 continue
-            ceiling = self.ledger.last(fid) + RELEASE_PER_S * dt
+            # A ramp of its own from where the fixture was let go, not the
+            # output plus a step: that would follow a chase underneath forever
+            # and slow every one of its rises.
+            ceiling = self._release[fid] + RELEASE_PER_S * dt
             if ceiling >= 1.0:
                 done.append(fid)
                 continue
@@ -752,7 +821,10 @@ class SmartHits:
     def _candidate(self, inp: HitInput) -> Optional[Tuple[float, str, float]]:
         gate = drop_gate(self.settings.sensitivity)
         if inp.predicted and _finite(inp.predicted_confidence, 0.0) >= gate:
-            return float(inp.predicted_bar) * 4.0 + inp.bar_offset, "predicted", float(inp.predicted_confidence)
+            bpm = _finite(inp.bpm, 120.0) if _finite(inp.bpm, 0.0) > 0.0 else 120.0
+            ahead = _finite(inp.predicted_seconds, 0.0) * bpm / 60.0
+            bar = round((float(inp.beats) + ahead - inp.bar_offset) / 4.0)
+            return bar * 4.0 + inp.bar_offset, "predicted", float(inp.predicted_confidence)
         bars_now = (float(inp.beats) - inp.bar_offset) / 4.0
         target = self.build.target_bar(bars_now)
         if target is not None and self.build.confidence >= gate:
@@ -774,7 +846,7 @@ class SmartHits:
             into_bar = (beats - inp.bar_offset) % 4.0
             target = beats - into_bar if into_bar <= REACTIVE_GRACE_BEATS else beats - into_bar + 4.0
             self.plan = DropPlan(target_beat=target, source="reactive", confidence=1.0, phase="watching",
-                                 fixtures=rig)
+                                 fixtures=rig, confirmed=True)
 
         plan = self.plan
         if plan is None or plan.source != "reactive":
@@ -825,11 +897,14 @@ class SmartHits:
                     self.skipped_for_flash_limit += 1
                     self._cancel_plan()
                     return
+        if section == "drop" and r <= CONFIRM_EARLY_BEATS:
+            plan.confirmed = True  # the detector agrees
         if r <= 0.0:
-            if r < -LATE_FIRE_BEATS:
+            if plan.confirmed:
+                self._fire_drop(inp, plan, beat_s, allowed, window)
+            elif r < -LATE_FIRE_BEATS:
+                # Never confirmed: no hit. The blackout only ever took light away.
                 self._cancel_plan()
-                return
-            self._fire_drop(inp, plan, beat_s, allowed, window)
 
     def _drop_budget_ok(self, t_hit: float, targets: Mapping[Hashable, float], allowed: int, window: float) -> bool:
         """With nothing rising until `t_hit`, will the drop's flash be inside the budget then?"""
@@ -867,8 +942,14 @@ class SmartHits:
         beats = float(inp.beats)
         quiet = (self.plan is not None and self.plan.phase in ("drain", "black")) or (
             self._last_drop_beat is not None and 0.0 <= beats - self._last_drop_beat < AFTER_DROP_QUIET_BEATS)
+        section = inp.section
         for kind, _t in pending:
-            if quiet:
+            # Calm material is not hit. Nor is an impact inside a build or while a
+            # drop is projected: that moment belongs to the drop path, which only
+            # hits once the audio confirms it (a build that impacts and then breaks
+            # down must not be bumped).
+            if quiet or section in CALM_SECTIONS or (kind == IMPACT and (
+                    section == "buildup" or self.plan is not None)):
                 self.debounced += 1
                 continue
             if kind == IMPACT:

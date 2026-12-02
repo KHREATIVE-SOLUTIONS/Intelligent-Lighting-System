@@ -403,13 +403,19 @@ def frame_clock():
             module.time = real
 
 
-def build_engine(**overrides) -> EffectsEngine:
+def build_engine(smart_hits: bool = False, **overrides) -> EffectsEngine:
+    """D11's smart hits drain the rig to black before a projected drop and hit
+    on the 1: a deliberate step of the whole rig. The tests here measure the
+    look's own dip and lift frame by frame, so they run without it, except the
+    two "a drop that never comes only ever takes light away" tests, which hold
+    the hits to that contract as well (`smart_hits=True`)."""
     kwargs = dict(fps=FPS, auto_mode=True, movement_enabled=True,
                   dimmer_enabled=True, strobe_enabled=False)
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
     engine.enable_pro_lighting(True)
     engine.set_genre(Genre.EDM)
+    engine.smart_hits.configure(enabled=smart_hits)
     return engine
 
 
@@ -503,8 +509,10 @@ def test_a_prediction_that_never_confirms_only_ever_dims_the_rig():
     released dip that overshoots — the whole split between speculative and
     confirmed would be decorative.
     """
-    times, blind, _, _ = render(14.0, steady(BUILD), None)
-    _, live, dips, hits = render(14.0, steady(BUILD), armed)
+    # With the D11 smart hits on: their drain and blackout may only take light
+    # away too, and an unconfirmed drop is never hit.
+    times, blind, _, _ = render(14.0, steady(BUILD), None, smart_hits=True)
+    _, live, dips, hits = render(14.0, steady(BUILD), armed, smart_hits=True)
 
     assert float((live - blind).max()) <= 0.0, (
         "a drop that never arrived still put light in the room"
@@ -521,8 +529,9 @@ def test_a_prediction_that_never_confirms_returns_the_rig_to_the_build_level():
     "returned to the build level" has an exact meaning here: the rig is back to
     the same frames it would have rendered with no prediction at all.
     """
-    times, blind, _, _ = render(14.0, steady(BUILD), None)
-    _, live, dips, _ = render(14.0, steady(BUILD), armed)
+    # With the D11 smart hits on: a called-off blackout glides back as well.
+    times, blind, _, _ = render(14.0, steady(BUILD), None, smart_hits=True)
+    _, live, dips, _ = render(14.0, steady(BUILD), armed, smart_hits=True)
 
     recovered = times >= T_HIT + 2.5
     assert np.any(recovered)

@@ -39,7 +39,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import dimmer_auto, dimmer_mix, group_dimmer
+from . import dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import strobe_drive_channel
@@ -674,6 +674,10 @@ class EffectsEngine:
         # D5: the automatic layer under them, which picks group dimmer effects
         # from the section and energy during playback (dimmer_auto).
         self.auto_dimmer = dimmer_auto.AutoDimmer()
+        # D11: smart automatic hits over it (dimmer_hits): drops, impacts,
+        # accents and pops placed by the show itself, every one granted by a
+        # ledger of the flashes the output stage would count.
+        self.smart_hits = dimmer_hits.SmartHits()
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -2957,6 +2961,9 @@ class EffectsEngine:
         self.config.auto_dimmer_effects = False
         self.auto_dimmer.release()
         self._auto_mix = 0.0
+        # D11: the smart hits are switched off too (a drain in progress glides back).
+        hits_were_on = bool(self.smart_hits.settings.enabled)
+        self.smart_hits.configure(enabled=False)
         self.clear_operator_section()
         was_enabled = bool(self.strobe_safety.enabled)
         self._clear_strobes()
@@ -2969,6 +2976,8 @@ class EffectsEngine:
             "stopped_groups": [str(g) for g in stopped],
             "auto_dimmer_was_on": auto_was_on,
             "auto_dimmer_enabled": False,
+            "smart_hits_were_on": hits_were_on,
+            "smart_hits_enabled": False,
             "strobe_was_enabled": was_enabled,
             "blackout": bool(self.blackout_active),
             "strobe_safety": self.strobe_safety_status(),
@@ -3309,22 +3318,131 @@ class EffectsEngine:
             self._auto_mix = 0.0
             if auto.engaged:
                 auto.release()
-        if not operator and not auto_levels:
-            return
+        # D11: the smart hits, over the automatic layer and under the operator's.
+        hits = self.smart_hits
+        hit_frame = None
+        try:
+            if auto_allowed and self._smart_hits_playing():
+                beat = beat or self.group_dimmer_beat()
+                manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
+                hit_frame = hits.render(self._smart_hits_input(beat, manual))
+            else:
+                if hits.engaged:
+                    hits.release()
+                hit_frame = hits.release_frame(now)
+        except Exception:
+            # A hit that cannot be worked out is no hit; a drain lets go.
+            logger.exception("Smart hits failed on this frame")
+            hits.release()
+            hit_frame = None
+        hit_levels = hit_frame.levels if hit_frame else {}
+        hit_ceilings = hit_frame.ceilings if hit_frame else {}
+        if operator or auto_levels or hit_levels or hit_ceilings:
+            fixtures = self.fixtures.fixtures
+            # The look's level under every fixture a layer touches.
+            base = {fid: float(fixtures[fid].dimmer)
+                    for fid in (*auto_levels, *hit_levels, *hit_ceilings, *operator) if fid in fixtures}
+            levels = mixer.mix(base, auto=auto_levels, auto_mix=mix, operator=operator,
+                               hits=hit_levels, hit_ceilings=hit_ceilings)
+            cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
+            for fid, level in levels.items():
+                fixture = fixtures.get(fid)
+                if fixture is not None:
+                    fixture.dimmer = min(cap, max(0.0, level))
+            for row in self._fixture_state_snapshot or ():
+                fixture = fixtures.get(row.get('id'))
+                if fixture is not None and row.get('id') in levels:
+                    row['dimmer'] = fixture.dimmer
+        if auto_allowed:
+            self._observe_hit_ledger(now)
+
+    # --- D11: smart automatic hits ------------------------------------------------
+
+    def _smart_hits_playing(self) -> bool:
+        """D5's playback gate, without D5's own switch: auto mode, audio arriving
+        and not silent, the clock locked, no ambient hold or idle look. Call after
+        `_auto_dimmer_playing`, which keeps the silence count."""
+        if not self.smart_hits.settings.enabled or not self.config.auto_mode:
+            return False
+        age = self.audio_age
+        if age is None or age >= self.AUDIO_STALE_S or self._audio_lost:
+            return False
+        if self._idle_active or self._ambient_mix > 0.0:
+            return False
+        if self._auto_quiet_since is not None and self.time - self._auto_quiet_since >= self.AUTO_DIMMER_SILENCE_S:
+            return False
+        return bool(self._clock_locked) or self.smart_hits.engaged
+
+    def _hit_fixture_sets(self, manual: Iterable = ()) -> Tuple[List, List, List]:
+        """(rig, accents, pops), each in selection order.
+
+        rig: every fixture but dedicated strobes and fixtures an operator group
+        holds on LTP, in the rig's stored "all" order. accents: the operator's
+        accent selection when set, otherwise the room's washes and pars (the
+        roles the automatic layer leaves to the look), otherwise the rig. pops:
+        fixtures named or typed as blinders or audience lights, otherwise the
+        static washes and pars that face the room.
+        """
+        taken = set(manual)
         fixtures = self.fixtures.fixtures
-        # The look's level under every fixture a layer touches.
-        base = {fid: float(fixtures[fid].dimmer)
-                for fid in (*auto_levels, *operator) if fid in fixtures}
-        levels = mixer.mix(base, auto=auto_levels, auto_mix=mix, operator=operator)
-        cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
-        for fid, level in levels.items():
-            fixture = fixtures.get(fid)
-            if fixture is not None:
-                fixture.dimmer = min(cap, max(0.0, level))
-        for row in self._fixture_state_snapshot or ():
-            fixture = fixtures.get(row.get('id'))
-            if fixture is not None and row.get('id') in levels:
-                row['dimmer'] = fixture.dimmer
+        ids = group_selection(self.fixtures, "all") or list(fixtures)
+        rig = [fid for fid in dict.fromkeys(ids)
+               if fid in fixtures and fid not in taken and not is_strobe_fixture(fixtures[fid])]
+        roles = getattr(self, "_rebuild_roles", None) or {}
+        in_rig = set(rig)
+        chosen = self.smart_hits.settings.accent_fixtures
+        if chosen:
+            accents = [fid for fid in chosen if fid in in_rig]
+        else:
+            accents = [fid for fid in rig if roles.get(str(fid)) in (live_roles.WASH, live_roles.BED)] or list(rig)
+
+        def audience(fid) -> bool:
+            f = fixtures[fid]
+            text = f"{getattr(f, 'fixture_type', '')} {getattr(f, 'name', '')}".lower()
+            return "blinder" in text or "audience" in text
+
+        pops = [fid for fid in rig if audience(fid)] or [fid for fid in rig if roles.get(str(fid)) == live_roles.BED]
+        return rig, accents, pops
+
+    def _smart_hits_input(self, beat: group_dimmer.BeatInput, manual: Iterable = ()) -> dimmer_hits.HitInput:
+        rig, accents, pops = self._hit_fixture_sets(manual)
+        prediction = getattr(self.section_manager, "drop_prediction", None)
+        return dimmer_hits.HitInput(
+            now=float(self.time), beats=beat.audio_beats, bar_offset=int(beat.bar_offset),
+            bpm=float(beat.bpm), flash_hz=float(beat.flash_hz), section=str(self._rebuild_section or ""),
+            predicted=bool(getattr(prediction, "pending", False)),
+            predicted_confidence=float(getattr(prediction, "confidence", 0.0) or 0.0),
+            predicted_seconds=float(getattr(prediction, "seconds_to_drop", 0.0) or 0.0),
+            rig=rig, accents=accents, pops=pops,
+        )
+
+    def _observe_hit_ledger(self, now: float) -> None:
+        """Every frame's final level, for the ledger of flashes the stage would count."""
+        try:
+            self.smart_hits.ledger.observe(now, {
+                fid: float(f.dimmer) for fid, f in self.fixtures.fixtures.items() if not is_strobe_fixture(f)})
+        except Exception:
+            logger.exception("Could not observe the frame for the flash ledger")
+
+    def smart_hits_status(self) -> Dict:
+        """D11, read only: on, the sensitivity, the last hit, the next anticipated drop."""
+        status = self.smart_hits.status(float(self.time))
+        status["playing"] = bool(self.smart_hits.engaged)
+        status["layer_level"] = round(self.dimmer_mix.layer_level(dimmer_mix.LAYER_HITS), 4)
+        return status
+
+    def set_smart_hits(self, enabled: Optional[bool] = None, sensitivity: Optional[float] = None,
+                       accent_fixture_ids: Optional[List[str]] = None, clear_accents: bool = False) -> Dict:
+        """D11: switch the hits, set the sensitivity (0-1) and the accent fixtures
+        in selection order. Raises ValueError; nothing changes then."""
+        if accent_fixture_ids is not None:
+            known = self.fixtures.fixtures
+            missing = [str(f) for f in accent_fixture_ids if str(f) not in known]
+            if missing:
+                raise ValueError(f"Not in the live rig: {', '.join(missing[:10])}")
+        self.smart_hits.configure(enabled=enabled, sensitivity=sensitivity,
+                                  accent_fixtures=accent_fixture_ids, clear_accents=clear_accents)
+        return self.smart_hits_status()
 
     def _emit_dmx(self):
         """Send one DMX frame per universe that currently holds fixtures."""
@@ -3383,6 +3501,7 @@ class EffectsEngine:
         # different head: the operator starts it again on the new rig.
         self.group_dimmers.clear()
         self.auto_dimmer.forget()
+        self.smart_hits.forget()
 
         self._mib_states.clear()
         # D10: a new rig has no positions to keep and no movement to follow.
@@ -3604,6 +3723,15 @@ class EffectsEngine:
         self.audio_state.beat_number = beat_number
         self.audio_state.bpm = bpm
         self._programme_level = programme_level
+        # D11: the block is queued here (the audio callback) and read for onsets
+        # on the next render frame, so the hit lands one frame after its onset.
+        try:
+            self.smart_hits.feed(dimmer_hits.AudioBlock(
+                t=float(self.time), energy=float(energy), bass=float(bass), mid=float(mid),
+                high=float(high), flux=float(spectral_flux), is_beat=bool(is_beat),
+                programme=float(programme_level) if programme_level is not None else None))
+        except (TypeError, ValueError):
+            pass
 
         # Update BPM (raw for reactive layers)
         self.config.bpm = bpm
@@ -3794,6 +3922,9 @@ class EffectsEngine:
         self._pending_palette_reseed = False
         # A new song has its own sections to remember (D5 recall).
         self.auto_dimmer.forget()
+        # D11: and its own builds and onsets; a drain in progress glides back.
+        self.smart_hits.release()
+        self.smart_hits.build.reset()
 
         # Apply the new palette
         self.color.set_palette(self._current_song_palette)
