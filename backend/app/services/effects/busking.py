@@ -292,7 +292,9 @@ class ChangeGovernor:
 BLINDERS, FAST_CHASE, STROBE, FULL_RIG = "blinders", "fast_chase", "strobe", "full_rig"
 RESERVE_TOOLS = (BLINDERS, FAST_CHASE, STROBE, FULL_RIG)
 # The budget each tool needs. Blinders first, the full rig last.
-OPENS_AT: Dict[str, float] = {BLINDERS: 0.45, FAST_CHASE: 0.60, STROBE: 0.75, FULL_RIG: 0.85}
+# The strobe opens on the high tier at once (0.7): loud music may strobe from the
+# start, under the accent governor's own per-song budget; calm and mid never do.
+OPENS_AT: Dict[str, float] = {BLINDERS: 0.45, FAST_CHASE: 0.60, STROBE: 0.70, FULL_RIG: 0.85}
 TIER_SHARE = 0.7            # of the budget, from the energy tier (calm 0, mid half, high all)
 TIME_SHARE = 0.3            # and from how long the song has been playing
 OPEN_AFTER_S = 180.0        # the time share is all there after this much music

@@ -577,7 +577,11 @@ def test_the_stage_holds_a_raw_shutter_byte_to_the_rate_cap():
 
 def test_a_fixture_with_no_strobe_channel_strobes_on_its_dimmer_under_the_flash_limit():
     """The autopilot's drop strobe: shutters where there are any, the dimmer where not."""
-    engine, stage, sent = _engine(arm=True, auto=True, strobe_hz_cap=24.0)
+    # The renderer's own drop rate. Since D12 the drop's own look lands with the
+    # drop (it used to wait for the next 2-bar change without a clock lock), and
+    # a drop look's musical strobe mode may slow the window to one flash a beat,
+    # which is not what this measures.
+    engine, stage, sent = _engine(arm=True, auto=True, strobe_hz_cap=24.0, look_strobe_modes=False)
     engine.set_strobe_safety(cap_hz=20.0)
     engine.strobe_safety.set_tick_hz(40.0)
 

@@ -1341,13 +1341,15 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   |---|---|---|
   | `blinders` | D11's pops on the audience-facing fixtures | 0.45 |
   | `fast_chase` | D5's 1/4-beat build chase (stays 1/2), the renderer's 3-a-beat build chase (stays 2.4), double-time movement | 0.60 |
-  | `strobe` | the snare strobe (when strobes are switched on at all) | 0.75 |
+  | `strobe` | the snare strobe (when strobes are switched on at all) | 0.70 |
   | `full_rig` | D5's half-rig bouncing chorus chase (stays a third of the rig), and the white lift on loud peaks | 0.85 |
 
   - The budget is `0.7 x tier/2 + 0.3 x min(1, seconds of music in this song / 180)`.
     - **Calm:** nothing ever opens.
-    - **Mid:** nothing at first; blinders and the fast chase after about two and a half minutes.
-    - **High:** blinders and the fast chase at once, the strobe after 30 s, the full rig after 90 s.
+    - **Mid:** nothing at first; blinders after a minute and the fast chase after about two and a half
+      minutes. Never the strobe.
+    - **High:** blinders, the fast chase and the strobe at once, the full rig after 90 s. The accent
+      governor's own per-song strobe budget still applies on top, as before.
   - A **build** opens it at least halfway (blinders).
   - **The drop opens everything:** the drop is where the reserve is spent. D11's drop hit, the drop
     strobe and the drop bed are untouched.
@@ -1402,8 +1404,17 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   - Stage mode runs on the live (rebuild) renderer only.
   - The restraint time share counts per song, not per night.
   - A section committed a bar after a phrase change waits up to 2 bars for its look.
-- **Older test that changed:** `test_live_library.py`'s "does not repeat them" now holds the D12 contract:
-  a returning section shows the look it opened with, and every look is still one tagged for its section.
+- **Behaviour change without a clock lock.**
+  - Before D12, the renderer changed looks every 2 bars on a counter and ignored section changes until the
+    next one, so a drop could keep a verse look for up to 2 bars.
+  - Now the section's look lands with the section.
+  - A drop look's musical strobe mode (`live_strobe`) therefore applies from the drop's first frame.
+- **Older tests that changed:**
+  - `test_live_library.py`'s "does not repeat them" now holds the D12 contract: a returning section shows
+    the look it opened with, and every look is still one tagged for its section.
+  - `test_strobe_safety.py`'s dimmer-fallback test runs with `look_strobe_modes=False`. It measures the
+    renderer's own drop rate on a par, and its random drop look may now name a one-a-beat strobe mode from
+    the first frame.
 - **Tests:**
   - `tests/unit/test_busking_parity.py`:
     - the governor: one primary change per change point and none inside 2 bars, the hold deferral, the

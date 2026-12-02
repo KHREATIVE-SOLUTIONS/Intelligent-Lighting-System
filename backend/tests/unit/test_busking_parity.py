@@ -161,10 +161,13 @@ def test_the_reserve_stays_closed_at_low_energy_however_long_the_song_runs():
 
 
 def test_the_budget_opens_with_energy_and_with_time_and_the_drop_spends_it():
-    assert _budget(2).status()["open"] == [B.BLINDERS, B.FAST_CHASE]
-    assert B.STROBE in _budget(2, seconds=60.0).status()["open"]
+    # Loud: blinders, the fastest chases and the strobe at once; the full rig with time.
+    assert _budget(2).status()["open"] == [B.BLINDERS, B.FAST_CHASE, B.STROBE]
+    assert B.FULL_RIG not in _budget(2, seconds=60.0).status()["open"]
     assert _budget(2, seconds=200.0).status()["open"] == list(B.RESERVE_TOOLS)
-    assert B.BLINDERS in _budget(1, seconds=200.0).status()["open"]
+    # Mid: blinders and the fast chase with time, never the strobe.
+    assert _budget(1, seconds=200.0).status()["open"] == [B.BLINDERS, B.FAST_CHASE]
+    assert not _budget(1, seconds=6000.0).allows(B.STROBE)
     build = _budget(0, section="buildup")
     # A build opens the budget halfway: blinders, but not yet the fastest chase.
     assert build.level == pytest.approx(0.5)
