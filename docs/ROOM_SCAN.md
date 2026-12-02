@@ -1167,10 +1167,16 @@ No fixture was moved.").
 
 Slice 45. The same three routes take `pillars` as their `kind`, through
 `services/room_scan/pillars.py` and not the rules above: a pillar carries
-nothing and moves nothing, so `fixtures_moved` is always empty. Each change is
-one step of the room's Undo (`POST .../room-shell/undo`), labelled "Pillar 1
-added", "Pillar 1 moved and resized", "Pillar 1 deleted". Refused with 409
-during a locate walkthrough, as every room edit is.
+nothing. Since slice 49 a pillar **added, moved or resized slides any fixture
+standing inside it** (its footprint grown by 0.15 m, between its base and
+its top) clear of it inside the walls, by slice 47's rule
+(`fixtures_out_of_pillars`); `fixtures_moved` lists them, each with
+`clear_of`, and is empty when nothing stood there and for a deletion. Each
+change is one step of the room's Undo (`POST .../room-shell/undo`), the slid
+fixtures with it, labelled "Pillar 1 added", "Pillar 1 added, with 1
+fixture", "Pillar 1 moved and resized", "Pillar 1 deleted"; the undo puts a
+slid fixture back exactly ("1 fixture put back where it stood before it.").
+Refused with 409 during a locate walkthrough, as every room edit is.
 
 | Route | Body | What it does |
 | --- | --- | --- |
@@ -1193,8 +1199,11 @@ during a locate walkthrough, as every room edit is.
   is refused in a sentence, and `shape` is refused for every other `kind`
   ("Only a pillar has a shape to set.").
 - Answers `rig_id`, `kind` (`pillars`), `index`, `item` (or `removed`),
-  `room_shell`, `undo`, `fixtures_moved` (empty), `changed` (PATCH) and a
-  `message`.
+  `room_shell`, `undo`, `fixtures_moved`, `changed` (PATCH) and a
+  `message`. The message ends "No fixture was moved." when nothing was slid,
+  exactly as before slice 49, or "Pillar 1: 1 fixture standing inside it was
+  slid clear of it: Spot 1."; a fixture with no clear place inside the walls
+  is left, named, and not in `fixtures_moved`.
 - **The walls' list of what is outside** (`outside` on the outline routes)
   lists a pillar a wall was moved in past, with `kind: "pillars"`.
 - **A scan applied again** (`keep_hand_pillars`) keeps every pillar added or
@@ -1474,9 +1483,9 @@ has a `width` along its `heading_deg` and a `depth` square to it, the
 heading as a raised area's (degrees clockwise from across the room, kept over
 -90 and up to 90). `base_height` is how far above the floor it starts (a scan
 writes 0). With no `height` it reaches the ceiling, whatever the ceiling is
-later set to; a `height` is from its base. Editing a pillar never moves a
-fixture (a scan's suggestion keeps its guesses out of pillars since slice
-46), and pillars are kept out of the three lists Edit Room's other rules go through
+later set to; a `height` is from its base. Adding, moving or resizing a
+pillar slides a fixture standing inside it clear of it (slice 49; a scan's
+suggestion keeps its guesses out of pillars since slice 46), and pillars are kept out of the three lists Edit Room's other rules go through
 (`edit.KINDS`), in `services/room_scan/pillars.py`. A scanned pillar a person
 deleted leaves a record in `deleted_pillars`, its own list and not
 `deleted_areas`: a pillar's record would read as a ring's there. A shell
@@ -1628,7 +1637,17 @@ row fit:
   guess with no clear place, which is left.
 
 A fixture a scan may not move is never brought inside either: a tapped or
-confirmed fixture standing in a notch, or inside a pillar, stays there.
+confirmed fixture standing in a notch stays there. **Inside a pillar** is the
+one exception (slice 49): a scan applied with its fixtures (`move_fixtures`
+true, the default) slides any fixture it does not move that stands inside a
+pillar of the new room clear of it, inside the walls, by slice 47's rule.
+Its place only: its tags, confirmed or tapped, are left as they are. The
+preview lists them in `fixtures.pillar_slides` and adds a line to
+`warnings`; the apply lists the same in `applied.pillar_slides` and adds it
+to the message. Both are there only when something stands in a pillar, so
+every other answer is as it was. These slides are not in the scan's undo
+record, which only ever puts back a template guess; `move_fixtures` false
+slides nothing.
 
 A moved fixture keeps `position_source:template` and `position_unconfirmed` and
 gains `position_hint:room_scan`. Applying the same scan again moves nothing.
@@ -1963,6 +1982,133 @@ where they were, and a drag or a drop is held to the deck on the deck's grid.
 A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
+
+## What slice 49 built
+
+**The last pillar leftovers that need no hardware** (backlog #58): a pillar
+put where a fixture stands now moves it, a camera no longer stands in or
+behind a column, the 3D view says how much of the crowd cannot see the booth
+past the pillars, and a wide wash is no longer cut whole at a thin column.
+
+- **A pillar added or changed moves fixtures out of it** (`pillars.py`,
+  `fixtures_out_of_pillars` and `standing_notes`; `room_scan.py`,
+  `_pillar_slides`):
+  - **Edit Room** (`POST` and `PATCH .../room-shell/pillars`): any fixture
+    standing inside the pillar as it now is (its footprint grown by 0.15 m,
+    between its base and its top) is slid clear of every pillar, inside the
+    walls, by slice 47's rule (along X first, the nearer way). Only the
+    fixtures inside the pillar added or changed are asked. The answer's
+    `fixtures_moved` lists them (each with `clear_of`), the message says
+    "Pillar 1: 1 fixture standing inside it was slid clear of it: Spot 1.",
+    and the slide is part of the pillar's own step of the room's Undo
+    ("Pillar 1 added, with 1 fixture"), which puts the fixture back exactly
+    ("1 fixture put back where it stood before it."). One with no clear place
+    is left and named. Edit Room shows the server's words and reads the rig
+    again when anything moved. A deletion moves nothing.
+  - **A scan applied** with its fixtures slides any fixture the suggestion
+    does not move (a confirmed or tapped one) that stands in one of the new
+    room's pillars, its tags untouched; the preview says so first
+    (`fixtures.pillar_slides`, a line in `warnings`) and the apply the same
+    (`applied.pillar_slides`, the message). See "Which fixtures move".
+  - **A pillar where nothing stands is answered and stored exactly as
+    before** ("... No fixture was moved.", `fixtures_moved` empty, the same
+    undo label), and so is a scan of a room with no pillar in anybody's way.
+  - **Batch-update still writes places as given**: the editor's undo and redo
+    need it.
+- **Camera sightlines** (`components/rig/previs/cameraSightline.ts`,
+  `presetClearOfPillars` and `cameraBlocked`; `RigVisualizer.tsx`): the
+  preset worked out for the view (`cameraPreset`, then `boothCameraPreset` in
+  a scanned room) that stands inside a pillar (grown by 0.15 m), or whose
+  straight line to the point it looks at meets one, is moved to the nearest
+  point of a 0.25 m grid laid from where it stood that is clear, at its own
+  height and still looking at the same point. The ray is the beams' own
+  (`firstPillarHit`), so a short pillar is seen over, and a pillar holding
+  the point looked at is not in the way. The grid point keeps the preset's
+  side of the walls, 0.6 m clear of them: the Floor camera and a booth camera
+  stay in the room, and the Front, Audience and overview cameras (and the DJ
+  camera of a box room), which stand behind a wall not drawn from outside,
+  stay out there. **The top view is never moved**, and where no grid point is
+  clear the preset is left as it was. A room with no pillars, or a preset
+  with a clear line, is the very same preset. Done in the frontend, where the
+  presets and the ray test already were: nothing was ported to the backend.
+  The crowd still leaves room round the Floor camera's stand as worked out
+  before the move.
+- **Audience sightlines** (`previs/crowdSightline.ts`, `crowdSightline` and
+  `crowdSightlineWords`; `PillarBeamsToggle.tsx`): for a scanned room with
+  pillars, each square of the crowd's open floor (`openFloorCells`, less any
+  square inside a pillar) is asked whether the line from eye height (1.6 m)
+  to the DJ's head at the booth (`placeScanBooth`) meets a pillar first; in
+  a room whose booth is only a guess on the first stage it is the stage. One
+  read-only line beside **Pillars block beams**: "12 percent of the crowd
+  floor cannot see the booth past pillars" ("Under 1 percent" rather than 0
+  for a view cut somewhere). Worked out once per stored room, never in the
+  frame loop, from the stored room alone, and shown whether or not the
+  switch is on. A room with no pillars, or no booth or stage, shows nothing.
+  **No new control.**
+- **A wide wash past a thin column** (`beamThrow.ts`, `beamLanding`'s
+  `halfAngle`; `RigVisualizer.tsx`): where the beam's middle meets a column
+  and the beam is wider than the column there (its cone, three.js's spot
+  angle from the middle to the edge, at that distance against the column's
+  radius or a box's narrower half), 8 rays round its edge are asked too.
+  When at least half meet no pillar, the column takes only a slice out of
+  the beam, which then goes on whole to the floor, ceiling or wall and is
+  not counted as blocked. Allocation-free (module scratch). A beam no wider
+  than the column where it meets it, and any caller that gives no width, is
+  cut exactly as before. The landing is worked out again when the zoom
+  changes the cone. Still one mesh per beam: the slice the column takes out
+  of a wide wash is not drawn (that needs the beam's edges cut in the
+  shader), so a wash is either cut whole at the column or not cut at all.
+- **No DMX or output stage change, no new dependency, no migration.**
+
+**How to try it.** Start the backend and frontend as usual and open a rig
+with a scanned room. In the **2D layout view** note where a fixture stands,
+then in **Edit Room** add a round pillar 0.3 m in radius at that place: the
+notice says "Pillar 1: 1 fixture standing inside it was slid clear of it:
+...", and the plan shows the fixture beside the column. Press **Undo** in
+Edit Room: the pillar goes and the fixture is back where it was. Add a pillar
+where nothing stands: "No fixture was moved.", as before. In the **3D view**,
+add a pillar between the Floor camera and the booth (on the line from the
+dance floor to the decks) and pick the **Floor** camera: it now stands a
+little to one side with the booth in view. Next to **Pillars block beams**
+the line says what share of the crowd floor cannot see the booth; move the
+pillar towards the booth and the share grows. For the wash, zoom a wash
+fixture wide and aim its middle at a thin pillar (0.1 m in radius): the beam
+reaches the floor behind it and is not counted in "N beams blocked by
+pillars"; zoom it narrow and it ends on the column again.
+
+- **Tests.** Backend: `tests/unit/test_fixtures_out_of_pillars.py` (5: a
+  fixture slid with `from` exact and put back exactly, the words "stood";
+  no pillars, a clear fixture and one over a short pillar giving nothing;
+  only the pillars asked about move a fixture; nowhere clear, named and not
+  moved; the words) and `tests/integration/test_api_pillar_edit_slides.py`
+  (6: a pillar added on a fixture slides it and one undo puts both back; a
+  pillar where nothing stands answers exactly as before; a pillar moved and
+  then grown onto a fixture; a deletion moves nothing; a scanned column
+  slides a fixture the scan may not move, preview and apply agreeing, tags
+  untouched, the scan's undo leaving it; `move_fixtures` false and a clear
+  rig saying nothing new). Frontend: `cameraSightline.test.ts` (6: the same
+  preset with no pillars, a clear line and the top view; moved to the
+  nearest clear grid point in the room, every nearer point checked blocked;
+  out of a pillar; over a short pillar and with a pillar at the target;
+  outside the walls kept outside; nowhere clear left as it was),
+  `crowdSightline.test.tsx` (6: nothing to say; a column in front of the
+  booth and a wider one; a short one and one in a corner; the stage; the
+  words; the line shown beside the switch and no new control),
+  `beamWashPillar.test.ts` (5: no width as before; narrow, or wide on a
+  wider column, exactly as before; a wide wash past a thin column; edges
+  stopped too; a short column), and `RoomShellPillarDialog.test.tsx` (3,
+  one new: a pillar added on a fixture shows the server's words and reads
+  the rig again, a deletion does not).
+- **What was run** (Dec 2 2026, backlog #58). In `backend/`, `pytest -q -p
+  no:cacheprovider -k "pillar or room or scan or venue or shell or place or
+  identify or patch or truss or camera or crowd"`: **2252 passed, 14
+  skipped**, after the backend change (nothing in `backend/` changed after
+  it). In `frontend/`, `npx tsc --noEmit -p .` showed exactly the 13 older
+  errors (the same seven files), and the whole `npx vitest run` passed
+  (**98 files, 1583 tests**) at the last change. `npx vite build` was not
+  run. **Not seen in a browser**: a fixture slid by a pillar added in Edit
+  Room, a camera moved off a pillar, the crowd line, and a wash past a
+  column.
 
 ## What slice 48 built
 
@@ -6776,7 +6922,10 @@ Pixar's USD library from the same rooms (slice 24).
   afterwards, is still drawn outside the walls until somebody places it.
 - **Cameras are moved on a 0.25 m grid.** A preset that falls outside the room
   goes to the nearest grid point 0.6 m clear of the walls, not the exact
-  nearest place.
+  nearest place; so does one in a pillar or with one in its line (slice
+  49). Moving it keeps the point it looks at, so a camera moved aside from a
+  column sees the same thing from a little to one side, and the crowd still
+  leaves room round where the Floor camera stood before it was moved.
 - **Part of a ring is not a ring.** An arc of truss under 315 degrees, an
   oval and a square frame are read as lines or not at all.
 - **One outline, no holes, but pillars now** (slice 45). A pillar inside the
@@ -6785,10 +6934,18 @@ Pixar's USD library from the same rooms (slice 24).
   or a bar back) is not part of the outline and is not found at all; a
   **curved wall** still comes out as a few straight ones or as the box. A
   pillar **stops a beam** in the 3D view and the suggestion and a palette
-  click **keep a fixture out of one** (slice 46). Still left of pillars: a
-  pillar does not stop a camera's **sightline** (a camera can stand behind
-  one, and nothing says what the audience cannot see); only a beam's centre
-  line is asked, so a wide wash is cut whole at a thin column. Since slices
+  click **keep a fixture out of one** (slice 46). Since slice 49 a camera
+  preset keeps clear of pillars and has a clear line to what it looks at,
+  the 3D view says what share of the crowd floor cannot see the booth past
+  them, and adding, moving or resizing a pillar slides a fixture standing in
+  it clear. Still left of pillars: the audience readout is **one number for
+  the whole floor**, not drawn on the plan, and asks the booth's DJ alone
+  (not a performer across a wide stage, nor a screen); a **wide wash** past a
+  thin column is now drawn whole (slice 49) where before it was cut whole:
+  the slice of shadow the column takes out of it is not drawn, which needs
+  the beam's edges cut in the shader. Fixtures slid off one pillar at once
+  are not checked against one another, so two standing in the same spot
+  are slid to the same place. Since slices
   47 and 48 every way of placing a fixture keeps it out of a pillar: a drag
   or nudge in either view, Lay on truss, Mirror, Space evenly, a palette
   drop, flash-and-tap's tap, row fit, mirror and trim, fixtures carried by a
@@ -6798,8 +6955,8 @@ Pixar's USD library from the same rooms (slice 24).
   **Batch-update alone writes a place as given**, on purpose: the editor's
   undo and redo write through it and must put back exactly what was, so
   another client writing through it can still put a fixture in a pillar.
-  **Editing or adding a pillar still moves no fixture**: one standing where
-  a pillar is added stays inside it until it is next placed. Walls, the
+  A fixture a scan applied with `move_fixtures` false leaves standing in a
+  new pillar stays there until it is next placed. Walls, the
   floor and the ceiling already end a beam (`beamLanding`); raised areas,
   truss and the booth do not.
 - **Slice 48's walkthrough limits**: two fitted or mirrored lights that
