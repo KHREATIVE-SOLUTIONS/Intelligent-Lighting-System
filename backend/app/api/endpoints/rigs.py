@@ -319,7 +319,8 @@ async def add_fixture_to_rig(
     # Verify rig exists
     rig_query = select(Rig).where(Rig.id == rig_id)
     rig_result = await db.execute(rig_query)
-    if not rig_result.scalar_one_or_none():
+    rig = rig_result.scalar_one_or_none()
+    if not rig:
         raise HTTPException(status_code=404, detail="Rig not found")
 
     # Check for address conflict across the whole footprint: a 16-channel mover
@@ -349,6 +350,8 @@ async def add_fixture_to_rig(
             )
 
     rig_fixture = RigFixture(rig_id=rig_id, **fixture_data.model_dump())
+    # Slice 48: a fixture added inside a pillar of the rig's room is added beside it.
+    _keep_clear_of_pillars(rig, rig_fixture)
     db.add(rig_fixture)
     await db.flush()
 
@@ -451,9 +454,36 @@ async def update_rig_fixture(
     for field, value in update_data.items():
         setattr(rig_fixture, field, value)
 
+    # Slice 48: a position typed into a pillar (the properties panel) is stored beside it.
+    # Batch-update is left exact on purpose: the editor's undo and redo write through it.
+    if POSITION_FIELDS & update_data.keys():
+        rig = (await db.execute(select(Rig).where(Rig.id == rig_id))).scalar_one_or_none()
+        _keep_clear_of_pillars(rig, rig_fixture)
+
     await db.flush()
     await db.refresh(rig_fixture)
     return rig_fixture
+
+
+POSITION_FIELDS = frozenset({"position_x", "position_y", "position_z"})
+
+
+def _keep_clear_of_pillars(rig: Optional[Rig], rig_fixture: RigFixture) -> None:
+    """Slide a fixture standing inside a pillar of the rig's room clear of it, inside the walls (slices 47-48).
+
+    A place already clear is left exactly as it is; one with no clear place is left too.
+    """
+    from app.services.room_scan.pillars import place_clear_of_pillars
+
+    shell = rig.room_shell if rig is not None else None
+    if not shell:
+        return
+    x, z, pillar, clear = place_clear_of_pillars(
+        shell, float(rig_fixture.position_x or 0.0), float(rig_fixture.position_y or 0.0),
+        float(rig_fixture.position_z or 0.0),
+    )
+    if pillar is not None and clear:
+        rig_fixture.position_x, rig_fixture.position_z = x, z
 
 
 @router.delete("/{rig_id}/fixtures/{fixture_id}", status_code=204)

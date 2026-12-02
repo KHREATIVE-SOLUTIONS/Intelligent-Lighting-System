@@ -256,3 +256,53 @@ class TestTwoLightsOffOnePillar:
         slides = _PillarSlides({"source": "scan", "room": dict(ROOM), "pillars": [pillar(0.0, 0.0)]})
         assert slides.ask("A", 3.0, 1.0, 0.0) is None and slides.note() is None
         assert _PillarSlides(None).ask("A", 0.0, 1.0, 0.0) is None
+
+
+class TestTheFixtureRoutes:
+    """The properties panel types a place through PUT .../fixtures/{id}; a fixture can be added with one."""
+
+    @pytest.mark.asyncio
+    async def test_a_place_typed_into_a_pillar_is_stored_beside_it_and_batch_update_stays_exact(
+        self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data,
+    ):
+        rig_id, ids = await build_rig(
+            client, sample_rig_data, sample_fixture_data, row("Spot ", 1, [-2.0, 2.0], -3.0, "US Truss"))
+        column = pillar(0.0, 1.0)
+        await put_room(db_session, rig_id, [column])
+        path = f"/api/rigs/{rig_id}/fixtures/{ids['Spot 1']}"
+
+        typed = await client.put(path, json={"position_x": 0.1})
+        assert typed.status_code == 200, typed.text
+        assert typed.json()["position_x"] == 0.1 and typed.json()["position_z"] == -3.0, "clear: as typed"
+
+        typed = await client.put(path, json={"position_z": 1.0})
+        stored = typed.json()
+        assert clear_of(column, stored["position_x"], stored["position_z"])
+        assert stored["position_z"] == 1.0 and stored["position_x"] == pytest.approx(0.452)
+
+        # A name typed does not ask the pillars, and a place already clear is stored as it is.
+        renamed = await client.put(path, json={"name": "Spot One"})
+        assert renamed.json()["position_x"] == stored["position_x"]
+
+        # Undo and redo write through batch-update: that puts back exactly what it is given.
+        exact = await client.put(f"/api/rigs/{rig_id}/fixtures/batch-update", json={"fixtures": [
+            {"id": ids["Spot 1"], "position_x": 0.0, "position_z": 1.0}]})
+        assert exact.status_code == 200, exact.text
+        assert (await fixtures_by_name(client, rig_id))["Spot One"]["position_x"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_fixture_added_inside_a_pillar_is_added_beside_it(
+        self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data,
+    ):
+        rig_id, _ = await build_rig(
+            client, sample_rig_data, sample_fixture_data, [light("Old", 1, -4.0, -3.0)])
+        column = pillar(1.0, 1.0)
+        await put_room(db_session, rig_id, [column])
+        old = (await fixtures_by_name(client, rig_id))["Old"]
+        added = await client.post(f"/api/rigs/{rig_id}/fixtures", json={
+            "fixture_id": old["fixture_id"], "mode_id": old["mode_id"], "universe": 0,
+            **light("New", 101, 1.05, 1.0),
+        })
+        assert added.status_code == 201, added.text
+        assert clear_of(column, added.json()["position_x"], added.json()["position_z"])
+        assert added.json()["position_z"] == 1.0 and added.json()["position_y"] == 6.0
