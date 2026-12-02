@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from app.services.effects import effects_engine as effects_engine_module
 from app.services.effects.dimmer_wave import SHAPES, WavePattern, shape_value
 from app.services.effects.effects_engine import EffectsEngine
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
@@ -303,7 +304,31 @@ def _rig(n):
     return manager
 
 
+class _StoppedWallClock:
+    """`time` for the engine with `monotonic` stopped.
+
+    The engine's beat clock dates each audio block at `self.time` plus the
+    real time since the last frame, which is right for a live feed and wrong
+    for frames stepped by hand: there it is how slow the test machine is. On a
+    loaded run that moved a "112 BPM" wave past 114.8 BPM, where a 4-beat sine
+    no longer fits the flash budget, so the result depended on the machine.
+    """
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    @staticmethod
+    def monotonic():
+        return 0.0
+
+
 def _through_the_stage(n, settings, bpm, seconds=12.0, fit=True, monkeypatch=None):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(effects_engine_module, "time", _StoppedWallClock())
+        return _through_the_stage_at(n, settings, bpm, seconds, fit, monkeypatch)
+
+
+def _through_the_stage_at(n, settings, bpm, seconds, fit, monkeypatch):
     from app.services.dmx.output_stage import OutputStage
 
     if not fit:
@@ -316,11 +341,22 @@ def _through_the_stage(n, settings, bpm, seconds=12.0, fit=True, monkeypatch=Non
     engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
     selection = [f"rf{i}" for i in range(n)][::-1]
     engine.group_dimmers.start("g", selection, settings)
-    engine._clock_period = 60.0 / bpm
+    # The tempo is the test's, every frame: the beat clock, fed a flat energy,
+    # otherwise trims it a few BPM away from the one named.
+    seen_bpm = []
+    real_beat = engine.group_dimmer_beat
+
+    def beat_as_seen():
+        beat = real_beat()
+        seen_bpm.append(beat.bpm)
+        return beat
+
+    engine.group_dimmer_beat = beat_as_seen
     changed, zeros, cycles_zero = 0, 0, {fid: 0 for fid in selection}
     lit = {fid: False for fid in selection}
     for i in range(int(seconds * FPS)):
         engine.update_audio(energy=0.6, bass=0.5, bpm=bpm)
+        engine._clock_period = 60.0 / bpm
         engine.update(DT)
         out = stage.process({0: sent[0]}, now=i * DT)[0]
         for fid in selection:
@@ -335,6 +371,7 @@ def _through_the_stage(n, settings, bpm, seconds=12.0, fit=True, monkeypatch=Non
                 lit[fid] = False
             elif level > 0.5:
                 lit[fid] = True
+    assert seen_bpm and max(abs(b - bpm) for b in seen_bpm) < 0.5  # the wave ran at the tempo named
     return engine, stage, changed, zeros, cycles_zero
 
 
