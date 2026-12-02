@@ -1286,7 +1286,157 @@ D11 block in `_apply_group_dimmers`.
     layer, and Stop All FX.
   - `frontend/src/__tests__/SmartHitsStatus.test.tsx`: the wording, and that the view is read only.
 
+## What changed (D12: busking parity)
+
+D12 started with an audit of the automatic show against how a club operator busks a night
+(`docs/BUSKING_PARITY.md`: each practice marked Have, Partial or Missing, with the code, and ranked by show
+impact). The top four were built, as automation: there are still **no hit, flash, bump or busking
+buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtures_rebuild`,
+`_apply_group_dimmers` and `_smart_hits_input`. Small hooks: `dimmer_auto.choice_for` (`fast_ok`, `wide_ok`),
+`dimmer_hits.HitInput.blackout_allowed`, and `live_library.LibraryChooser.recall`.
+
+- **The anti-nervous change governor** (`ChangeGovernor`):
+  - Before D12, every phrase line took a new library look **and** a new colour at once, and the colour
+    then drifted with the mood on every frame.
+  - Now each change point changes **one** primary thing:
+    - **position**: a new library look, which is where the heads aim, how they move and the look's dimmer
+      shape;
+    - **colour**;
+    - **movement density**: the same look at half, normal or double time. It is a beat division, fitted
+      to the tempo as before (`live_looks.speed_fit`).
+  - The kinds take turns, except that when the energy tier has moved since the last change, the change is
+    density, in the energy's direction.
+  - A change point is a phrase line of the locked clock (the renderer's 8-bar phrase, counted from the
+    section's start). Without a lock it is every `major_change_min_bars` (2) bars.
+  - **After any change nothing changes for 2 bars** (`config.major_change_min_bars`).
+  - **A section change is the one bigger change.** The section's whole look (look, colour, density) lands
+    on the bar the detector committed it on, which is phrase 0 of the new section. On a locked clock it
+    waits out the hold too, so a phrase change and a section change are never inside 2 bars of each
+    other. Exempt:
+    - a **drop**, which lands at once;
+    - no locked clock (no bar grid), which lands at once;
+    - a section committed **in the same bar** as a phrase change, which takes that change point over. The
+      detector commits up to an analysis block late, and that is still one change point, not two.
+  - **The colour holds.** It snaps to the palette and mood blend as before, then settles on the mood as it
+    was **at that change** and stays there. A mood that moves between change points no longer moves the
+    colour.
+  - A change is applied on the frame it is decided, so it adds no latency. Move in black (D10) still
+    holds a lit head's old look and colour; a density change is held the same way.
+- **Energy hysteresis** (`EnergyTier`):
+  - The mean energy of each whole bar becomes a tier (calm, mid, high) with **D5's own thresholds**
+    (`dimmer_auto.tier_for`): on at 0.45 and 0.70, off at 0.35 and 0.58.
+  - So the look layer and the dimmer layer change tier on the same bar, and energy hovering on a line
+    flips nothing.
+- **Look-identity recall** (`ChangeGovernor.identities`):
+  - The first time a section is heard in a song, its opening look is remembered: the library look, the
+    held colour and the density.
+  - When the section returns, that identity is put back (`LibraryChooser.recall`, which goes around the
+    selector's "not one of the last four" rule). So **the second chorus opens exactly as the first did**,
+    and D5 already recalls its dimmer side.
+  - Phrase changes inside a section vary one thing and never overwrite the identity.
+  - Forgotten on a new song or a new rig.
+- **Restraint** (`RestraintBudget`): the big tools wait in reserve.
+
+  | Tool | What it holds back | Opens at |
+  |---|---|---|
+  | `blinders` | D11's pops on the audience-facing fixtures | 0.45 |
+  | `fast_chase` | D5's 1/4-beat build chase (stays 1/2), the renderer's 3-a-beat build chase (stays 2.4), double-time movement | 0.60 |
+  | `strobe` | the snare strobe (when strobes are switched on at all) | 0.75 |
+  | `full_rig` | D5's half-rig bouncing chorus chase (stays a third of the rig), and the white lift on loud peaks | 0.85 |
+
+  - The budget is `0.7 x tier/2 + 0.3 x min(1, seconds of music in this song / 180)`.
+    - **Calm:** nothing ever opens.
+    - **Mid:** nothing at first; blinders and the fast chase after about two and a half minutes.
+    - **High:** blinders and the fast chase at once, the strobe after 30 s, the full rig after 90 s.
+  - A **build** opens it at least halfway (blinders).
+  - **The drop opens everything:** the drop is where the reserve is spent. D11's drop hit, the drop
+    strobe and the drop bed are untouched.
+  - It is forgotten on a new song, so each song builds.
+  - Gates only choose tools; no level is scaled. The anticipation contract (an unconfirmed drop only takes
+    light away) and the lift into the drop are unchanged.
+  - The status counts snare strobes the budget withheld.
+- **Venue style, club or stage/camera** (`VenueStyle`):
+  - It is remembered in `venue_style.json` next to the database, like D8's switch. A missing or unreadable
+    file means club.
+  - It is separate from the older five-value `venue_mode` (`POST /safety/profile`), which still does what
+    it did.
+  - **Club (the default):** nothing changes. Off is exactly 0.0 and DMX 0, full black is allowed, and so
+    are the D11 drain and blackout before a drop. Strobes still need D8's switch.
+  - **Stage (or camera):**
+    - Every dimmer fades: a full move takes at least `STAGE_FADE_S` (0.6 s), up or down. The fade is
+      applied on the final frame, after the mix and before the flash ledger, move in black and the G2
+      stage, so they all see what is sent.
+    - The engine's one strobe predicate is closed ("the venue style is stage"), so nothing strobes,
+      neither shutter nor dimmer. Switching to stage stops anything strobing at once.
+    - The show makes no blackout of its own. D11 plans no drain and no black, and an anticipated drop is
+      still hit on its confirmed downbeat (faded). Switching mid-drain glides back.
+    - The **key light** never falls below `STAGE_KEY_FLOOR` (0.3): fixtures assigned to a performer zone
+      (`key_lighting`), otherwise the room-facing bed (static washes and pars), otherwise the moving
+      washes.
+  - The operator's blackout latch and the grand master are downstream and still win in both modes.
+- **API:**
+  - `GET /api/effects/group-dimmer/busking` is read only. It returns `governor` (state, last change, bars
+    since it, hold, density, deferred, recalls, the remembered look per section, history, energy tier),
+    `venue` and `restraint` (level, open, reserved, opens_at, music_s, withheld).
+  - `GET /group-dimmer` carries it as `busking`.
+  - `GET /api/effects/venue-style` returns the style.
+  - `POST /api/effects/venue-style` takes `{"style": "club" | "stage" | "camera"}`. Anything else, or an
+    unknown field, is a 422 and nothing changes. A setting only: nothing fires.
+- **UI** (read only): three lines under the smart hits on the Group Dimmer Effect card, plus a chip per
+  remembered section look. It has no buttons, switches or sliders:
+  - "Look changes: holding (1 of 2 bars) · last: colour on bar 17, 3 s ago · energy mid"
+  - "Venue: club · full black allowed"
+  - "Reserve: 35% · held: blinders, fastest chases, strobe, full rig"
+- **Hard rules kept:**
+  - Off is exactly 0 in club mode.
+  - Selection order, not ids: nothing here orders fixtures.
+  - Every speed is a beat division.
+  - Everything goes through the same G2 stage with the flash limit unchanged.
+  - D8's switch, cap and clamp are unchanged; stage mode only adds one reason to the predicate.
+  - The per-frame cost is well under a millisecond for the decisions, and a 200-fixture frame stays well
+    under 50 ms in both styles (tested).
+- **Known limits:**
+  - **Colour is still a derived pair**, not a scheme from a library (`BUSKING_PARITY.md` b).
+  - **There is no gobo/texture role.**
+  - The key-light floor needs a bed, a wash or a key zone; a rig of moving heads alone has none.
+  - Stage mode runs on the live (rebuild) renderer only.
+  - The restraint time share counts per song, not per night.
+  - A section committed a bar after a phrase change waits up to 2 bars for its look.
+- **Older test that changed:** `test_live_library.py`'s "does not repeat them" now holds the D12 contract:
+  a returning section shows the look it opened with, and every look is still one tagged for its section.
+- **Tests:**
+  - `tests/unit/test_busking_parity.py`:
+    - the governor: one primary change per change point and none inside 2 bars, the hold deferral, the
+      drop exemption, the same-bar takeover, the unlocked grid;
+    - hysteresis thresholds, and density answering a change of tier;
+    - recall, and forgetting on a new song;
+    - the budget closed at low energy and opening with energy, time, the build and the drop;
+    - the venue style's persistence and validation, and the stage fade and floor arithmetic;
+    - through the engine:
+      - one dimension changes at a time and the colour holds while the mood moves;
+      - a returning chorus and verse open identically;
+      - at low energy the fast build chase and the snare strobe stay in reserve (and do fire with the
+        budget forced open), and blinders wait until the drop;
+      - club allows full black before a drop;
+      - stage has no drain or black, no strobe, faded steps and the key floor on the wire;
+      - cost on 200 fixtures, and the status.
+  - `tests/integration/test_api_busking_parity.py`: the status, the round trip and validation.
+  - `frontend/src/__tests__/BuskingStatus.test.tsx`: the wording, and that the view is read only.
+
 ## How to try it
+
+**D12 busking parity:** play a track with verses, choruses and a drop in auto mode, with the Dashboard's
+Group Dimmer Effect card and the 3D previs open. Nothing has to be set.
+- Watch a verse. Every 8 bars **one** thing changes, never two: the heads take a new position, or the
+  colour moves, or the movement goes to half or double time. The card's "Look changes" line names each
+  one and counts the 2-bar hold.
+- When the chorus comes back, it opens with exactly the look and colour it had the first time. The card
+  says "(recalled)" and the chip lists it.
+- Early in a quiet song the "Reserve" line holds back the blinders, the fastest chases, the strobe and
+  the full rig. They open as the song gets loud and goes on, and all of them on the drop.
+- Send `POST /api/effects/venue-style` with `{"style": "stage"}`. The card reads "Venue: stage · fades
+  0.6 s · key light 30% · no strobe or blackout": chases and bumps glide, the pars never go below 30%,
+  and the build into the drop no longer blacks out. `{"style": "club"}` puts it back.
 
 **D11 smart hits:** play a track with a build and a drop, in auto mode, with the Dashboard's Group Dimmer
 Effect card and the 3D previs open. Nothing has to be set. In a verse, the snare on 2 and 4 bumps the

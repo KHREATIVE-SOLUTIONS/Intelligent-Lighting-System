@@ -134,6 +134,8 @@ out for one put commits off the grid; see the docstring of `_rebuild_downbeat_ev
 
 ## Ranked: what is missing or partial, by show impact
 
+As audited before D12. Items 1-4 are now built; see "What D12 built" and "What is left" below.
+
 1. **(c) The anti-nervous change governor.** Every phrase line changed position, movement and colour at
    once, and the colour never held. This is what the audience sees most.
 2. **(e) Look-identity recall.** The song's structure only reads if a returning chorus looks like the
@@ -151,4 +153,37 @@ out for one put commits off the grid; see the docstring of `_rebuild_downbeat_ev
 
 ## What D12 built
 
-(Filled in below as each item lands.)
+Items 1-4 of the ranked list, in `backend/app/services/effects/busking.py`, wired into the automatic look
+engine. All of it happens during playback with nothing programmed. See `docs/DIMMER_EFFECTS.md` (D12)
+for the details and how to try it.
+
+| Item | Status now | Where |
+|---|---|---|
+| (c) one primary change, 2-bar hold, hysteresis | **Have** | `ChangeGovernor.decide`, `EnergyTier`; the renderer's change block and held colour in `_update_fixtures_rebuild` |
+| (e) a returning section recalls its look | **Have** | `ChangeGovernor.identities`/`remember`, `LibraryChooser.recall`; D5 already recalled the dimmer side |
+| (f) restraint budget | **Have** | `RestraintBudget`; gates in the renderer (snare strobe, white lift, build chase), `dimmer_auto.choice_for` (`fast_ok`, `wide_ok`), `_smart_hits_input` (pops) |
+| (h) club vs stage/camera | **Have** | `VenueStyle` (persisted, `GET/POST /api/effects/venue-style`), `_apply_venue_style`, `_strobe_blocked_by`, `HitInput.blackout_allowed` |
+
+So item (c) is no longer Partial. Every change point changes one of position, colour or movement density;
+a section change is the one bigger change and lands its remembered identity. Nothing changes again inside
+2 bars, except a drop, an unlocked clock, or a section committed in the same bar as a phrase change. The
+colour no longer drifts with the mood between changes.
+
+Read-only status: `GET /api/effects/group-dimmer/busking` and the Group Dimmer Effect card.
+
+## What is left
+
+In order of show impact:
+
+1. **(b) Colour schemes from a library.** Recall the `COLOR_PRESETS` pairs and triads, or designed schemes
+   per genre and mood, as the colour a section's identity holds, instead of the derived pair (base colour
+   plus a hue-rotated bed).
+2. **(a) A texture/gobo role and (b) gobo/prism palettes.** Wire `gobo_engine` into the renderer for
+   spots and profiles, with per-profile gobo slots, changed as a primary change of its own under the
+   governor.
+3. **(b) Operator focus points as position palettes.** Let the look library aim at `focus_presets`
+   targets.
+4. **(h) Stage mode on the legacy renderer.** Only the live (rebuild) renderer fades and floors today.
+5. **(f) A per-night component of the budget.** It currently counts per song.
+6. **(d) 8-bar song-phrase commits** for section changes. Low impact; the bar-line commit was chosen
+   deliberately.
