@@ -441,7 +441,11 @@ export interface RoomScanUndoResult {
   rig_id: number;
   restored: number;
   skipped: number;
-  restored_fixtures: Array<{ rig_fixture_id: number; name: string; from: RoomScanPoint; to: RoomScanPoint }>;
+  /** `clear_of` names the pillar its old place was slid clear of; `inside_pillar` one with no clear place (slice 48). */
+  restored_fixtures: Array<{
+    rig_fixture_id: number; name: string; from: RoomScanPoint; to: RoomScanPoint;
+    clear_of?: string; inside_pillar?: string;
+  }>;
   skipped_fixtures: RoomScanSkipped[];
   message: string;
 }

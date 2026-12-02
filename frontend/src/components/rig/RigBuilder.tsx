@@ -863,19 +863,20 @@ export default function RigBuilder() {
     if (!current || selectedFixtureIds.size !== 1) return;
     const fixtureId = Array.from(selectedFixtureIds)[0];
     const fixture = current.fixtures.find((f) => f.id === fixtureId);
-    if (!fixture) return;
+    if (!fixture || scanPillars(current.room_shell).length === 0) return;
     const place = typedPlaceClearOfPillars(current, fixture);
-    if (!place.pillar) return;
-    if (!place.clear) {
+    if (place.pillar && !place.clear) {
       setNotice({ severity: 'error', text: `${fixture.name || 'This fixture'} is inside ${place.pillar}: there is no clear place inside the walls.` });
-      return;
+    } else if (place.x !== fixture.position_x || place.z !== fixture.position_z) {
+      applyRig({
+        ...current,
+        fixtures: current.fixtures.map((f) => (f.id === fixtureId ? { ...f, position_x: place.x, position_z: place.z } : f)),
+      });
+      setNotice({ severity: 'success', text: `Moved clear of ${place.pillar}.` });
     }
-    if (place.x === fixture.position_x && place.z === fixture.position_z) return;
-    applyRig({
-      ...current,
-      fixtures: current.fixtures.map((f) => (f.id === fixtureId ? { ...f, position_x: place.x, position_z: place.z } : f)),
-    });
-    setNotice({ severity: 'success', text: `Moved clear of ${place.pillar}.` });
+    // Always written in a room with pillars, even where nothing slid here: a keystroke
+    // on the way (a Z passing through a pillar) may have been slid by the server along
+    // X, and this puts the stored place back to the one on screen, which is clear.
     try {
       await rigsApi.updateFixture(current.id, fixtureId, { position_x: place.x, position_z: place.z });
     } catch {
