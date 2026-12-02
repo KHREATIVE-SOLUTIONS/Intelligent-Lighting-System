@@ -1401,8 +1401,9 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   - The per-frame cost is well under a millisecond for the decisions, and a 200-fixture frame stays well
     under 50 ms in both styles (tested).
 - **Known limits:**
-  - **Colour is still a derived pair**, not a scheme from a library (`BUSKING_PARITY.md` b).
-  - **There is no gobo/texture role.**
+  - **Colour is still a derived pair**, not a scheme from a library (`BUSKING_PARITY.md` b). D12b adds a
+    scheme library, off by default.
+  - **There is no gobo/texture role.** D12b adds one, off by default.
   - The key-light floor needs a bed, a wash or a key zone; a rig of moving heads alone has none.
   - Stage mode runs on the live (rebuild) renderer only.
   - The restraint time share counts per song, not per night.
@@ -1440,7 +1441,164 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   - `tests/integration/test_api_busking_parity.py`: the status, the round trip and validation.
   - `frontend/src/__tests__/BuskingStatus.test.tsx`: the wording, and that the view is read only.
 
+## What changed (D12b: palette libraries)
+
+The next three gaps in `docs/BUSKING_PARITY.md`, built as automation. There are still **no hit, flash,
+bump or busking buttons**, and the card only reads. Code: `effects/palettes.py` (the libraries, the
+setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_gobo_palettes`. Small hooks:
+- `busking.ChangeGovernor.kinds` and the optional palette fields on `LookIdentity`;
+- `live_looks.PALETTE_POSITIONS`, `PALETTE_LOOKS` and `look_of`;
+- `live_rig.install_patched_rig(focus_targets=...)`.
+
+- **The setting** (`PaletteSettings`):
+  - It is remembered in `palettes.json` next to the database, like the venue style.
+  - Each library has its own switch, and every default is the show as it was:
+    - `colour`: `designed` (the default) or `library`;
+    - `gobo`: `off` (the default) or `auto`;
+    - `position`: `looks` (the default) or `focus`.
+  - A missing or unreadable file, or a bad value in it, means that setting's default.
+  - **With the defaults the output is byte-identical** to D12. Six scripted songs were compared frame by
+    frame on the wire: four rigs, stage style and an unlocked clock. A test checks that every gobo and
+    prism byte stays at its profile home.
+  - A change of setting fires nothing. It lands at the next change point the governor gives.
+- **Colour schemes** (`COLOUR_SCHEMES`, colour = library):
+  - Nine designed schemes, all pairs or triads, never a single colour. Examples: deep blue / violet,
+    ocean, teal / amber, purple / gold, neon, fire, ice blue / white.
+  - Each is tagged with the sections and energy tiers it suits.
+  - A section heard for the first time takes the first scheme made for it and its tier that no other
+    section of the song is using. The choice is deterministic, so a show repeats.
+  - **The beams take the first colour, the washes and pars the second, and a triad's third goes to the LED
+    bars.** This replaces the derived pair (the base colour plus a hue-turned bed).
+  - **A colour change point turns the scheme.** A pair swaps which colour is on the beams and which on the
+    bed; a triad moves every colour on by one. It is still one primary change.
+  - **A returning section recalls its scheme and the turn it opened on.**
+  - The scheme is shown as designed:
+    - the section narrative's desaturation and red/blue swaps are not laid over it;
+    - the white accents are, as before;
+    - the strobe's white still wins.
+  - A head held in move in black keeps the bed and bars that went with the colour it holds.
+- **Gobo and beam palettes** (`BEAM_PALETTES`, gobo = auto):
+  - **The texture role:** every fixture with a gobo wheel (`gobo` or `gobo2`), in the order the rig's "all"
+    group stores. Never id or address.
+  - The role is an overlay. Those fixtures' dimmer role (beam, wash) is unchanged.
+  - Seven palettes, each tagged by section and energy tier: open beams, soft texture, spiral texture,
+    breakups, star beams, sharp beams and an aerial prism.
+  - **Neighbouring heads alternate between the palette's two gobos**, in that order.
+  - The prism goes in only on a fixture with a prism channel.
+  - **The palette is a primary change of its own** (`beam`). It joins the governor's turns (position,
+    colour, density, beam) only on a rig with gobo wheels, so a rig without them keeps the D12 rotation.
+  - A section change lands the section's palette, and **a returning section recalls it**.
+  - **The wheel changes only in the dark or on a phrase start** (`GoboGate`):
+    - It runs last on the frame, after the mix, the stage style and move in black.
+    - A fixture's wheel takes its new gobo and prism only on a frame where its final intensity is 0 (or
+      the master is 0), or on the first frame of a phrase of the locked clock.
+    - Otherwise it waits, however long: there is no timeout, unlike D10's glide. A lit gobo never changes
+      mid-phrase.
+    - Every wheel starts at its home (open).
+  - **Switched off**, the wheels go home under the same rule, and then the engine stops commanding them.
+  - Gobo, rotation and prism are not light: the flash limit, D8 and the G2 stage see them as before.
+- **Position palettes** (`POSITION_PALETTES`, position = focus): the focus points as palettes.
+  - **Floor:** the dance floor's centre.
+  - **DJ booth:** every beam on the DJ, at chest height.
+  - **Audience:** the heads spread along the audience line at 1.7 m, by their place on the truss, so the
+    spread is mirrored.
+  - **Ceiling sweep:** beams thrown high and far, at 64° from vertical, sweeping.
+  - **Where the points come from.** When a rig from the database is activated or re-patched, its room's
+    focus targets (`focus_presets.targets`: the booth, the dance floor, the audience line) are handed to
+    the engine. A rig swap drops them. Without a room, the same palettes are placed from the rig's own
+    geometry.
+  - **A position change point moves the heads to the next focus point under the running look.** The look's
+    motion and phase carry on, and its dimmer shape and strobe mode stay, so it is one change. Lit heads
+    swing in black (D10) as for any move.
+  - A section change takes the section's look and lands the section's focus point, which a returning
+    section recalls.
+  - The palette looks (`pal_audience_sweep_ripple` and the like) live beside `LOOKS` and `POSITIONS`. Those
+    are unchanged, so the look library and the symmetry tests see the same looks.
+- **API:**
+  - `GET /api/effects/palettes` returns `settings`, `defaults`, and three blocks:
+    - `colour`: scheme, label, pair or triad, turn, colours;
+    - `gobo`: palette, how many texture fixtures, how many wait for black, changes made dark and on a
+      phrase start;
+    - `position`: palette, the room targets in use.
+  - `POST /api/effects/palettes` takes any of `{"colour", "gobo", "position"}`. A bad value or an unknown
+    field is a 422, and nothing changes (not even the valid half). A setting only: nothing fires.
+  - `GET /group-dimmer/busking` carries the same block as `palettes`.
+- **UI** (read only): one line under "Reserve" on the Group Dimmer Effect card. It has no buttons,
+  switches or selects:
+  - "Palettes: colour designed (default) · gobo off · position from the looks"
+  - "Palettes: colour purple / gold (pair) · gobo soft texture on 6 heads, 2 waiting for black · position
+    audience (room)"
+
+  A gobo palette change shows on the "Look changes" line as "gobo palette".
+- **Hard rules kept:**
+  - Off is exactly 0. Club full black stays 0, and stage keeps its fades and key-light floor: nothing here
+    sets an intensity.
+  - Selection order, not ids: the gobo A/B split walks the "all" group's stored order.
+  - Everything goes through the same G2 stage, and D8 is untouched.
+  - **Latency:** on 200 moving heads, each with a gobo wheel and a prism, with every palette on, a frame
+    costs about 2 ms more than with them off (median 6.3 ms against 8.5 ms here). The test holds the added
+    median under 10 ms and the 95th percentile under 50 ms.
+- **Known limits:**
+  - **Gobo slot values are a typical wheel's, not the fixture's.** The engine has no per-profile gobo slot
+    table, so "dots" is 0.12 of the channel (byte 30) on every fixture. The same goes for "prism in" (0.5).
+    On a real head the gobo shown may not be the one named. Per-profile slots are the next step.
+  - Gobo rotation, zoom, iris and frost are not driven: they stay at their homes.
+  - **Without a locked clock there are no phrase starts**, so a wheel changes only in the dark. On a rig
+    whose gobo heads are never fully dark (measured on `club_night` with an unlocked clock), the wheels
+    keep their gobo until the music stops or the clock locks.
+  - In stage mode the key-light floor keeps the bed lit, but the texture fixtures are beams, so they still
+    go dark in chases.
+  - **The DJ booth** sits upstage. A truss that faces downstage (`live_looks` keeps every target in front
+    of its truss, so no head pans round through the crowd) aims as close in front of itself as it may.
+    The booth reads properly only on trusses downstage of it, which face upstage.
+  - **"Ceiling sweep" is an aerial sweep, not a ceiling.** A hung head cannot point at the ceiling without
+    passing the horizontal through the crowd's eyes, which the looks' lean limit (68°) forbids.
+  - **The audience line is at head height.** As with every look, the lean limit keeps a long throw off the
+    horizontal, so a far crowd is lit below the line.
+  - The demo presets carry a room of their own kind, so a demo rig uses the geometry fallback.
+  - The scheme library is fixed in code; there is no editor for it.
+- **Tests:**
+  - `tests/unit/test_palette_libraries.py`:
+    - the setting's defaults, validation and persistence;
+    - schemes are pairs and triads, and a colour change turns the scheme;
+    - the rig shows the scheme by role;
+    - one primary change per change point for each library and for all three together;
+    - a returning section recalls its scheme, its gobo palette and its focus point;
+    - the gobo gate on its own;
+    - the texture role and A/B split follow selection order;
+    - **on the wire, with and without a locked clock, a gobo byte changes only where that fixture's dimmer
+      byte is 0 or on a phrase start.** A mutant that lets lit wheels change was caught;
+    - a rig without gobo wheels changes nothing, and switched off the wheels go home;
+    - palette looks are reachable by name and leave the library alone;
+    - the palettes aim at the room's targets, and the ceiling sweep stays inside the lean limit;
+    - room targets come and go with the rig;
+    - **the default settings leave the wire unchanged**, and switching the libraries on and off before
+      the show leaves no trace;
+    - the added cost on 200 heads.
+  - `tests/integration/test_api_palettes.py`: the round trip, validation, and nothing changing on a bad
+    request.
+  - `frontend/src/__tests__/PaletteStatus.test.tsx`: the wording, and that the view is read only.
+
 ## How to try it
+
+**D12b palette libraries:** play a track with verses, choruses and a drop in auto mode, on a rig with
+moving heads that have gobo wheels (`club_night` among the demo rigs), with the Group Dimmer Effect card
+and the 3D previs open. Out of the box nothing differs from D12, and the card reads "Palettes: colour
+designed (default) · gobo off · position from the looks". Then switch the libraries on:
+`POST /api/effects/palettes` with `{"colour": "library", "gobo": "auto", "position": "focus"}`.
+- At the next change point the verse takes a scheme: the heads in one colour, the pars in its partner,
+  and on a triad the bars in the third. The card names it ("colour teal / amber (pair)"). Eight bars
+  later a colour change swaps the two over, and nothing else moves.
+- The heads take a gobo. Watch the DMX monitor's gobo channel on a head that is lit: it never changes
+  mid-phrase. It changes when that head goes dark in a chase, or right on the phrase line. The card counts
+  "2 waiting for black" meanwhile.
+- A position change sends the heads to a focus point (the dance floor, the DJ, the audience line, or a
+  high sweep over the room) while the movement carries on. With a database rig whose room has a booth and
+  a dance floor marked, the card adds "(room)", and the beams land on those points.
+- When the chorus comes back, it opens with exactly the scheme, gobo and focus point it had the first
+  time.
+- `{"colour": "designed", "gobo": "off", "position": "looks"}` puts it all back. The gobos go home on the
+  next dark frame or phrase line.
 
 **D12 busking parity:** play a track with verses, choruses and a drop in auto mode, with the Dashboard's
 Group Dimmer Effect card and the 3D previs open. Nothing has to be set.

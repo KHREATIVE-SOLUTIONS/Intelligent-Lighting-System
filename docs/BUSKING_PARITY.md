@@ -134,7 +134,8 @@ out for one put commits off the grid; see the docstring of `_rebuild_downbeat_ev
 
 ## Ranked: what is missing or partial, by show impact
 
-As audited before D12. Items 1-4 are now built; see "What D12 built" and "What is left" below.
+As audited before D12. Items 1-4 are now built, and items 5-6 in D12b (opt-in palette libraries). See
+"What D12 built", "What D12b built" and "What is left" below.
 
 1. **(c) The anti-nervous change governor.** Every phrase line changed position, movement and colour at
    once, and the colour never held. This is what the audience sees most.
@@ -171,18 +172,42 @@ colour no longer drifts with the mood between changes.
 
 Read-only status: `GET /api/effects/group-dimmer/busking` and the Group Dimmer Effect card.
 
+## What D12b built
+
+Items 1-3 of "What is left" as it stood after D12, in `backend/app/services/effects/palettes.py`. The
+automatic look engine recalls them under the D12 governor.
+- Each library has its own persisted switch (`GET/POST /api/effects/palettes`, `palettes.json`).
+- **Every default is the show as it was:** with the defaults the wire output is byte-identical to D12.
+
+See `docs/DIMMER_EFFECTS.md` (D12b) for the details, the limits and how to try it.
+
+| Item | Status now | Where |
+|---|---|---|
+| (b) colour schemes from a library | **Have** (colour = library) | `COLOUR_SCHEMES`: 9 designed pairs and triads. A section's scheme is recalled with the turn it opened on, and a colour change point turns it (`EffectsEngine._scheme_colours`). Beams take colour 1, the bed colour 2, the bars a triad's colour 3 |
+| (a) a texture/gobo role | **Have** (gobo = auto) | `palettes.gobo_fixtures`: fixtures with a gobo wheel, in selection order. The dimmer roles are unchanged |
+| (b) gobo/beam palettes | **Have**, with generic slot values | `BEAM_PALETTES` by section and tier, a primary change of its own (`busking.BEAM`, `ChangeGovernor.kinds`). `GoboGate` changes a wheel only at intensity 0 or on a phrase start (`_apply_gobo_palettes`) |
+| (b) focus points as position palettes | **Have** (position = focus) | `POSITION_PALETTES` (floor, DJ booth, audience, ceiling sweep), `live_looks.PALETTE_POSITIONS`, from the rig's room targets (`live_rig.rig_focus_targets`) or its geometry |
+
+So (a) and (b) are no longer Partial when the libraries are on. The governor's rule still holds with all
+three running: one primary change per change point (position, colour, density or gobo palette), a 2-bar
+hold, and a returning section that opens with its scheme, gobo palette and focus point.
+
+`gobo_engine.py` is still not called, for two reasons:
+- it chooses its A/B gobos by `hash(fid)`, which is an id, and a different one in every process;
+- it slews the wheel index across frames, which on a real wheel scrolls through every slot while lit.
+
+D12b took its section policy and slot names instead.
+
 ## What is left
 
 In order of show impact:
 
-1. **(b) Colour schemes from a library.** Recall the `COLOR_PRESETS` pairs and triads, or designed schemes
-   per genre and mood, as the colour a section's identity holds, instead of the derived pair (base colour
-   plus a hue-rotated bed).
-2. **(a) A texture/gobo role and (b) gobo/prism palettes.** Wire `gobo_engine` into the renderer for
-   spots and profiles, with per-profile gobo slots, changed as a primary change of its own under the
-   governor.
-3. **(b) Operator focus points as position palettes.** Let the look library aim at `focus_presets`
-   targets.
+1. **(b) Per-profile gobo slots.** The gobo palettes send a typical wheel's values, because the engine has
+   no profile slot table: "dots" is byte 30 on every fixture. On a real head the gobo shown may not be
+   the one named. Read the slots from the profile (GDTF and OFL carry them) and pick by what a slot is.
+2. **Turn the libraries on by default**, once they have been watched on a real rig. They are opt-in today.
+3. **Gobos without a clock lock.** With no phrase grid a wheel changes only in the dark. A rig whose gobo
+   heads never go fully dark keeps its gobo until the music stops or the clock locks.
 4. **(h) Stage mode on the legacy renderer.** Only the live (rebuild) renderer fades and floors today.
 5. **(f) A per-night component of the budget.** It currently counts per song.
    **(f) A level-independent tier.** The tier reads the engine's raw energy, which follows the input gain,
