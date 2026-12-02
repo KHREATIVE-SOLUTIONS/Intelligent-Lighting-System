@@ -29,8 +29,10 @@ KINDS (a scan applied again, the carry-over of lost names, what a truss
 carries) has rules for raised areas, lines and rings that do not fit a
 pillar, and a pillar record shaped like a ring's would be matched as one.
 
-Nothing moves a pillar but a person, and **adding, changing or deleting a
-pillar never moves a fixture**. Since slice 46 a scan's suggested moves
+Nothing moves a pillar but a person. Since slice 49 **adding or changing a
+pillar slides a fixture standing inside it clear of it**, and so does a scan
+applied with its fixtures (`fixtures_out_of_pillars`); deleting one moves
+nothing. Since slice 46 a scan's suggested moves
 (suggest.py) keep a template guess out of a pillar: `clear_of_pillars` here.
 Since slice 47 every other way the server places a fixture (a drag saved
 through the position route, a flash-and-tap tap, a truss carrying its
@@ -42,7 +44,7 @@ Batch-update does not: the editor's undo and redo must put back exactly what was
 
 import copy
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.services.room_scan.edit import (
     ADDED_BY_HAND, ANY_ROOM_HEIGHT_MAX_M, BASE_MAX_M, ITEMS_MAX, MOVED_BY_HAND, NAME_BY_HAND, RESIZED_BY_HAND,
@@ -332,11 +334,78 @@ def slide_fixture_clear_of_pillars(shell: Optional[Dict[str, Any]], fixture: Any
     return pillar
 
 
-def pillar_notes(moved: Dict[str, List[str]], stuck: List[Tuple[str, str]]) -> List[str]:
+def _fixture_name(fixture: Any) -> str:
+    fixture_id = getattr(fixture, "id", None)
+    return getattr(fixture, "name", None) or f"Fixture {fixture_id}"
+
+
+def fixtures_out_of_pillars(
+    shell: Optional[Dict[str, Any]], fixtures: Sequence[Any], items: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Tuple[str, str]]]:
+    """Slice 49: (moves for the fixtures standing inside a pillar, (fixture, pillar) for any with nowhere to go).
+
+    For a pillar added or changed by hand (`items`, the pillars just touched)
+    or a room a scan stores (`items` None: every pillar of `shell`). A fixture
+    whose place is inside one of them (its footprint grown by
+    PILLAR_CLEARANCE_M, between its base and its top) is slid clear of every
+    pillar of `shell` by `place_clear_of_pillars`, inside the walls: the same
+    rule as every placement path since slice 47. Nothing is written.
+
+    Each move is carry.py's shape, {rig_fixture_id, name, from, to,
+    clear_of}, `from` the fixture's values exactly as stored and `to` the same
+    but for X and Z, so `apply_moves` writes it and the room's Undo
+    (`put_back`) takes it back exactly. A fixture already clear is not in
+    either list, so a room with no pillars, or none in the way, gives nothing.
+    """
+    if not usable_pillars(shell):
+        return [], []
+    touched = shell if items is None else {**shell, KIND: list(items)}
+    if not usable_pillars(touched):
+        return [], []
+    moves: List[Dict[str, Any]] = []
+    stuck: List[Tuple[str, str]] = []
+    for fixture in fixtures:
+        x = float(getattr(fixture, "position_x", None) or 0.0)
+        y = float(getattr(fixture, "position_y", None) or 0.0)
+        z = float(getattr(fixture, "position_z", None) or 0.0)
+        if pillar_holding(touched, x, y, z) is None:
+            continue
+        to_x, to_z, pillar, clear = place_clear_of_pillars(shell, x, y, z)
+        if pillar is None:
+            continue
+        if not clear:
+            stuck.append((_fixture_name(fixture), pillar))
+            continue
+        came_from = {
+            "x": getattr(fixture, "position_x", None), "y": getattr(fixture, "position_y", None),
+            "z": getattr(fixture, "position_z", None), "rotation_y": getattr(fixture, "rotation_y", None),
+        }
+        moves.append({
+            "rig_fixture_id": getattr(fixture, "id", None),
+            "name": _fixture_name(fixture),
+            "from": came_from,
+            "to": {**came_from, "x": to_x, "z": to_z},
+            "clear_of": pillar,
+        })
+    return moves, stuck
+
+
+def standing_notes(moves: Sequence[Dict[str, Any]], stuck: List[Tuple[str, str]]) -> List[str]:
+    """Words for `fixtures_out_of_pillars`: "Pillar 1: 1 fixture standing inside it was slid clear of it: Spot 3."."""
+    moved: Dict[str, List[str]] = {}
+    for move in moves:
+        moved.setdefault(move["clear_of"], []).append(move["name"])
+    return pillar_notes(moved, stuck, stood="standing inside it")
+
+
+def pillar_notes(
+    moved: Dict[str, List[str]], stuck: List[Tuple[str, str]], stood: str = "that would have stood inside it",
+) -> List[str]:
     """Words for what `place_clear_of_pillars` did across a set of fixtures.
 
     `moved` is pillar name to the fixtures slid clear of it; `stuck` is
     (fixture, pillar) for any left inside one with nowhere clear to go.
+    `stood` says how they were in it: about to be, or already (slice 49).
     """
     notes = []
     for pillar, names in moved.items():
@@ -344,7 +413,7 @@ def pillar_notes(moved: Dict[str, List[str]], stuck: List[Tuple[str, str]]) -> L
             continue
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         notes.append(
-            f"{pillar}: {len(names)} fixture{'s' if len(names) != 1 else ''} that would have stood inside it "
+            f"{pillar}: {len(names)} fixture{'s' if len(names) != 1 else ''} {stood} "
             f"{'were' if len(names) != 1 else 'was'} slid clear of it: {shown}."
         )
     for name, pillar in stuck:

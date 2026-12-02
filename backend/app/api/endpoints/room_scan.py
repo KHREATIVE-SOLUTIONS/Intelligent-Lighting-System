@@ -131,8 +131,8 @@ from app.services.room_scan.keep_edits import keep_hand_edits
 from app.services.room_scan.keep_mark import keep_dj_booth
 from app.services.room_scan.mesh import MAX_UPLOAD_BYTES
 from app.services.room_scan.pillars import (
-    KIND as PILLARS, add_pillar, delete_pillar, edit_pillar, keep_hand_pillars, pillar_name, pillar_notes,
-    pillar_words, place_clear_of_pillars,
+    KIND as PILLARS, add_pillar, delete_pillar, edit_pillar, fixtures_out_of_pillars, keep_hand_pillars, pillar_name,
+    pillar_notes, pillar_words, place_clear_of_pillars, standing_notes,
 )
 from app.services.room_scan.outline_edit import (
     corner_points, delete_corner, insert_corner, move_corner, outside_report, outside_words, room_corners, set_outline,
@@ -274,6 +274,17 @@ async def import_room_scan(
     # Slice 45: the pillars a person added, changed or deleted in the room this replaces are kept so.
     shell, pillar_notes = keep_hand_pillars(rig.room_shell, mark.shell)
     moves, move_notes = suggest_positions(rig.fixtures, shell)
+    # Slice 49: a fixture the suggestion does not move (a confirmed or tapped one, say) that stands
+    # inside a pillar of this room is slid clear of it, inside the walls, as a pillar added by hand
+    # slides one. The suggestion already keeps its own moves clear. Worked out here for a preview and
+    # an apply alike, from places nothing else changes, so both say the same; none with move_fixtures
+    # false, which moves nothing. A room with no pillars, or none in the way, gives nothing.
+    suggested_ids = {move.rig_fixture_id for move in moves}
+    slides, slide_stuck = (
+        fixtures_out_of_pillars(shell, [rf for rf in rig.fixtures if rf.id not in suggested_ids])
+        if move_fixtures else ([], [])
+    )
+    slide_notes = standing_notes(slides, slide_stuck)
     unconfirmed = sum(1 for rf in rig.fixtures if is_unconfirmed(rf.tags))
     preview: Dict[str, Any] = {
         "rig_id": rig.id,
@@ -307,6 +318,10 @@ async def import_room_scan(
         "operator_guide": DOC,
         "applied": None,
     }
+    # Said only where a fixture stands inside a pillar of this room, so every other answer is as it was.
+    if slides or slide_stuck:
+        preview["fixtures"]["pillar_slides"] = slides
+        preview["warnings"] = preview["warnings"] + slide_notes
     if not apply:
         # What applying this would do to the DJ booth mark, said only where the stored room has one,
         # so every other preview is what it was. Apply says the same in `applied`.
@@ -347,6 +362,15 @@ async def import_room_scan(
                 entry["rotation_y_after"] = rf.rotation_y
             moved.append(entry)
 
+    # Slice 49: the fixtures standing inside a pillar of this room, slid clear of it. Places only: no
+    # tag is changed (a confirmed fixture stays confirmed). They are not in the scan's undo record:
+    # that undo only ever puts back a template guess (undo.movable), and these are the fixtures the
+    # suggestion does not move. Each is listed, with where it was, in `pillar_slides`.
+    if slides:
+        if locate_running(rig.id):
+            raise HTTPException(status_code=409, detail=LOCATE_RUNNING.format(then="apply the scan"))
+        apply_moves(rig.fixtures, slides)
+
     # Worked out before the room is stored: what was lost that can be put back is kept with it (slice 37).
     hand = edits.report(shell, applied=True) if edits.any else None
     # The entries still open, with the room, so the dialog opened again shows the same buttons. In the
@@ -381,6 +405,10 @@ async def import_room_scan(
                else "No fixture was moved.")
         ),
     }
+    # Said only where a fixture was slid out of a pillar (or left in one), so every other answer is as it was.
+    if slides or slide_stuck:
+        preview["applied"]["pillar_slides"] = slides
+        preview["applied"]["message"] += " " + " ".join(slide_notes)
     # Said only where an edit made by hand was kept, something added by hand kept or replaced, a
     # raised area a person deleted left out, or (slice 35) a name, a trim or a record of a deleted
     # item lost.
@@ -871,9 +899,11 @@ def _store_edit(
 # Pillars (slice 45): the same three routes, through services/room_scan/pillars.py
 # ---------------------------------------------------------------------------
 #
-# A pillar carries nothing and moves nothing: no fixture is looked at, and the
-# answer's `fixtures_moved` is always empty. Each change is one step of the
-# room's Undo, as any other edit is.
+# A pillar carries nothing. Since slice 49 a pillar added, moved or resized
+# slides a fixture standing inside it clear of it (`fixtures_moved`, each with
+# `clear_of`), in the same step of the room's Undo, which puts it back. One
+# with nowhere clear to go is left and named in the message. A deletion moves
+# nothing. Each change is one step of the room's Undo, as any other edit is.
 
 def _pillar_fields(body: ShellItemEdit) -> Dict[str, Any]:
     # Every field, `riser_kind` and the rest included: pillars.py refuses the ones a pillar has not, in a sentence.
@@ -887,6 +917,22 @@ def _pillar_answer(rig: Rig, index: int, shell: Dict[str, Any], **more: Any) -> 
     }
 
 
+def _pillar_slides(rig: Rig, shell: Dict[str, Any], item: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
+    """Slice 49: (the moves for the fixtures standing inside the pillar as it now is, the words for them).
+
+    Each is slid clear of every pillar, inside the walls (pillars.py,
+    `fixtures_out_of_pillars`). Nothing in the way: no moves and the words
+    are " No fixture was moved.", as before this slice.
+    """
+    moves, stuck = fixtures_out_of_pillars(shell, rig.fixtures, [item])
+    notes = standing_notes(moves, stuck)
+    return moves, (" " + " ".join(notes)) if notes else " No fixture was moved."
+
+
+def _pillar_step_label(done: str, moves: List[Dict[str, Any]]) -> str:
+    return f"{done}, with {len(moves)} fixture{'' if len(moves) == 1 else 's'}" if moves else done
+
+
 async def _edit_pillar(db: AsyncSession, rig: Rig, index: int, body: ShellItemPatch) -> Dict[str, Any]:
     before = rig.room_shell
     try:
@@ -894,15 +940,26 @@ async def _edit_pillar(db: AsyncSession, rig: Rig, index: int, body: ShellItemPa
     except ShellEditError as e:
         raise HTTPException(status_code=e.status, detail=e.detail)
     done = pillar_words(before[PILLARS][index], item)
+    moves: List[Dict[str, Any]] = []
+    words = ""
     if done is not None:
+        moves, words = _pillar_slides(rig, shell, item)
+        # The fixtures it slid are part of the same step: one undo takes back the pillar and them.
+        apply_moves(rig.fixtures, moves)
         rig.room_shell = shell
-        rig.room_shell_undo = push_step(rig.room_shell_undo, before, done)
+        rig.room_shell_undo = push_step(
+            rig.room_shell_undo, before, _pillar_step_label(done, moves), fixtures=moves, kind=PILLARS,
+        )
         await db.flush()
-        logger.info("Room shell: rig %s '%s': pillar %d: %s", rig.id, rig.name, index, done)
-    return _pillar_answer(
+        logger.info(
+            "Room shell: rig %s '%s': pillar %d: %s (%d fixtures slid clear)", rig.id, rig.name, index, done, len(moves),
+        )
+    answer = _pillar_answer(
         rig, index, rig.room_shell, item=item, changed=done is not None,
-        message=f"{done}. No fixture was moved." if done is not None else "Nothing was changed.",
+        message=f"{done}.{words}" if done is not None else "Nothing was changed.",
     )
+    answer["fixtures_moved"] = moves
+    return answer
 
 
 async def _delete_pillar(db: AsyncSession, rig: Rig, index: int) -> Dict[str, Any]:
@@ -929,14 +986,23 @@ async def _add_pillar(db: AsyncSession, rig: Rig, body: ShellItemAdd) -> Dict[st
     except ShellEditError as e:
         raise HTTPException(status_code=e.status, detail=e.detail)
     name = pillar_name(item)
+    moves, words = _pillar_slides(rig, shell, item)
+    apply_moves(rig.fixtures, moves)
     rig.room_shell = shell
-    rig.room_shell_undo = push_step(rig.room_shell_undo, before, f"{name} added")
-    await db.flush()
-    logger.info("Room shell: rig %s '%s': pillar %d added (%s)", rig.id, rig.name, index, name)
-    return _pillar_answer(
-        rig, index, shell, item=item,
-        message=f"{name} was added to the stored room as a pillar. No fixture was moved.",
+    rig.room_shell_undo = push_step(
+        rig.room_shell_undo, before, _pillar_step_label(f"{name} added", moves), fixtures=moves, kind=PILLARS,
     )
+    await db.flush()
+    logger.info(
+        "Room shell: rig %s '%s': pillar %d added (%s), %d fixtures slid clear", rig.id, rig.name, index, name,
+        len(moves),
+    )
+    answer = _pillar_answer(
+        rig, index, shell, item=item,
+        message=f"{name} was added to the stored room as a pillar.{words}",
+    )
+    answer["fixtures_moved"] = moves
+    return answer
 
 
 @router.patch("/rigs/{rig_id}/room-shell/{kind}/{index}")
@@ -1139,7 +1205,8 @@ async def add_room_shell_item(
     (`dj_booth` in the answer is its place). No fixture is moved and nothing
     reaches a device. POST .../room-shell/undo takes it out again.
     """
-    rig = await _rig(db, rig_id)
+    # A pillar added slides any fixture standing where it goes (slice 49): those are read with it.
+    rig = await (_rig_with_fixtures if kind == PILLARS else _rig)(db, rig_id)
     _not_during_locate(rig, "add to the room")
     before = rig.room_shell
     if kind == PILLARS:

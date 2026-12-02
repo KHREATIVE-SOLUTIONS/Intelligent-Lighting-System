@@ -74,4 +74,33 @@ describe('Edit Room pillars', () => {
     expect(api.addPillar).toHaveBeenCalledWith(7, { shape: 'box', center_x: -1, center_z: 2, width: 0.6, depth: 0.5 });
     expect(screen.getAllByTestId('room-shell-pillar-row')).toHaveLength(2);
   });
+
+  it('slice 49: a pillar added on a fixture says so and has the rig read again; one on nothing does not', async () => {
+    const added = { name: 'Pillar 2', shape: 'round' as const, center_x: -1, center_z: 2, radius: 0.25, added_by_hand: true };
+    const message = 'Pillar 2 was added to the stored room as a pillar. '
+      + 'Pillar 2: 1 fixture standing inside it was slid clear of it: Spot 1.';
+    api.addPillar.mockResolvedValueOnce({
+      rig_id: 7, kind: 'pillars', index: 1, item: added, room_shell: shell([ROUND, added]), undo,
+      fixtures_moved: [{ rig_fixture_id: 3, name: 'Spot 1', clear_of: 'Pillar 2' }], message,
+    });
+    const moved = vi.fn();
+    render(
+      <RoomShellEditDialog open rigId={7} rigName="Club" shell={shell()} onClose={() => {}} onChanged={() => {}}
+        onFixturesMoved={moved} />,
+    );
+    fireEvent.change(screen.getByLabelText('Pillar Across (m)'), { target: { value: '-1' } });
+    fireEvent.change(screen.getByLabelText('Pillar Depth (m)'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('room-shell-add-pillar'));
+    await flush();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(moved).toHaveBeenCalledTimes(1);
+
+    api.deletePillar.mockResolvedValueOnce({
+      rig_id: 7, kind: 'pillars', index: 0, room_shell: shell([]), undo, fixtures_moved: [],
+      message: 'Pillar 1 was taken out of the stored room. No fixture was moved.',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Pillar 1' }));
+    await flush();
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
 });

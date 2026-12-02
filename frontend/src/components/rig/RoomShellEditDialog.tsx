@@ -356,7 +356,8 @@ export default function RoomShellEditDialog({
 
   const newPillar = readNewPillar(pillarDraft);
 
-  // A pillar moves no fixture, so both answers are only the room and its undo.
+  // Slice 49: a pillar added on a fixture slides it clear; the server's message names it, and the
+  // rig on screen is read again. One where nothing stands moves nothing, as before.
   const pillarCall = async (key: string, call: () => Promise<PillarChanged>, after?: () => void) => {
     setAskDeleteKey(null);
     setError(null);
@@ -367,6 +368,7 @@ export default function RoomShellEditDialog({
       after?.();
       setNotice(result.message);
       onChanged(result.room_shell, result.undo);
+      if (Array.isArray(result.fixtures_moved) && result.fixtures_moved.length > 0) onFixturesMoved?.();
       void refreshOutside();
     } catch (err) {
       setError(errorText(err));

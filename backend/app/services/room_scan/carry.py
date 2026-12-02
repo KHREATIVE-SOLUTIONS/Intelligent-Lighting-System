@@ -824,7 +824,8 @@ def put_back_words(restored: int, skipped: int, kind: Optional[str] = None) -> s
     """One sentence on what an undo did to the fixtures an edit carried. `kind` is the list the edited item was in."""
     if restored == 0 and skipped == 0:
         return "No fixture was moved."
-    was = "stood" if kind == STANDING_KIND else "hung"
+    # A fixture a pillar slid clear of it (slice 49) stood there too.
+    was = "stood" if kind in (STANDING_KIND, "pillars") else "hung"
     parts = [
         f"{_lights(restored)} put back where {'it' if restored == 1 else 'they'} {was} before it."
         if restored else "No fixture was put back."

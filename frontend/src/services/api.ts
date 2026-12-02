@@ -53,7 +53,8 @@ export interface PillarChanged {
   removed?: RoomShellPillar;
   room_shell: RoomShell;
   undo: { available: number; label: string | null };
-  fixtures_moved: never[];
+  /** Slice 49: the fixtures a pillar added or changed slid clear of it, each with `clear_of`; empty for a deletion. */
+  fixtures_moved: Array<{ rig_fixture_id: number; name: string; clear_of: string }>;
   message: string;
 }
 import {
