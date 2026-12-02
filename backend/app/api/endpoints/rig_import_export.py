@@ -76,6 +76,8 @@ async def import_mvr(
                 has_cmy=parsed.get("has_cmy", False),
                 has_color_wheel=parsed.get("has_color_wheel", False),
                 source="gdtf",
+                # D12c: the gobo wheel slot table read from the file's wheels.
+                gobo_wheel=parsed.get("gobo_wheel"),
                 # Travel the GDTF did not declare leaves the column default.
                 **{
                     key: parsed[key]

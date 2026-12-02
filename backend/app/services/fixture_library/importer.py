@@ -52,6 +52,8 @@ def library_fixture(fixture_data: Dict[str, Any]) -> Fixture:
         categories=fixture_data.get("categories"),
         # D9: the lamp the source names; None leaves it to be inferred.
         lamp_type=normalise_lamp(fixture_data.get("lamp_type")),
+        # D12c: a gobo wheel table the source spelled out (a GDTF's wheels).
+        gobo_wheel=fixture_data.get("gobo_wheel"),
     )
     for key in ("pan_range", "tilt_range"):
         if fixture_data.get(key) is not None:

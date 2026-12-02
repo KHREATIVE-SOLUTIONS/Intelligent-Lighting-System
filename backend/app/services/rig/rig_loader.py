@@ -25,6 +25,7 @@ from app.services.dmx.channel_ranges import ChannelRangeValues, resolve_channel_
 from app.services.dmx.fixture_realism import apply_realism
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
 from app.services.effects.selection_order import apply_stored_order
+from app.services.fixture_library.gobo_wheel import resolve_table
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
 
 logger = logging.getLogger(__name__)
@@ -412,6 +413,9 @@ def _build_fixture(
     # D9: the profile's dimmer curve (applied by the output stage) and lamp
     # response (a model for the previs only).
     apply_realism(fixture, profile)
+    # D12c: the gobo wheel slot table the palettes pick slots from.
+    if 'gobo' in channels:
+        fixture.gobo_table = _gobo_table(profile, mode)
     # Which way the body is turned. Without it the engine aims every head as
     # if it faced downstage, and the 3D view - which does turn the body - shows
     # a beam the engine never meant.
@@ -427,6 +431,31 @@ def _build_fixture(
     # apart from "built by a path that predates zones".
     fixture.zone = _fixture_zone(rf, diagnostics)
     return fixture
+
+
+def _gobo_table(profile: FixtureProfile, mode: Optional[FixtureMode]):
+    """D12c: the profile's stored gobo wheel table, else one read from the
+    mode's first gobo channel's named ranges (and its prism's), else None."""
+    gobo_ranges = prism_ranges = None
+    if mode is not None:
+        ordered = sorted(
+            (ch for ch in (mode.channels or []) if ch.channel_number is not None
+             and not getattr(ch, "is_fine", False)),
+            key=lambda ch: int(ch.channel_number),
+        )
+        for ch in ordered:
+            kind = getattr(ch.channel_type, "value", ch.channel_type)
+            if kind == "gobo" and gobo_ranges is None:
+                gobo_ranges = ch.value_ranges or []
+            elif (kind == "prism" and prism_ranges is None
+                  and "rotat" not in str(ch.name or "").lower()):
+                prism_ranges = ch.value_ranges or []
+    try:
+        return resolve_table(getattr(profile, "gobo_wheel", None), gobo_ranges, prism_ranges)
+    except Exception as e:     # a malformed table must not stop a rig loading
+        logger.warning("Ignoring the gobo wheel table of %s %s: %s",
+                       profile.manufacturer, profile.model, e)
+        return None
 
 
 def _fixture_zone(rf: RigFixture, diagnostics: RigLoadDiagnostics) -> Optional[str]:

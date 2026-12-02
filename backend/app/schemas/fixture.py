@@ -105,6 +105,8 @@ class FixtureBase(BaseModel):
     categories: Optional[List[str]] = None
     popularity_score: int = 0
     is_bundled: bool = False
+    # D12c: the gobo wheel slot table (services/fixture_library/gobo_wheel.py).
+    gobo_wheel: Optional[Dict[str, Any]] = None
 
 
 class FixtureCreate(FixtureBase):

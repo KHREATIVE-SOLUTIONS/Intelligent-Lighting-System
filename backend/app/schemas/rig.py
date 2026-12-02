@@ -22,6 +22,8 @@ _FIXTURE_FIELDS = (
     "categories", "popularity_score", "is_bundled",
     # D9: what the profile itself sets, each None for "the lamp's default".
     "dimmer_curve", "lamp_type", "rise_ms", "fall_ms",
+    # D12c: the gobo wheel slot table, None when the profile has none stored.
+    "gobo_wheel",
 )
 _MODE_FIELDS = ("id", "fixture_id", "name", "channel_count", "description")
 _CHANNEL_FIELDS = (

@@ -262,14 +262,30 @@ def choose_scheme(section: str, tier: int, avoid: Iterable[str] = ()) -> ColourS
 # --- gobo / beam palettes -----------------------------------------------------------
 
 # Where a slot sits on a gobo wheel, as the channel's 0-1 value (from
-# gobo_engine.GOBO_SLOTS). The engine has no per-profile slot table, so these
-# are a typical wheel's layout, not a fixture's own: see the limits in the docs.
+# gobo_engine.GOBO_SLOTS). A typical wheel's layout, not a fixture's own: used
+# only for a fixture whose profile has no gobo wheel table (D12c).
 GOBO_SLOTS: Dict[str, float] = {
     "open": 0.0, "dots": 0.12, "star": 0.22, "spiral": 0.32, "breakup_organic": 0.42,
     "lines": 0.52, "grid": 0.62, "circle_breakup": 0.72, "sharp_cone": 0.82, "tight_spot": 0.92,
 }
 # A prism channel's value for "in" (a typical layout: the low range is out).
 PRISM_IN = 0.5
+
+# D12c: the meaning tags (fixture_library.gobo_wheel.TAGS) each palette gobo
+# asks a fixture's own wheel for, most wanted first. A wheel with none of them
+# still shows one of its static slots, never a shake or a scroll.
+GOBO_MEANINGS: Dict[str, Tuple[str, ...]] = {
+    "dots": ("dots", "texture"),
+    "star": ("star", "sharp", "texture"),
+    "spiral": ("spiral", "texture"),
+    "breakup_organic": ("breakup", "texture"),
+    "lines": ("lines", "grid", "texture"),
+    "grid": ("grid", "lines", "texture"),
+    "circle_breakup": ("breakup", "cone", "texture"),
+    "sharp_cone": ("cone", "sharp"),
+    "tight_spot": ("sharp", "cone"),
+}
+_GOBO_ORDER = tuple(GOBO_SLOTS)
 
 
 @dataclass(frozen=True)
@@ -345,11 +361,47 @@ Wheel = Tuple[float, float]           # (gobo value, prism value)
 OPEN_WHEEL: Wheel = (0.0, 0.0)
 
 
-def wheel_for(palette: Optional[BeamPalette], place: int, prism_ok: bool) -> Wheel:
+def table_slot(table: Any, gobo: str, avoid: Optional[int] = None) -> Any:
+    """D12c: the fixture's own static slot for a palette gobo, by meaning, or None for open."""
+    if gobo == "open" or table is None:
+        return None
+    fallback = _GOBO_ORDER.index(gobo) if gobo in _GOBO_ORDER else 0
+    return table.pick(GOBO_MEANINGS.get(gobo, ("texture",)), fallback=fallback, avoid=avoid)
+
+
+def wheel_for(palette: Optional[BeamPalette], place: int, prism_ok: bool, table: Any = None) -> Wheel:
+    """The (gobo, prism) levels a texture fixture's wheel is aimed at.
+
+    Without a table (`gobo_table` on the fixture): the generic values, as in
+    D12b. With one (D12c): the centre of the fixture's own static slot for the
+    gobo's meaning, never a shake or scroll byte; the B gobo avoids the A
+    gobo's slot so neighbours still differ; the prism goes in at the centre of
+    the table's "in" range, and not at all when the table names none. Open is
+    always `OPEN_WHEEL` (the profile home), whatever the table says."""
     if palette is None:
         return OPEN_WHEEL
     gobo = palette.gobo_a if place % 2 == 0 else palette.gobo_b
-    return (GOBO_SLOTS.get(gobo, 0.0), PRISM_IN if (palette.prism and prism_ok) else 0.0)
+    want_prism = palette.prism and prism_ok
+    if table is None:
+        return (GOBO_SLOTS.get(gobo, 0.0), PRISM_IN if want_prism else 0.0)
+    from app.services.fixture_library.gobo_wheel import byte_level
+
+    avoid = None
+    if place % 2 == 1 and palette.gobo_b != palette.gobo_a:
+        first = table_slot(table, palette.gobo_a)
+        avoid = first.index if first is not None else None
+    slot = table_slot(table, gobo, avoid=avoid)
+    gobo_level = byte_level(slot.centre) if slot is not None else 0.0
+    prism_byte = table.prism_byte if want_prism else None
+    return (gobo_level, byte_level(prism_byte) if prism_byte is not None else 0.0)
+
+
+def slot_name(table: Any, level: float) -> Optional[str]:
+    """D12c, for the status: the name of the slot a shown gobo level sits in."""
+    if table is None or level <= 0.0:
+        return None
+    slot = table.slot_at(int(level * 255))
+    return slot.name if slot is not None else None
 
 
 class GoboGate:

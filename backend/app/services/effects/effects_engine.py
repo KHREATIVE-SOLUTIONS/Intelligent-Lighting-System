@@ -3631,7 +3631,9 @@ class EffectsEngine:
             return
         self._beam_palette = palette.name
         by_id = {str(f.id): f for f in all_fixtures}
-        gate.aim({fid: palettes.wheel_for(palette, place, palettes.has_prism(by_id[fid]))
+        # D12c: a fixture with a gobo wheel table gets its own slot by meaning.
+        gate.aim({fid: palettes.wheel_for(palette, place, palettes.has_prism(by_id[fid]),
+                                          getattr(by_id[fid], "gobo_table", None))
                   for place, fid in enumerate(self._gobo_order) if fid in by_id})
 
     def _choose_position_palette(self, change_kind: Optional[str], section: str, tier: int,
@@ -3698,6 +3700,15 @@ class EffectsEngine:
         beam = palettes.BEAMS_BY_NAME.get(self._beam_palette or "")
         position = palettes.POSITIONS_BY_NAME.get(self._position_palette or "")
         gate = self.gobo_gate
+        # D12c: which of the fixtures' own slots the wheels show, in selection order.
+        fixtures = self.fixtures.fixtures
+        tabled = [fid for fid in self._gobo_order
+                  if getattr(fixtures.get(fid), "gobo_table", None) is not None]
+        slots_in_use: List[str] = []
+        for fid in tabled:
+            name = palettes.slot_name(fixtures[fid].gobo_table, gate.shown.get(fid, palettes.OPEN_WHEEL)[0])
+            if name and name not in slots_in_use:
+                slots_in_use.append(name)
         return {
             "settings": settings.as_dict(),
             "defaults": dict(palettes.DEFAULTS),
@@ -3717,6 +3728,8 @@ class EffectsEngine:
                 "waiting": len(gate.waiting()),
                 "changes_dark": gate.changes_dark,
                 "changes_phrase": gate.changes_phrase,
+                "tabled": len(tabled),
+                "slots": slots_in_use if settings.gobo_auto else [],
             },
             "position": {
                 "mode": settings.position,

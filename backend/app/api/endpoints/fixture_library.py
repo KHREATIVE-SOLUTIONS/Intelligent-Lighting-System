@@ -227,6 +227,7 @@ async def sync_bundled_fixtures(db: AsyncSession = Depends(get_db)):
             categories=fixture_data.get("categories"),
             is_bundled=True,
             popularity_score=fixture_data.get("popularity_score", 50),
+            gobo_wheel=fixture_data.get("gobo_wheel"),
         )
         db.add(fixture)
         await db.flush()

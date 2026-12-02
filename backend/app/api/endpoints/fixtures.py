@@ -406,6 +406,8 @@ async def import_gdtf(
         has_cmy=fixture_data.get("has_cmy", False),
         has_color_wheel=fixture_data.get("has_color_wheel", False),
         source="gdtf",
+        # D12c: the gobo wheel slot table read from the file's wheels.
+        gobo_wheel=fixture_data.get("gobo_wheel"),
         **{
             key: fixture_data[key]
             for key in ("pan_range", "tilt_range")

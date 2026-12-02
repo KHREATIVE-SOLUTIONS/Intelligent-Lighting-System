@@ -4,7 +4,7 @@ Manages fixture groups for applying effects (odd/even, left/right, etc.)
 """
 
 from enum import Enum
-from typing import List, Dict, Optional, Callable
+from typing import Any, List, Dict, Optional, Callable
 from dataclasses import dataclass, field
 import math
 
@@ -79,6 +79,12 @@ class Fixture:
     rise_ms: float = 0.0
     fall_ms: float = 0.0
     profile_id: Optional[int] = None
+
+    # D12c: the profile's gobo wheel slot table (fixture_library.gobo_wheel.
+    # GoboWheelTable), or None: the gobo palettes use their generic values.
+    # With a table, a repeated gobo or prism channel (a second wheel or a prism
+    # rotation typed alike) is held at its home rather than mirroring wheel 1.
+    gobo_table: Optional[Any] = None
 
     # Current state
     pan: float = 0.0
@@ -415,6 +421,11 @@ def _render_fixture(fixture: Fixture, master: float = 1.0) -> Dict[str, int]:
                 values[name] = own_range.strobe_byte(strobe)
             elif own_range is not None and base == 'dimmer':
                 values[name] = own_range.dimmer_byte(dimmer)
+            elif base in ('gobo', 'prism') and getattr(fixture, 'gobo_table', None) is not None:
+                # D12c: wheel 1's slot byte means nothing on a second wheel or a
+                # prism rotation typed alike; mirrored, it could shake or spin
+                # them. A fixture without a table mirrors as it always did.
+                values[name] = home(name)
             else:
                 values[name] = home(name) if base in at_home else values[base]
 
