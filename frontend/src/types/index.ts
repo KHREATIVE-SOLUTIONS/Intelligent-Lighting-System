@@ -335,6 +335,17 @@ export interface RigCreate {
   universes?: UniverseConfig[];
 }
 
+/** D9: a profile's dimmer curve and lamp response in force (backend `fixture_realism.py`). */
+export interface FixtureRealismData {
+  dimmer_curve?: string;
+  dimmer_curve_label?: string;
+  lamp_type?: string;
+  lamp_label?: string;
+  rise_ms?: number;
+  fall_ms?: number;
+  instant?: boolean;
+}
+
 // Fixture Types
 export interface Fixture {
   id: number;
@@ -359,6 +370,13 @@ export interface Fixture {
   popularity_score?: number;
   is_bundled?: boolean;
   modes: FixtureMode[];
+  /** D9: what the profile sets; null or absent takes the lamp's default. */
+  dimmer_curve?: string | null;
+  lamp_type?: string | null;
+  rise_ms?: number | null;
+  fall_ms?: number | null;
+  /** D9: the curve and lamp response in force, defaults filled in by the backend. */
+  realism?: FixtureRealismData;
 }
 
 export type FixtureType =

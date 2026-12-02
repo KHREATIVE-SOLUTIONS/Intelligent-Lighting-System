@@ -32,7 +32,8 @@ import { createBeatClock, ingestAnalysis } from './previs/beatClock';
 import type { BeatClock } from './previs/beatClock';
 import { beamMouth, beamTube, createBeamMaterial, shapeBeam } from './previs/beamShape';
 import { buildBeamProfile, buildChannelMap, createBeamState, isPositionUnconfirmed, readBeamState } from './previs/beamState';
-import { followIntensity } from './previs/intensityFollow';
+import { followIntensity, lampResponseOf, splitBeamLight } from './previs/intensityFollow';
+import type { BeamLight } from './previs/intensityFollow';
 import { beamDirection, beamLanding, hangBeam } from './previs/beamThrow';
 import type { BeamRoom, BeamSurface, BeamVector } from './previs/beamThrow';
 import { ClubRoom } from './previs/ClubRoom';
@@ -245,8 +246,11 @@ const Fixture3D = memo(function Fixture3D({
   const [beam] = useState(() => createBeamState());
   const universe = Number(fixture.universe) || 0;
 
-  // Smoothed values to avoid jitter
-  const smoothed = useRef({ intensity: 0, r: 1, g: 1, b: 1 });
+  // What is drawn: the level after the lamp's response, and the hue. `light`
+  // is scratch space for splitting each frame, kept to avoid allocating.
+  const smoothed = useRef({ intensity: 0, r: 1, g: 1, b: 1, light: { level: 0, r: 1, g: 1, b: 1 } as BeamLight });
+  // D9: how this fixture's lamp follows its level, from its profile.
+  const lampResponse = useMemo(() => lampResponseOf(fixture.fixture?.realism), [fixture]);
 
   const FIXED_CONTROL_DT = 1 / 60;
   const MAX_STABLE_DELTA = 1 / 20;
@@ -337,14 +341,17 @@ const Fixture3D = memo(function Fixture3D({
     const strobe = beam.shutter === 'strobe' ? beam.strobeRate : 0;
     const zoom = beam.zoom;
 
-    // Smooth interpolation
+    // D9: the lamp's own response (previs/intensityFollow). An LED takes the
+    // frame exactly as sent, both ways; a tungsten or discharge lamp slews at
+    // its profile's rise and fall times and arrives exactly. Level and hue
+    // are split first, so a fixture dimmed through its colours follows the
+    // same model and its hue snaps instead of easing up from black.
     const s = smoothed.current;
-    const lerp = Math.min(1, stableDelta * 15);
-    // Rises and zero are taken as sent; only falls are eased (previs/intensityFollow).
-    s.intensity = followIntensity(s.intensity, rawDimmer, lerp);
-    s.r += (beam.r - s.r) * lerp;
-    s.g += (beam.g - s.g) * lerp;
-    s.b += (beam.b - s.b) * lerp;
+    const light = splitBeamLight(rawDimmer, beam.r, beam.g, beam.b, beam.colorSource === 'rgb', s.light);
+    s.intensity = followIntensity(s.intensity, light.level, stableDelta, lampResponse);
+    s.r = light.r;
+    s.g = light.g;
+    s.b = light.b;
 
     // Apply strobe effect (rapid intensity modulation)
     let effectiveIntensity = s.intensity;
