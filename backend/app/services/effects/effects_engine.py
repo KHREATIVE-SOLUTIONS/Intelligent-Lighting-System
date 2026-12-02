@@ -1426,6 +1426,10 @@ class EffectsEngine:
         recall = change.recall if change is not None else None
         if change is not None:
             self._busk_density_speed = busking.DENSITY_SPEEDS[change.density]
+        if moves_change and not new_look:
+            # D12: the club style's lean is movement too; a density change takes it.
+            self._rebuild_style_speed = style_speed
+            self._rebuild_style_amp = style_amp
         if moves_change and not new_look and self._mib_may_hold() and self._rebuild_motion_used is not None:
             # D10 for a density change: a lit head keeps its old speed until it is dark.
             for head in look_rig.heads:
