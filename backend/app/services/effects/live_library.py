@@ -203,6 +203,18 @@ class LibraryChooser:
             self._current = pick
         return pick
 
+    def recall(self, name: str) -> Optional[LookPreset]:
+        """D12: put a look back on by name (a returning section's identity).
+
+        Recall is the one time the same look comes back on purpose, so it does
+        not go through the selector, which avoids its last few. None for a name
+        the library does not have; the caller then chooses as usual.
+        """
+        look = _BY_NAME.get(str(name))
+        if look is not None:
+            self._current = look
+        return look
+
 
 def look_named(name: str) -> Optional[LookPreset]:
     return _BY_NAME.get(name)

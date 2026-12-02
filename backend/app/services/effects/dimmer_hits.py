@@ -528,6 +528,9 @@ class HitInput:
     rig: Sequence[Hashable] = ()
     accents: Sequence[Hashable] = ()
     pops: Sequence[Hashable] = ()
+    # D12: False in stage/camera mode. An anticipated drop is then hit on its
+    # downbeat (still confirmed by the audio) with no drain and no blackout.
+    blackout_allowed: bool = True
 
 
 @dataclass
@@ -895,7 +898,10 @@ class SmartHits:
             else:
                 self.plan = None
             return
-        if plan.source != "reactive":
+        if plan.source != "reactive" and not inp.blackout_allowed and plan.phase in ("drain", "black"):
+            self._cancel_plan()  # stage mode came on mid-drain: let it glide back
+            return
+        if plan.source != "reactive" and inp.blackout_allowed:
             drain_beats = min(DRAIN_MAX_BEATS, max(BLACK_BEATS,
                                                    float(math.ceil((window + DRAIN_MARGIN_S) / beat_s - 1e-9))))
             if plan.phase == "watching" and BLACK_BEATS < r <= drain_beats:

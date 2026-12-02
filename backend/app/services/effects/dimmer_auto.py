@@ -203,7 +203,7 @@ def chase_width(size: int, fraction: float) -> int:
 
 
 def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: int = 0,
-               linked: bool = False) -> AutoChoice:
+               linked: bool = False, fast_ok: bool = True, wide_ok: bool = True) -> AutoChoice:
     """The table: which effect layers a section family and energy run.
 
     `size` is the number of fixtures; a chase lights a share of them (a third,
@@ -214,6 +214,12 @@ def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: 
     LINK_MIN_PHASES phases across these fixtures. The build's and the drop's
     chases then roll with it (movement_link): the light is on the head at the
     top of the wave. Their speed stays the table's, as laps of the movement.
+
+    D12 restraint (busking.RestraintBudget) may hold two tools in reserve:
+    `fast_ok` False keeps a build on the 1/2-beat chase (the 1/4-beat chase is
+    the fastest the show has), and `wide_ok` False keeps a loud chorus on the
+    third-of-the-rig chase instead of the half-rig bounce. The drop is never
+    held back: the budget is always open there.
     """
     high = HIGH_BY_FAMILY.get(family, 0.8)
     base = dict(order_mode=order_mode, level=high, floor=0.0, beat_source="audio")
@@ -233,10 +239,12 @@ def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: 
     elif family == "verse":
         main = (wave(2.0), odd_even(), chase(1.0))[tier]
     elif family == "chorus":
-        main = (odd_even(), chase(1.0), chase(1.0, share=0.5, direction="bounce"))[tier]
+        wide = chase(1.0, share=0.5, direction="bounce") if wide_ok else chase(1.0)
+        main = (odd_even(), chase(1.0), wide)[tier]
     elif family == "build":
-        situation = f"build{build_stage}"
-        main = chase(0.5 if build_stage == 0 else 0.25, **({"link": True} if linked else {}))
+        stage = build_stage if fast_ok else 0
+        situation = f"build{stage}"
+        main = chase(0.5 if stage == 0 else 0.25, **({"link": True} if linked else {}))
     else:  # drop
         situation = "drop"
         accent = BumpSettings(effect="beat_bump", downbeat_only=True, decay_ms=420.0, **base)
@@ -316,6 +324,9 @@ class AutoDimmerDirector:
     _rotation: int = 0
     history: List[Landing] = field(default_factory=list)
     linkable: bool = False                # D10: this frame, a linked chase is possible
+    # D12: reserve tools the restraint budget has not opened yet (set by the engine).
+    fast_chase_allowed: bool = True
+    wide_chase_allowed: bool = True
 
     HISTORY_KEEP = 16
 
@@ -374,7 +385,8 @@ class AutoDimmerDirector:
 
     def desired(self, family: str) -> AutoChoice:
         return choice_for(family, self.tier or 0, self.build_stage, self._order_for(family), self.size,
-                          linked=self.linkable)
+                          linked=self.linkable, fast_ok=self.fast_chase_allowed,
+                          wide_ok=self.wide_chase_allowed)
 
     def _update_levels(self, new_bar: bool) -> None:
         """New tier and build stage from the bar just finished (the build's own, once it is on stage)."""
