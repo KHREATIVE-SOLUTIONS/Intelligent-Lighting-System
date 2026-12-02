@@ -562,6 +562,7 @@ async def group_dimmer_status(request: Request):
     status["mix"] = engine.dimmer_mix_status()
     status["move_link"] = engine.move_link_status()
     status["hits"] = engine.smart_hits_status()
+    status["busking"] = engine.busking_status()
     return status
 
 
@@ -729,6 +730,40 @@ async def group_dimmer_move_link_set(body: MoveLinkSettings, request: Request):
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"status": "ok", **status}
+
+
+@router.get("/group-dimmer/busking")
+async def group_dimmer_busking_status(request: Request):
+    """D12, read only: the change governor (last change, hold, energy tier,
+    recalled section looks), the venue style and the restraint budget."""
+    return _engine_for(request).busking_status()
+
+
+class VenueStyleSettings(BaseModel):
+    """D12: club (the default) or stage. "camera" is accepted as stage."""
+    model_config = ConfigDict(extra="forbid")
+    style: str = Field(..., description="club | stage")
+
+
+@router.get("/venue-style")
+async def venue_style_status(request: Request):
+    """D12, read only: the venue style and what it allows (full black, blackouts,
+    shutter FX, the stage fade and key-light floor)."""
+    return _engine_for(request).venue_style.status()
+
+
+@router.post("/venue-style")
+async def venue_style_set(body: VenueStyleSettings, request: Request):
+    """D12: set the venue style. Club allows full black, blackouts before a drop and
+    strobes (if D8 allows them). Stage/camera fades every dimmer, blocks strobes and
+    shutter FX and the show's own blackouts, and keeps a key-light floor. Remembered
+    across restarts. A setting only: nothing fires."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_venue_style(body.style)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status["venue"], "busking": status}
 
 
 @router.post("/group-dimmer/tap")
