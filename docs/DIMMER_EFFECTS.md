@@ -1372,6 +1372,9 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
       neither shutter nor dimmer. Switching to stage stops anything strobing at once.
     - The show makes no blackout of its own. D11 plans no drain and no black, and an anticipated drop is
       still hit on its confirmed downbeat (faded). Switching mid-drain glides back.
+    - The accent governor stands down (it reads the mirror `config.venue_style`), so it makes no accent
+      and no build ramp or pre-accent dip on the audience cap. Measured without this: the dip took the cap,
+      and the key light with it, to 0.04.
     - The **key light** never falls below `STAGE_KEY_FLOOR` (0.3): fixtures assigned to a performer zone
       (`key_lighting`), otherwise the room-facing bed (static washes and pars), otherwise the moving
       washes.
@@ -1403,6 +1406,9 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   - The key-light floor needs a bed, a wash or a key zone; a rig of moving heads alone has none.
   - Stage mode runs on the live (rebuild) renderer only.
   - The restraint time share counts per song, not per night.
+  - **The tier follows the input gain.** It reads raw energy, as D5 does, not the programme-relative level
+    the accent governor uses. A rig fed at a low gain never reaches the high tier, so the snare strobe
+    stays closed outside a drop.
   - A section committed a bar after a phrase change waits up to 2 bars for its look.
 - **Behaviour change without a clock lock.**
   - Before D12, the renderer changed looks every 2 bars on a counter and ignored section changes until the

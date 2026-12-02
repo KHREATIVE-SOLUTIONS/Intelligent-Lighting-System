@@ -165,6 +165,9 @@ class EffectsConfig:
     auto_dimmer_effects: bool = True
     camera_mode: bool = False
     major_change_min_bars: int = 2
+    # D12: a mirror of `EffectsEngine.venue_style` (club | stage), for readers that
+    # only see the config, such as the accent governor. The engine keeps it in step.
+    venue_style: str = "club"
 
 
 @dataclass
@@ -3457,6 +3460,7 @@ class EffectsEngine:
         busking.STAGE_KEY_FLOOR. Club mode touches nothing."""
         dt = 0.0 if self._stage_t is None else max(0.0, min(0.25, now - self._stage_t))
         self._stage_t = now
+        self.config.venue_style = self.venue_style.style
         if not self.venue_style.stage:
             self._stage_prev = {}
             return
@@ -3498,6 +3502,7 @@ class EffectsEngine:
         """D12: club (the default) or stage/camera. Raises ValueError; nothing changes then."""
         before = self.venue_style.style
         after = self.venue_style.set_style(style)
+        self.config.venue_style = after
         if after != before:
             self._stage_prev = {}
             if self.venue_style.stage:

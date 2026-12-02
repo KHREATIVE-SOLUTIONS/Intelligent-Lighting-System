@@ -72,7 +72,7 @@ type, with no per-role priority between, say, blinders and washes.
   clock (`EffectsEngine._rebuild_downbeat_event`), holds it at least `_MIN_HOLD_BARS` (2), and waits at
   most `_BOUNDARY_WAIT_BARS` (1.5) for a line.
 - The renderer starts its phrase grid on the bar the section changed on (`_rebuild_set_section` sets
-  `_phrase_origin_bar`; `_phrase_index` counts 4-bar phrases from it).
+  `_phrase_origin_bar`; `_phrase_index` counts 8-bar phrases from it, `_PHRASE_BARS = 8`).
 - So a section change (the big look change) lands on a bar line that is phrase 0 of the new section, and
   smaller changes inside it wait for phrase lines.
 - D5 does the same for the dimmer layer.
@@ -185,5 +185,9 @@ In order of show impact:
    targets.
 4. **(h) Stage mode on the legacy renderer.** Only the live (rebuild) renderer fades and floors today.
 5. **(f) A per-night component of the budget.** It currently counts per song.
+   **(f) A level-independent tier.** The tier reads the engine's raw energy, which follows the input gain,
+   while the section detector and the accent governor measure against the programme's own level. A rig
+   fed at a low gain never reaches the high tier, so the snare strobe stays closed outside a drop. Key the
+   tier on the programme level if that shows up in a venue.
 6. **(d) 8-bar song-phrase commits** for section changes. Low impact; the bar-line commit was chosen
    deliberately.

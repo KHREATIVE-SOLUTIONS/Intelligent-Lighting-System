@@ -1246,6 +1246,9 @@ class AccentGovernor:
             or policy in ACCENT_OFF_POLICIES
             or bool(getattr(config, "camera_mode", False))
             or venue in ACCENT_OFF_VENUES
+            # D12: the stage/camera venue style. No accent, and no build ramp or
+            # pre-accent dip on the audience cap (the key light would follow it down).
+            or str(getattr(config, "venue_style", "club") or "club").strip().lower() == "stage"
         )
 
         if off:

@@ -281,6 +281,7 @@ async def lifespan(app: FastAPI):
         app.state.effects_engine.strobe_safety.set_tick_hz(settings.DMX_FPS)
         # D12: club (the default) or stage/camera, remembered the same way.
         app.state.effects_engine.venue_style.load(settings.data_dir)
+        app.state.effects_engine.config.venue_style = app.state.effects_engine.venue_style.style
 
         # Connect effects engine to DMX controller
         if app.state.dmx_controller:
