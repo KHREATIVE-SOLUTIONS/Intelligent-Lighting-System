@@ -1448,6 +1448,59 @@ export interface GroupDimmerStatus {
   move_link?: GroupDimmerMoveLinkStatus;
   /** D11: the smart automatic hits. */
   hits?: SmartHitsStatus;
+  /** D12: the change governor, the venue style and the restraint budget. */
+  busking?: BuskingStatus;
+}
+
+export type BuskingChangeKind = 'section' | 'position' | 'colour' | 'density';
+export type BuskingReserveTool = 'blinders' | 'fast_chase' | 'strobe' | 'full_rig';
+
+/** D12: one look change the governor let through. */
+export interface BuskingChange {
+  kind: BuskingChangeKind;
+  bar: number;
+  section: string;
+  ago_s: number;
+  recalled: boolean;
+  reason: string;
+  density: string;
+}
+
+/** D12, read only on the Dashboard. The venue style is set through POST /effects/venue-style. */
+export interface BuskingStatus {
+  governor: {
+    state: 'holding' | 'waiting for a phrase line' | 'idle';
+    min_hold_bars: number;
+    bars_since_change: number | null;
+    last_change: BuskingChange | null;
+    density: string;
+    deferred: number;
+    recalls: number;
+    identities: Record<string, string | null>;
+    history: BuskingChange[];
+    energy_tier: 'calm' | 'mid' | 'high';
+    bar_energy: number | null;
+    clock_locked: boolean;
+  };
+  venue: {
+    style: 'club' | 'stage';
+    styles: string[];
+    default: string;
+    full_black_allowed: boolean;
+    blackouts: boolean;
+    shutter_fx: boolean;
+    fade_s: number;
+    key_floor: number;
+  };
+  restraint: {
+    level: number;
+    open: BuskingReserveTool[];
+    reserved: BuskingReserveTool[];
+    opens_at: Record<BuskingReserveTool, number>;
+    music_s: number;
+    energy_tier: 'calm' | 'mid' | 'high';
+    withheld: Record<BuskingReserveTool, number>;
+  };
 }
 
 export type SmartHitType = 'drop' | 'impact' | 'accent' | 'pop';
