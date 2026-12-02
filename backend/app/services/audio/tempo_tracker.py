@@ -107,6 +107,7 @@ class TempoTracker:
     # sixteenth-note grid under a half-time beat.
     SUBDIVISIONS = {1: 0.6, 2: 1.0, 3: 0.9, 4: 1.0, 6: 0.5, 8: 0.5}
     GRID_STEP = 1.005          # candidate spacing, 0.5%
+    GRID_MARGIN = 1.05         # the grid runs this far past MIN_BPM and MAX_BPM
 
     # Same tempo, for hysteresis and for picking the runner-up.
     SAME_TEMPO_RATIO = 1.04
@@ -118,14 +119,14 @@ class TempoTracker:
     # the tracker publishes from at all), and the long window is consulted only
     # to correct the level, which takes a long, unbroken win.
     RECENT_S = 4.0
-    # Metrical relatives, within `FAMILY_TOLERANCE`. Double and half are the
-    # same pulse counted at another level, never a new tempo. 3:2 and 4:3 are
+    # Metrical relatives. Double and half (`_octave`, at `_same`'s tolerance)
+    # are the same pulse counted at another level, never a new tempo. 3:2 and
+    # 4:3 (within `FAMILY_TOLERANCE`) are
     # what a short window tends to score at slow tempos (2/3 of 90 on a 4 s
     # window, which holds a bar and a half) and what a window holding two
     # tempos scores (2/3 of 174 on the way from 128). A DJ can really move 90
     # to 120, so they are a change, but only one the long window hears for a
     # sustained time. 128 to 174 is 1.36, clear of 4/3.
-    OCTAVE_RATIOS = (2.0, 0.5)
     RATIO_RELATIVES = (1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75)
     FAMILY_TOLERANCE = 0.012
     # Updates in a row the recent window must name one new, unrelated tempo
@@ -192,10 +193,16 @@ class TempoTracker:
             if high is not None:
                 mask &= freqs < high
             self._masks[name] = mask
-        bpm = self.MIN_BPM * np.power(
-            self.GRID_STEP,
-            np.arange(int(math.log(self.MAX_BPM / self.MIN_BPM) / math.log(self.GRID_STEP)) + 1),
-        )
+        # Scored a little past both ends of the range, so every tempo in it is
+        # an interior bin: a best score on the grid's edge is a slope running
+        # off it, not a peak, and is no estimate (see `estimate`).
+        # The bins in the range are exactly those of `MIN_BPM * GRID_STEP**k`;
+        # near-ties between levels (a bare click at 170 reads 85 and 170 within
+        # 1%) are decided by where the bins fall, so they are not moved.
+        step = math.log(self.GRID_STEP)
+        extra = int(math.ceil(math.log(self.GRID_MARGIN) / step))
+        top = int(math.log(self.MAX_BPM / self.MIN_BPM) / step)
+        bpm = self.MIN_BPM * np.power(self.GRID_STEP, np.arange(-extra, top + extra + 1))
         self._cand_bpm = bpm
         self._cand_lag = self.fps * 60.0 / bpm
         self._prior = np.exp(-0.5 * (np.log(bpm / self.PRIOR_BPM) / self.PRIOR_WIDTH) ** 2)
@@ -211,6 +218,7 @@ class TempoTracker:
         self._frames_since_update = 0
         self._candidate: Optional[float] = None
         self._candidate_wins = 0
+        self._candidate_seen = []
         self._level: Optional[float] = None
         self._level_wins = 0
         self._provisional = 0
@@ -377,6 +385,10 @@ class TempoTracker:
         top = float(score[best])
         if top <= 0.0:
             return None, 0.0
+        if best == 0 or best == score.size - 1:
+            # Best at the very edge of the grid: a slope running off it, not a
+            # peak. Under noise this read a steady 150 BPM click as "60.3".
+            return None, 0.0
 
         # Parabolic refinement on the log-spaced grid.
         bpm = float(self._cand_bpm[best])
@@ -386,12 +398,16 @@ class TempoTracker:
             if denom < 0.0:
                 shift = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
                 bpm *= self.GRID_STEP ** shift
+        if not (self.MIN_BPM / 1.01 <= bpm <= self.MAX_BPM * 1.01):
+            return None, 0.0  # a peak in the margin is outside the range counted
 
         # Confidence: how strong the winning score is in absolute terms (a drum
         # kit scores 0.2-0.3, a sustained pad under 0.03), times how far ahead
         # of the best tempo that is not this one it stands.
         ratio = self._cand_bpm / bpm
         distinct = (ratio > self.SAME_TEMPO_RATIO) | (ratio < 1.0 / self.SAME_TEMPO_RATIO)
+        # Rivals only from the range counted, not the grid's margin.
+        distinct &= (self._cand_bpm >= self.MIN_BPM) & (self._cand_bpm <= self.MAX_BPM)
         rival = float(score[distinct].max()) if np.any(distinct) else 0.0
         margin = max(0.0, min(1.0, 2.0 * (top - rival) / top))
         strength = max(0.0, min(1.0, top / self.STRONG_SCORE))
@@ -404,9 +420,16 @@ class TempoTracker:
     def _relative(self, a: float, b: float, ratios) -> bool:
         return any(abs(a / (b * r) - 1.0) < self.FAMILY_TOLERANCE for r in ratios)
 
+    def _prior_at(self, bpm: float) -> float:
+        return math.exp(-0.5 * (math.log(bpm / self.PRIOR_BPM) / self.PRIOR_WIDTH) ** 2)
+
     def _octave(self, a: float, b: float) -> bool:
-        """Whether `a` is the double or half of `b`."""
-        return self._relative(a, b, self.OCTAVE_RATIOS)
+        """Whether `a` is the double or half of `b`, at `_same`'s tolerance.
+
+        Looser than the 3:2 and 4:3 test: nothing else lies near an octave,
+        and a level read a little off (63 for 64) is still the same pulse.
+        """
+        return self._same(a, 2.0 * b) or self._same(a, 0.5 * b)
 
     def _support(self, score: Optional[np.ndarray], bpm: float) -> float:
         """How much a window's `score` hears `bpm` (or its double or half): its
@@ -536,11 +559,17 @@ class TempoTracker:
                 and not self._relative(recent, held, self.RATIO_RELATIVES)):
             if self._candidate is not None and self._same_pulse(recent, self._candidate):
                 self._candidate_wins += 1
+                self._candidate_seen.append((recent, recent_conf))
             else:
                 self._candidate_wins = 1
+                self._candidate_seen = [(recent, recent_conf)]
             self._candidate = recent
             if self._candidate_wins >= self.CHANGE_UPDATES:
-                self.bpm, self.confidence = recent, recent_conf
+                # The readings can be of different levels of the new pulse (128,
+                # then 63 while the old tempo leaves the window): publish the one
+                # best supported, by its confidence and the tempo prior.
+                self.bpm, self.confidence = max(
+                    self._candidate_seen, key=lambda e: e[1] * self._prior_at(e[0]))
                 self._candidate, self._candidate_wins = None, 0
                 self._level, self._level_wins = None, 0
                 self._provisional = self.PROVISIONAL_UPDATES
