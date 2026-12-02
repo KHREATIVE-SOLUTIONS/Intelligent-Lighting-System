@@ -1444,6 +1444,46 @@ export interface GroupDimmerStatus {
   auto?: GroupDimmerAutoStatus;
   /** D7: the layer order, each layer's HTP/LTP and level, group levels, and the masters. */
   mix?: GroupDimmerMixStatus;
+  /** D10: move in black, and dimmer effects linked to the heads' movement. */
+  move_link?: GroupDimmerMoveLinkStatus;
+}
+
+/** D10: one dimmer effect linked to the heads' pan/tilt wave. */
+export interface GroupDimmerLinkedEffect {
+  group: string;
+  effect: string;
+  /** 'linked' follows the movement now; 'holding' runs on at its last phase; 'waiting' has seen none yet. */
+  state: 'linked' | 'holding' | 'waiting' | null;
+  look: string | null;
+  order: string[];
+  /** Where it is in its lap, 0-1. */
+  phase: number | null;
+  lap_beats: number | null;
+}
+
+/** D10, read only on the Dashboard. Set through POST /effects/group-dimmer/move-link. */
+export interface GroupDimmerMoveLinkStatus {
+  mib: {
+    enabled: boolean;
+    max_wait_beats: number;
+    /** Heads waiting for a dark moment before they move. */
+    waiting: number;
+    waiting_fixtures: string[];
+    fading_colour: number;
+    moved_in_black: number;
+    moved_after_wait: number;
+  };
+  link_enabled: boolean;
+  movement: {
+    running: boolean;
+    look: string | null;
+    motion: string | null;
+    cycle_beats: number | null;
+    heads: number;
+    phases: number;
+  };
+  linked: GroupDimmerLinkedEffect[];
+  auto_linked: boolean;
 }
 
 export type GroupDimmerLayerName = 'base' | 'auto' | 'operator' | 'safety';
