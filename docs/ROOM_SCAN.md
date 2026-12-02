@@ -1394,6 +1394,12 @@ person has placed, confirmed or moved since is skipped, never overwritten.
 the record as read-only `room_scan_undo`, which is how the UI knows there is
 something to undo.
 
+Since slice 48 a place to go back to that now stands inside a pillar of the
+stored room is slid clear of it: that entry of `restored_fixtures` (and of the
+GET preview's `restores`) carries `clear_of` with the pillar's name, or
+`inside_pillar` where there was no clear place, and the `message` names it.
+`DELETE .../room-shell?restore_fixtures=true` puts every place back exactly.
+
 ### `PUT /api/rigs/{rig_id}/fixtures/{fixture_id}/position`
 
 What a drag in the 3D view saves through. Body: `position_x`, `position_z` and
@@ -1998,15 +2004,23 @@ was.
 - **The plain fixture routes** (`rigs.py`, `_keep_clear_of_pillars`):
   `PUT .../fixtures/{id}` asks the pillars whenever a position field is sent
   (a name or an address alone does not), and `POST .../fixtures` asks for a
-  new fixture. **Batch-update is left exact on purpose**: the editor's undo
-  and redo write through it and must put back exactly what was.
+  new fixture. A fixture added by a **QR scan** (`POST .../scan`) or an
+  **RDM discovery import** goes in at the middle of the floor, and is slid
+  clear of a pillar standing there (`slide_fixture_clear_of_pillars`).
+  **Batch-update is left exact on purpose**: the editor's undo and redo write
+  through it and must put back exactly what was.
 - **The properties panel** (`FixtureProperties.tsx`, `onPositionSettled`;
   `RigBuilder.tsx`; `pillarPlace2d.ts`, `typedPlaceClearOfPillars`): typing
   saves each keystroke as before, and nothing is moved while a number is being
   written. When X, Y or Z is left, the place is settled by the 2D plan's own
-  rule (`planAllows`); one inside a pillar is slid beside it, saved, and the
-  notice says "Moved clear of Pillar 1.". The server slides the same place
-  on its own, so what is shown and what is stored agree.
+  rule (`planAllows`); one inside a pillar is slid beside it and the notice
+  says "Moved clear of Pillar 1.". The server slides each keystroke's place
+  on its own, by its rule (along X first), and the editor's rule takes the
+  nearest place any way round, so the two can differ; and a keystroke on the
+  way (typing Z = 1.5 sends Z = 1 first) can be slid by the server when the
+  final place is clear. So in a room with pillars, leaving the field always
+  writes the place on screen, and what is shown and what is stored agree. A
+  room with no pillars sends nothing more.
 - **Nothing loads onto a rig that already has a room.** Templates, venue
   import (CSV, MVR, MA2), the MVR import route, the wizard, the patch sheet's
   layout and the demo rig each make a new rig, which has no room and so no
@@ -2021,17 +2035,19 @@ was.
 scanned room and add a round pillar 0.4 m across on centre stage in **Edit
 Room**. In **flash-and-tap**, tap the two ends of a row whose line runs
 through the pillar and accept **Fit row**: the light that would stand in the
-column is beside it, and the note under the plan says so. For the mirror, tap
+column is beside it, and the note under the plan says so once the next light
+comes up (not during the row check). For the mirror, tap
 a row's ends the opposite way to its drawing and accept the mirror offer with
 a pillar where a guess would land. For the trim, put a short pillar (height
 1.5 m) under a row and set the row's height to 1 m. In the **2D layout view**,
 select a fixture and type the pillar's X and Z into the properties panel,
 then click away: it jumps beside the pillar and the notice says "Moved clear
 of Pillar 1.". For the undo, apply a scan, add a pillar where a moved guess
-stood before, and press Undo in the Room Scan dialog: the preview and the
-message name the pillar.
+stood before, and press Undo in the Room Scan dialog: the message after it
+names the pillar. (The dialog does not draw the GET preview's list, so the
+pillar is named there only to an API client.)
 
-- **Tests.** Backend: `tests/integration/test_api_walkthrough_pillars.py` (15:
+- **Tests.** Backend: `tests/integration/test_api_walkthrough_pillars.py` (17:
   a fit slid and named, the session agreeing with what is stored, order and
   tags unchanged; a fit with no room, a room with no pillars key, an empty
   list and a pillar elsewhere byte-identical to before; a mirror sliding two
@@ -2039,21 +2055,26 @@ message name the pillar.
   unrounded places negating X exactly and leaving Z; a trim over and into a
   short pillar; `_PillarSlides` holding a place, sharing when hemmed in, a
   clear place saying nothing; a typed place, a name, batch-update staying
-  exact; a fixture added into a pillar),
+  exact; a fixture added into a pillar, and one a QR scan adds at the middle
+  of the floor; `slide_fixture_clear_of_pillars` on a record with no place
+  yet. The RDM discovery import is covered by that helper only: driving it
+  over HTTP needs discovered devices),
   `tests/unit/test_room_scan_undo_pillars.py` (7: a place slid and named, four
   rooms with nothing in the way exactly as before, over a short pillar,
   nowhere clear) and `tests/integration/test_api_room_scan_undo_pillars.py`
   (2: the preview and the undo agree, taking the room off is exact).
   Frontend: `pillarPlace2d.test.ts` (16, two new: a typed place slid and a
   second settle moving nothing; a clear place, a short pillar, no room and a
-  half-typed number left alone) and `FixturePropertiesSettle.test.tsx` (2:
-  leaving X, Y or Z settles, typing and the name field do not).
+  half-typed number left alone), `FixturePropertiesSettle.test.tsx` (2:
+  leaving X, Y or Z settles, typing and the name field do not) and
+  `RigBuilderTypedPlace.test.tsx` (3: typed into a pillar and left, slid and
+  shown as sent; typed through a pillar to a clear place, the place on screen
+  written; no pillars, nothing more sent).
 - **What was run** (Dec 2 2026, backlog #58). In `backend/`, `pytest -q -k
   "pillar or room or scan or venue or shell or place or identify or patch or
-  truss"`: **2238 passed, 14 skipped** (before the frontend change; the
-  backend did not change after it but for a docstring). In `frontend/`, `npx
-  tsc --noEmit -p .` showed exactly the 13 older errors (the same seven
-  files), and the whole `npx vitest run` passed (**94 files, 1562 tests**),
+  truss"`: **2240 passed, 14 skipped**, at the last change. In `frontend/`,
+  `npx tsc --noEmit -p .` showed exactly the 13 older errors (the same seven
+  files), and the whole `npx vitest run` passed (**95 files, 1565 tests**),
   slice 47's `pillarPlace2d.test.ts` among them, run for the first time.
   `npx vite build` was not run. **Not seen in a browser.**
 
@@ -6787,8 +6808,12 @@ Pixar's USD library from the same rooms (slice 24).
   the other lights in the rig, only the others moved in the same action. The
   properties panel settles a place when its field is left. Where the field
   never loses focus (the panel closed by a key while still typing in it),
-  the server's slide is stored but the plan shows the typed place until the
-  rig is read again.
+  the server's slide of the last keystroke is stored and the plan shows the
+  typed place until the rig is read again. The editor's rule (nearest place
+  any way round) and the server's (along X first) can choose different
+  places for the same spot; the panel writes its own, so they agree, but a
+  place the editor settles (a drag, a typed place) and one the server
+  settles (a tap, a fit) can end on different sides of the same pillar.
 - *Closed by slice 48:* slice 47's frontend tests have been run:
   `pillarPlace2d.test.ts` passed (14, now 16).
 - **The drag has not been tried in a browser.** `FixtureDragLayer.tsx` (pointer

@@ -93,9 +93,10 @@ The check sits in the session's one hold slot, so `/end`, finishing, the
 watchdog and the fixture-test stop endpoints all release it.
 
 **Height.** `POST .../row-height {"height": 7.25}` sets one trim height on
-every fixture of the row being located. It moves nothing on the plan and
-confirms nothing. It only reaches the current row, so set it before answering
-the row's last question.
+every fixture of the row being located. It confirms nothing, and moves nothing
+on the plan unless the new height puts a fixture inside a short or raised
+pillar of the rig's scanned room (see Pillars below). It only reaches the
+current row, so set it before answering the row's last question.
 
 **Mirrored sheets.** The first time a row's two real taps run the opposite way
 across the stage to how the row was drawn, the state carries
@@ -107,6 +108,18 @@ This is not the same operation as the import's `mirror` option. That option
 only swaps which side "SL" and "SR" positions land on; this reflects every
 remaining guess about the centre line, which also reverses each row's address
 order. That is what two taps running the wrong way actually show.
+
+**Pillars** (docs/ROOM_SCAN.md, slices 47 and 48). On a rig with a scanned room
+that has pillars, no step leaves a fixture standing inside one: a tap, a fit, a
+mirror or a new trim height that would put a fixture inside a pillar's
+footprint (grown by 0.15 m, between its base and top) stores it at the nearest
+clear place inside the walls instead, along X at its own depth where it can.
+The state's `pillar_note` names it ("Pillar 1: 1 fixture that would have stood
+inside it was slid clear of it: Spot 3."), and the walkthrough shows it under
+the plan and on the summary. After a fit it shows once the next light comes
+up, not during the row check. Two fixtures slid off one pillar in one step do
+not stack where they can help it. A room without pillars changes nothing:
+every place is stored exactly as before.
 
 ## Safety rules, unchanged from the walkthrough
 
