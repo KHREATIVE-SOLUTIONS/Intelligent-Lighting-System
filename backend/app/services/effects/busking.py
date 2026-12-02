@@ -12,16 +12,18 @@ applies, and every byte still goes through the G2 output stage.
   point: the look's **position** (a new library look: where the heads aim and
   how they move), its **colour**, or its movement **density** (the same look
   at half, normal or double speed, in beat divisions). Never two at once. A
-  change point is a phrase line of the locked clock (every 4 bars from the
-  section's start); without a lock, every `min_hold_bars` bars. After any
+  change point is a phrase line of the locked clock (the renderer's phrase,
+  every 8 bars from the section's start); without a lock, every
+  `min_hold_bars` bars. After any
   change nothing else changes for `min_hold_bars` (2) bars.
 
   A **section change** is the one bigger change: it lands the section's whole
   look identity at once, on the bar the detector committed it on, which is
   phrase 0 of the new section. It also waits out the hold on a locked clock,
   so a phrase change and a section change are never inside 2 bars of each
-  other. Exempt: a **drop** never waits, and without a locked clock (no bar
-  grid) a section change lands at once.
+  other. Exempt: a **drop** never waits; without a locked clock (no bar grid)
+  a section change lands at once; and a section committed in the same bar as
+  a phrase change takes that change point over (one change point, not two).
 
 * **Energy hysteresis** (`EnergyTier`). The mean energy of each whole bar is
   read as a tier, calm, mid or high, with D5's own thresholds
@@ -74,7 +76,6 @@ SECTION = "section"
 POSITION, COLOUR, DENSITY = "position", "colour", "density"
 PRIMARY_CHANGES = (POSITION, COLOUR, DENSITY)
 MIN_HOLD_BARS = 2
-PHRASE_BARS = 4
 
 # Movement density: the look's speed, as a multiple, in beat divisions.
 DENSITY_SPEEDS = (0.5, 1.0, 2.0)
@@ -202,8 +203,15 @@ class ChangeGovernor:
         if self.section is None or self.last is None:
             return self._land(SECTION, section, phrase, bar, now, tier, "first look")
         if section != self.section:
-            if section == "drop" or not locked or not self.held(bar):
-                return self._land(SECTION, section, phrase, bar, now, tier, f"section {section}")
+            # A section committed in the same bar as a phrase-level change (the
+            # detector commits up to an analysis block late) takes that change
+            # point over: it is one change point, not two.
+            supersedes = self.last.kind != SECTION and int(bar) == self.last.bar
+            if section == "drop" or not locked or not self.held(bar) or supersedes:
+                if supersedes and self.history and self.history[-1] is self.last:
+                    self.history.pop()
+                return self._land(SECTION, section, phrase, bar, now, tier,
+                                  f"section {section}" + (", on the phrase line" if supersedes else ""))
             self._defer((section, phrase))
             return None
         if locked:
