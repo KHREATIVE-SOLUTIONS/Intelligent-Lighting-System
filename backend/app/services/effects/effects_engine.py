@@ -193,7 +193,11 @@ def _travel(fixture, attribute: str) -> float:
 # Tempo hypotheses for the onset-envelope comb, spaced 0.6% apart across the
 # range the renderer is willing to run its motion at.
 _CLOCK_MIN_BPM = 60.0
-_CLOCK_MAX_BPM = 190.0
+# Above the fastest tempo the show must hold (200), with room for the comb's
+# peak to have a neighbour on both sides. At 190 a 200 BPM track could only be
+# held at half time, and the clamp at the top made the clock wander 98-103 and
+# step to 190 and back.
+_CLOCK_MAX_BPM = 210.0
 _CLOCK_BIN_RATIO = 1.006
 _CLOCK_CAND_BPM = _CLOCK_MIN_BPM * np.power(
     _CLOCK_BIN_RATIO, np.arange(int(math.log(_CLOCK_MAX_BPM / _CLOCK_MIN_BPM) / math.log(_CLOCK_BIN_RATIO)) + 1)
@@ -237,6 +241,21 @@ _CLOCK_MAX_SLEW = 0.5        # correction may not exceed half the nominal rate,
 _CLOCK_CONF_MIN = 0.08
 _CLOCK_CONF_GOOD = 0.35
 _CLOCK_ACQUIRE_FLOOR = 0.12
+# The clock takes a tempo from the comb only when the comb has a peak: its best
+# score must stand this share above its median. With one onset, or a level that
+# barely moves (a pad, a swell, a flat feed), every bin scores the same and the
+# argmax is the tempo prior's own peak, 124 BPM: a steady 174 BPM feed was
+# "acquired" at 124.9 two seconds in. Measured at acquisition, kicks at 70-200
+# BPM give 0.47-0.70; flat and swelling input 0.00-0.02.
+_CLOCK_ACQUIRE_MIN_CONTRAST = 0.10
+# And the tempo it takes must be a peak of the comb itself, not only of the
+# comb times the prior: a slow swell in level gives a comb that falls away
+# from its lowest bin, and the prior turns that slope into a "best" tempo
+# near 120. The bin must be at least as high as both neighbours and stand
+# this share above the lowest score within `_CLOCK_PEAK_SPAN` (natural log,
+# about 15%) of it. Kicks measure 0.75-0.9 here.
+_CLOCK_PEAK_SPAN = 0.15
+_CLOCK_PEAK_MIN_CONTRAST = 0.25
 _CLOCK_EVIDENCE_S = 2.0
 _CLOCK_CHALLENGE_RATIO = 1.10
 _CLOCK_CHALLENGE_S = 0.20
@@ -259,6 +278,24 @@ _CLOCK_LEVEL_MIN_SHARE = 0.25
 def _clock_relative(a: float, b: float) -> bool:
     """Whether two tempi are metrical levels of one another."""
     return any(abs(math.log(a / (b * r))) < _CLOCK_TEMPO_WIDTH for r in _CLOCK_LEVEL_RATIOS)
+
+
+def _clock_is_peak(score: np.ndarray, index: int) -> bool:
+    """Whether comb bin `index` is on a real peak; see `_CLOCK_PEAK_MIN_CONTRAST`.
+
+    The prior can move the weighted best a bin or so off the comb's own
+    maximum, so the maximum may lie within two bins of `index`. On a slope
+    the highest of those five bins is at their edge, and that is no peak.
+    """
+    lo, hi = max(0, index - 2), min(len(score), index + 3)
+    near = lo + int(np.argmax(score[lo:hi]))
+    if (near == lo and lo > 0) or (near == hi - 1 and hi < len(score)):
+        return False
+    top = float(score[near])
+    if top <= 0.0:
+        return False
+    span = np.abs(_CLOCK_LOG_CAND - _CLOCK_LOG_CAND[near]) < _CLOCK_PEAK_SPAN
+    return (top - float(score[span].min())) >= _CLOCK_PEAK_MIN_CONTRAST * top
 _CLOCK_LOG_GAIN = 40.0
 # Section detection is deliberately level-invariant, so a ballad has the same relative
 # dynamics as a club track and would earn the same accents. Absolute level is what
@@ -2637,6 +2674,11 @@ class EffectsEngine:
 
         score = (np.abs(self._clock_comb) + _CLOCK_HARMONIC * np.abs(self._clock_comb2))
         score = score / self._clock_comb_norm
+        top_score = float(score.max())
+        if top_score <= 0.0 or (top_score - float(np.median(score))) < _CLOCK_ACQUIRE_MIN_CONTRAST * top_score:
+            # Nothing periodic heard: no tempo to take. A locked clock runs on
+            # at the tempo it holds, the phase loop idle with nothing to follow.
+            return
         weight = _CLOCK_PRIOR
         reported = float(bpm)
         tempo_confidence = self._reported_tempo_confidence
@@ -2663,7 +2705,8 @@ class EffectsEngine:
             best = self._beat_clock_level(best, score, reported)
 
         if not self._clock_locked:
-            if self._clock_evidence >= _CLOCK_EVIDENCE_S and score[best] >= _CLOCK_ACQUIRE_FLOOR:
+            if (self._clock_evidence >= _CLOCK_EVIDENCE_S and score[best] >= _CLOCK_ACQUIRE_FLOOR
+                    and _clock_is_peak(score, best)):
                 self._beat_clock_adopt(best, t, snap=True, score=score)
             return
 
@@ -2681,9 +2724,20 @@ class EffectsEngine:
                 and abs(math.log(held_bpm / reported)) >= _CLOCK_LEVEL_MATCH
                 and _clock_relative(reported, held_bpm)):
             corrected = self._beat_clock_level(here, score, reported)
+        # A drum-aware analyser (one that publishes a tempo confidence at all,
+        # even 0 through a break) that still names the tempo the clock holds
+        # has heard no change of tempo, so the comb is not followed away from
+        # it. Its tracker follows a real change within about 4 s, and from then
+        # the comb's challenger is free again. Without this, the first kicks
+        # after a long breakdown, landing on a comb that had decayed to almost
+        # nothing, were adopted at 130 and then 116 for a second on a steady
+        # 174 BPM record.
+        analyser_holds = (tempo_confidence is not None and 40.0 <= reported <= 260.0
+                          and abs(math.log(held_bpm / reported)) < _CLOCK_SAME_TEMPO_LOG)
         if corrected != here:
             challenger = corrected
         elif (not same_tempo_other_level
+              and not analyser_holds
               and abs(math.log(float(_CLOCK_CAND_BPM[best]) / held_bpm)) >= _CLOCK_SAME_TEMPO_LOG
               and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO):
             # A neighbouring bin is the same tempo, not a new one: on a noisy
@@ -2693,6 +2747,8 @@ class EffectsEngine:
             # follows the comb within this range instead.
             challenger = best
         else:
+            challenger = None
+        if challenger is not None and challenger != corrected and not _clock_is_peak(score, challenger):
             challenger = None
         if challenger is not None:
             self._clock_challenge += hop

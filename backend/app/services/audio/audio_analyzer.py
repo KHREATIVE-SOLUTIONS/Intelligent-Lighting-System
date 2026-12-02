@@ -764,8 +764,14 @@ class AudioAnalyzer:
         published whenever it is sure. `current_bpm` itself is left alone: it
         paces this detector's own fallback beats, whose count the engine reads
         the bar line from, and that count is its own contract.
+
+        Once the tracker has published a tempo it stays the published tempo,
+        even while its confidence is low (a breakdown, a fill): falling back
+        to `current_bpm` there put drum and bass's 3/4 (about 130) on the show
+        for as long as the break lasted. `tempo_confidence` still reads 0 then,
+        so nothing takes a metrical level from it.
         """
-        if self._tempo_is_trusted():
+        if self._tempo.bpm is not None:
             return float(self._tempo.bpm)
         return float(self.current_bpm)
 

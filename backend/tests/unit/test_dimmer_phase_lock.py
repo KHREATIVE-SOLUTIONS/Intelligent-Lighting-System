@@ -269,12 +269,15 @@ def test_resets_through_the_real_output_stage_add_no_flash():
 
 
 def test_a_refused_reset_keeps_the_chase_inside_the_stage_limit():
-    # Three fixtures at 1/4 beat and 75 BPM: 0.2 s a step, which fits on its own,
-    # but a reset that relights a fixture early does not, at the effects' limit of
-    # 2 flashes in 1.1 s (live_dimmer's, stricter than this stage's 3).
+    # Three fixtures at 1/4 beat and 140 BPM, fitted to 1/2 beat: 0.21 s a step,
+    # which fits on its own, but a reset that relights a fixture early does not,
+    # at the effects' limit of 2 flashes in 1.1 s (live_dimmer's, stricter than
+    # this stage's 3). This ran at "75 BPM" until task #59, but the flat feed let
+    # the beat clock take the tempo prior's peak (124-143 BPM) two seconds in,
+    # which is what made the step this short. At a true 75 BPM no reset is risky.
     selection = ["rf0", "rf1", "rf2"]
     settings = BumpSettings(effect="chase", speed_beats=0.25, reset="bar")
-    engine, stage, full, peaks, _ = _through_the_stage(3, selection, settings, 75.0, seconds=16.0)
+    engine, stage, full, peaks, _ = _through_the_stage(3, selection, settings, 140.0, seconds=16.0)
     clock = engine.group_dimmers._groups["g"].chase.clock
     assert clock.resets_skipped >= 1
     assert engine.group_dimmers.status()["effects"][0]["resets_skipped_for_flash_limit"] >= 1

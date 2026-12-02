@@ -103,8 +103,43 @@ class TempoTracker:
 
     # Same tempo, for hysteresis and for picking the runner-up.
     SAME_TEMPO_RATIO = 1.04
-    SWITCH_UPDATES = 3
     SMOOTHING = 0.3
+    # Tempo stability. The long window picks the metrical level well but holds
+    # an old tempo for most of its length after a real change, and while it
+    # holds both it can score a blend of them (2/3 of 174 on the way from 128).
+    # So a change is noticed on the last `RECENT_S` alone (the shortest history
+    # the tracker publishes from at all), and the long window is consulted only
+    # to correct the level, which takes a long, unbroken win.
+    RECENT_S = 4.0
+    # Metrical relatives, within `FAMILY_TOLERANCE`. Double and half are the
+    # same pulse counted at another level, never a new tempo. 3:2 and 4:3 are
+    # what a short window tends to score at slow tempos (2/3 of 90 on a 4 s
+    # window, which holds a bar and a half) and what a window holding two
+    # tempos scores (2/3 of 174 on the way from 128). A DJ can really move 90
+    # to 120, so they are a change, but only one the long window hears for a
+    # sustained time. 128 to 174 is 1.36, clear of 4/3.
+    OCTAVE_RATIOS = (2.0, 0.5)
+    RATIO_RELATIVES = (1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75)
+    FAMILY_TOLERANCE = 0.012
+    # Updates in a row the recent window must name one new, unrelated tempo
+    # before it is published: 1 s, so a change is followed in about 3 s.
+    CHANGE_UPDATES = 2
+    # Updates in a row the long window must prefer a 3:2 or 4:3 relative.
+    RATIO_LEVEL_UPDATES = 3
+    # Updates in a row the long window must prefer the double or half before
+    # the level moves: 8 s, the window's own length, so a fill, a break or one
+    # bar of half-time cannot flip it.
+    LEVEL_UPDATES = 16
+    # The recent window is not trusted to name a change while it holds a hole:
+    # a slice this long whose onsets sum to under `HOLE_SHARE` of the median
+    # slice's (a dropped bar, a drum break). One second is at least a beat at
+    # every tempo the tracker counts, so a sparse click is never a hole.
+    HOLE_SLICE_S = 1.0
+    HOLE_SHARE = 0.15
+    # Just after a change the new level was chosen on a window that still held
+    # some of the old tempo. For this many updates, both windows agreeing on
+    # the double or half for `CHANGE_UPDATES` in a row is enough to correct it.
+    PROVISIONAL_UPDATES = 8
     # A winning score this high counts as a fully clear drum pattern.
     STRONG_SCORE = 0.2
     # Below this the estimate is not published at all. Drum material scores
@@ -156,6 +191,10 @@ class TempoTracker:
         self._frames_since_update = 0
         self._candidate: Optional[float] = None
         self._candidate_wins = 0
+        self._level: Optional[float] = None
+        self._level_wins = 0
+        self._provisional = 0
+        self._first: Optional[float] = None
         self.bpm: Optional[float] = None
         self.confidence = 0.0
         self.raw_bpm: Optional[float] = None
@@ -219,17 +258,22 @@ class TempoTracker:
             return np.zeros_like(lags)
         return np.interp(lags, np.arange(r.size), r, right=0.0)
 
-    def _features(self):
-        """Autocorrelation of each band, and of their standardised sum."""
+    def _features(self, window_s: Optional[float] = None):
+        """Autocorrelation of each band, and of their standardised sum.
+
+        Over the whole history, or only its last `window_s` seconds.
+        """
         length = len(self._env["mid"])
         if length < self.MIN_HISTORY_S * self.fps:
             return None
+        if window_s is not None:
+            length = min(length, int(round(window_s * self.fps)))
         # Onsets are one frame wide and a beat is rarely a whole number of
         # frames, so unsmoothed, the autocorrelation at a fractional lag is
         # split between two bins and reads at half strength while a lag that
         # happens to land on a whole frame reads full: three beats then
         # outscore one. A short blur makes the peaks wider than the rounding.
-        bands = {name: np.convolve(np.fromiter(env, dtype=np.float64, count=length),
+        bands = {name: np.convolve(np.asarray(env, dtype=np.float64)[-length:],
                                    self._BLUR, mode="same")
                  for name, env in self._env.items()}
         acf = {name: self._autocorr(env) for name, env in bands.items()}
@@ -300,9 +344,9 @@ class TempoTracker:
         )
         return score, pulse
 
-    def estimate(self) -> Tuple[Optional[float], float]:
-        """Best tempo for the current window, and a 0..1 confidence in it."""
-        acf = self._features()
+    def estimate(self, window_s: Optional[float] = None) -> Tuple[Optional[float], float]:
+        """Best tempo for the current window (or its last `window_s`), and a 0..1 confidence in it."""
+        acf = self._features(window_s)
         if acf is None:
             return None, 0.0
         score, pulse = self._score(acf)
@@ -335,33 +379,140 @@ class TempoTracker:
         ratio = a / b
         return 1.0 / self.SAME_TEMPO_RATIO < ratio < self.SAME_TEMPO_RATIO
 
+    def _relative(self, a: float, b: float, ratios) -> bool:
+        return any(abs(a / (b * r) - 1.0) < self.FAMILY_TOLERANCE for r in ratios)
+
+    def _octave(self, a: float, b: float) -> bool:
+        """Whether `a` is the double or half of `b`."""
+        return self._relative(a, b, self.OCTAVE_RATIOS)
+
+    def _recent_has_hole(self) -> bool:
+        """Whether the recent window holds a stretch with almost no onsets in it.
+
+        Onsets are counted above the window's own floor (its median flux), so
+        a dropped bar under a noise bed, whose flux is as high as anywhere's
+        but has no peaks in it, is still a hole.
+        """
+        slice_frames = int(round(self.HOLE_SLICE_S * self.fps))
+        count = int(round(self.RECENT_S / self.HOLE_SLICE_S))
+        total = None
+        for env in self._env.values():
+            values = np.asarray(env, dtype=np.float64)[-slice_frames * count:]
+            total = values if total is None else total + values
+        if total is None or total.size < slice_frames * count:
+            return True
+        peaks = np.maximum(0.0, total - float(np.median(total)))
+        sums = peaks.reshape(count, slice_frames).sum(axis=1)
+        middle = float(np.median(sums))
+        return middle <= 0.0 or float(sums.min()) < self.HOLE_SHARE * middle
+
+    def _same_pulse(self, a: float, b: float) -> bool:
+        """The same tempo, or its double or half, at `_same`'s looser tolerance."""
+        return self._same(a, b) or self._same(a, 2.0 * b) or self._same(a, 0.5 * b)
+
+    def _keep_recent(self) -> None:
+        """Forget the history before the recent window: it is the old tempo."""
+        keep = int(round(self.RECENT_S * self.fps))
+        for name, env in self._env.items():
+            if len(env) > keep:
+                self._env[name] = deque(list(env)[-keep:], maxlen=env.maxlen)
+
     def _update(self) -> None:
+        """Publish a tempo, and move it only on a sustained, unambiguous change.
+
+        Against the published tempo P:
+
+        - the long window agrees with P: P follows it slowly (`SMOOTHING`);
+        - the recent window, with no hole in it, names a tempo unrelated to P
+          for `CHANGE_UPDATES` in a row: the music changed. That tempo is
+          published and the history before the recent window is dropped, so
+          the long window never scores a blend of the two. While the recent
+          window still holds some of the old tempo it can flicker between the
+          new tempo's levels, so those count as one candidate;
+        - the long window prefers a 3:2 or 4:3 relative of P for
+          `RATIO_LEVEL_UPDATES` in a row: a change between related tempos;
+        - the long window prefers P's double or half: the level is only moved
+          after `LEVEL_UPDATES` unbroken wins, or `CHANGE_UPDATES` with the
+          recent window agreeing in the few seconds after a change.
+
+        Anything else (a fill, a break, a dropped beat) holds P and only lowers
+        its confidence. A held tempo whose confidence has decayed is still
+        the tempo: when the drums come back they are judged against it like
+        any estimate, so they cannot flip its level in one update.
+        """
         bpm, confidence = self.estimate()
         self.raw_bpm, self.raw_confidence = bpm, confidence
+        if self._provisional > 0:
+            self._provisional -= 1
         if bpm is None or confidence < self.MIN_CONFIDENCE:
             # Hold the last tempo, but say how little it is worth now.
             self.confidence *= 0.7
             self._candidate, self._candidate_wins = None, 0
+            self._level, self._level_wins = None, 0
+            self._first = None
             return
 
-        if self.bpm is None or self.confidence < self.MIN_CONFIDENCE:
-            self.bpm, self.confidence = bpm, confidence
+        if self.bpm is None:
+            # The first tempo is published once two estimates in a row agree on
+            # its pulse, and at the level of the later one. The first comes from
+            # the shortest history there is, and on material whose level is
+            # ambiguous (half-time drum and bass) it can name the level the
+            # long window then disagrees with for good, which would be a flip
+            # once `LEVEL_UPDATES` ran out.
+            if self._first is not None and self._same_pulse(bpm, self._first):
+                self.bpm, self.confidence = bpm, confidence
+                self._first = None
+            else:
+                self._first = bpm
             self._candidate, self._candidate_wins = None, 0
+            self._level, self._level_wins = None, 0
             return
 
-        if self._same(bpm, self.bpm):
-            self.bpm += (bpm - self.bpm) * self.SMOOTHING
+        held = self.bpm
+        recent, recent_conf = self.estimate(self.RECENT_S)
+        if recent is not None and (recent_conf < self.MIN_CONFIDENCE or self._recent_has_hole()):
+            recent = None
+
+        # A change to an unrelated tempo, heard on the recent window alone.
+        if (recent is not None and not self._same(recent, held) and not self._octave(recent, held)
+                and not self._relative(recent, held, self.RATIO_RELATIVES)):
+            if self._candidate is not None and self._same_pulse(recent, self._candidate):
+                self._candidate_wins += 1
+            else:
+                self._candidate_wins = 1
+            self._candidate = recent
+            if self._candidate_wins >= self.CHANGE_UPDATES:
+                self.bpm, self.confidence = recent, recent_conf
+                self._candidate, self._candidate_wins = None, 0
+                self._level, self._level_wins = None, 0
+                self._provisional = self.PROVISIONAL_UPDATES
+                self._keep_recent()
+                return
+        else:
+            self._candidate, self._candidate_wins = None, 0
+
+        if self._same(bpm, held):
+            self.bpm += (bpm - held) * self.SMOOTHING
             self.confidence += (confidence - self.confidence) * 0.5
-            self._candidate, self._candidate_wins = None, 0
+            self._level, self._level_wins = None, 0
             return
 
-        if self._candidate is not None and self._same(bpm, self._candidate):
-            self._candidate_wins += 1
-        else:
-            self._candidate, self._candidate_wins = bpm, 1
-        if self._candidate_wins >= self.SWITCH_UPDATES:
-            self.bpm, self.confidence = bpm, confidence
-            self._candidate, self._candidate_wins = None, 0
-        else:
-            # Disagreement is evidence against the published tempo.
-            self.confidence *= 0.85
+        octave = self._octave(bpm, held)
+        if octave or self._relative(bpm, held, self.RATIO_RELATIVES):
+            if self._level is not None and self._same(bpm, self._level):
+                self._level_wins += 1
+            else:
+                self._level, self._level_wins = bpm, 1
+            confirmed = (octave and self._provisional > 0 and recent is not None and self._same(recent, bpm)
+                         and self._level_wins >= self.CHANGE_UPDATES)
+            need = self.LEVEL_UPDATES if octave else self.RATIO_LEVEL_UPDATES
+            if confirmed or self._level_wins >= need:
+                self.bpm, self.confidence = bpm, confidence
+                self._level, self._level_wins = None, 0
+                self._provisional = 0
+            # Another level of the same pulse says nothing against the tempo
+            # itself: confidence is left as it is.
+            return
+        self._level, self._level_wins = None, 0
+        # Disagreement is evidence against the published tempo.
+        self.confidence *= 0.85
