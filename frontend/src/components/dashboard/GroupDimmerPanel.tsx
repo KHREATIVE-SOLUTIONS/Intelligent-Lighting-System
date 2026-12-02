@@ -24,6 +24,7 @@ import {
 import AutoDimmerStatusView, { resetText } from './AutoDimmerStatus';
 import DimmerLayerMixView from './DimmerLayerMix';
 import MoveLinkStatusView from './MoveLinkStatus';
+import SmartHitsStatusView from './SmartHitsStatus';
 
 export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
@@ -229,6 +230,7 @@ export default function GroupDimmerPanel() {
       <AutoDimmerStatusView auto={status?.auto} onToggle={(enabled) => act(groupDimmerApi.setAuto(enabled))} />
       <DimmerLayerMixView mix={status?.mix} />
       <MoveLinkStatusView status={status?.move_link} />
+      <SmartHitsStatusView status={status?.hits} />
       <Box component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="Group" value={chosen} onChange={(e) => setGroup(e.target.value)} sx={{ minWidth: 140 }}>
           {groups.map((name) => (

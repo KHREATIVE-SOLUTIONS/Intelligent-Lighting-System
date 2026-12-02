@@ -1446,6 +1446,51 @@ export interface GroupDimmerStatus {
   mix?: GroupDimmerMixStatus;
   /** D10: move in black, and dimmer effects linked to the heads' movement. */
   move_link?: GroupDimmerMoveLinkStatus;
+  /** D11: the smart automatic hits. */
+  hits?: SmartHitsStatus;
+}
+
+export type SmartHitType = 'drop' | 'impact' | 'accent' | 'pop';
+
+/** D11: one hit the show placed by itself. */
+export interface SmartHitRecord {
+  type: SmartHitType;
+  /** Engine seconds, and how long ago. */
+  time: number;
+  ago_s: number;
+  beat: number | null;
+  at: { bar: number; beat: number } | null;
+  fixtures: string[];
+  fixture_count: number;
+  source: string;
+  /** Drops only: how far after the downbeat it landed. */
+  late_ms: number | null;
+}
+
+/** D11, read only on the Dashboard. Set through POST /effects/group-dimmer/hits. */
+export interface SmartHitsStatus {
+  enabled: boolean;
+  sensitivity: number;
+  engaged: boolean;
+  playing?: boolean;
+  last_hit: SmartHitRecord | null;
+  next_drop: {
+    source: 'predicted' | 'build' | 'reactive';
+    /** watching, then drain and black before the hit. */
+    phase: 'watching' | 'drain' | 'black';
+    confidence: number;
+    beat: number;
+    at: { bar: number; beat: number } | null;
+    in_beats: number;
+    in_s: number;
+  } | null;
+  build: { watching: boolean; anchor_bar: number | null; confidence: number; rise: number; riser: number; roll: number };
+  counts: Record<SmartHitType, number>;
+  debounced: number;
+  skipped_for_flash_limit: number;
+  cancelled_drops: number;
+  history: SmartHitRecord[];
+  accent_order: string[];
 }
 
 /** D10: one dimmer effect linked to the heads' pan/tilt wave. */
