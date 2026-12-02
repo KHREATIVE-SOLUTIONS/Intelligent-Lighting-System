@@ -28,7 +28,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -44,7 +44,7 @@ from app.services.dmx.channel_ranges import (
     FALLBACK_SHUTTER_OPEN, FALLBACK_STROBE_IDLE, resolve_channel_ranges,
 )
 from app.services.fixture_test.fixture_test_service import FixtureTestService
-from app.services.room_scan.pillars import place_clear_of_pillars
+from app.services.room_scan.pillars import pillar_notes, place_clear_of_pillars
 from app.services.venue_import.apply import (
     SOURCE_CONFIRMED,
     SOURCE_ROW_FIT,
@@ -686,6 +686,52 @@ def _claim_step(session: _Session, fixture_id: Optional[int]) -> _Step:
             ),
         )
     return step
+
+
+@dataclass
+class _PillarSlides:
+    """Which lights one walkthrough action slid clear of a pillar (slice 48), and where.
+
+    `ask` is the one way a fit, a mirror or a new trim keeps a light out of
+    the room's pillars: `place_clear_of_pillars`, as a tap does (slice 47).
+    A place already clear comes back as None, so the caller writes exactly
+    what it wrote before; and a slid place is held, so two lights slid off
+    one pillar do not stack on the same edge.
+    """
+    shell: Any
+    allowed: Optional[Any] = None
+    slid: Dict[str, List[str]] = field(default_factory=dict)
+    stuck: List[Tuple[str, str]] = field(default_factory=list)
+    held: List[Tuple[float, float]] = field(default_factory=list)
+
+    def ask(self, name: str, x: float, y: float, z: float) -> Optional[Tuple[float, float]]:
+        def inside(px: float, pz: float) -> bool:
+            return self.allowed is None or self.allowed(px, pz)
+
+        def free(px: float, pz: float) -> bool:
+            return inside(px, pz) and all(
+                abs(px - hx) > PILLAR_HELD_M or abs(pz - hz) > PILLAR_HELD_M for hx, hz in self.held
+            )
+
+        px, pz, pillar, clear = place_clear_of_pillars(self.shell, x, y, z, free)
+        if pillar is not None and not clear:
+            # Hemmed in by lights already slid there: sharing a place beats "nowhere clear".
+            px, pz, pillar, clear = place_clear_of_pillars(self.shell, x, y, z, inside)
+        if pillar is None:
+            return None
+        if not clear:
+            self.stuck.append((name, pillar))
+            return None
+        self.slid.setdefault(pillar, []).append(name)
+        self.held.append((px, pz))
+        return px, pz
+
+    def note(self) -> Optional[str]:
+        return " ".join(pillar_notes(self.slid, self.stuck)) or None
+
+
+# Two lights slid off one pillar closer than this, both ways, would stand on one spot.
+PILLAR_HELD_M = 0.1
 
 
 async def _load_rig(rig_id: int, db: AsyncSession) -> Rig:
@@ -1332,6 +1378,13 @@ async def fit_row(
         between = ordered[1:-1]
         spans = len(ordered) - 1
         rows = await _load_rig_fixtures(rig_id, [step.fixture_id for step in between], db)
+        # Slice 48: a light the line runs through a pillar at is put beside it,
+        # inside the walls and the same limits a tap is held to.
+        limit_x, limit_z = session.stage_width / 2 + 2.0, session.stage_depth / 2 + 2.0
+        pillars = _PillarSlides(
+            (await _load_rig(rig_id, db)).room_shell,
+            lambda px, pz: abs(px) <= limit_x and abs(pz) <= limit_z,
+        )
         placed = []
         for number, step in enumerate(between, start=1):
             rf = rows.get(step.fixture_id)
@@ -1340,12 +1393,18 @@ async def fit_row(
             share = number / spans
             x = round(first.position_x + (last.position_x - first.position_x) * share, 3)
             z = round(first.position_z + (last.position_z - first.position_z) * share, 3)
+            beside = pillars.ask(step.label, x, float(rf.position_y or 0.0), z)
+            if beside is not None:
+                x, z = beside
             # X and Z only. Height is the row's trim, set once on the row.
             rf.position_x, rf.position_z = x, z
             rf.tags = with_position_source(rf.tags, SOURCE_ROW_FIT, confirmed=False)
             placed.append((step, x, z))
         await db.commit()
 
+        # Only said when it moved something: a tap's own note is not wiped by a fit that slid nothing.
+        if pillars.note():
+            session.pillar_note = pillars.note()
         for step, x, z in placed:
             step.position_x, step.position_z = x, z
             step.source, step.unconfirmed = SOURCE_ROW_FIT, True
@@ -1427,11 +1486,25 @@ async def set_row_height(
         mine = session.steps[row.start:row.end]
         height = round(float(body.height), 3)
         rows = await _load_rig_fixtures(rig_id, [step.fixture_id for step in mine], db)
-        for rf in rows.values():
+        # Slice 48: a new trim can bring the row into a short or raised pillar's
+        # height; a light that would then stand inside one is put beside it.
+        pillars = _PillarSlides((await _load_rig(rig_id, db)).room_shell)
+        beside: Dict[int, Tuple[float, float]] = {}
+        for step in mine:
+            rf = rows.get(step.fixture_id)
+            if rf is None:
+                continue
             rf.position_y = height
+            place = pillars.ask(step.label, float(rf.position_x or 0.0), height, float(rf.position_z or 0.0))
+            if place is not None:
+                rf.position_x, rf.position_z = beside[rf.id] = place
         await db.commit()
         for step in mine:
             step.position_y = height
+            if step.fixture_id in beside:
+                step.position_x, step.position_z = beside[step.fixture_id]
+        if pillars.note():
+            session.pillar_note = pillars.note()
         return _session_state(session)
 
 
@@ -1471,12 +1544,26 @@ async def answer_mirror_offer(
             if rf.id not in walked and not rf.is_active
             and is_unconfirmed(rf.tags) and position_source(rf.tags) == SOURCE_TEMPLATE
         ]
+        # Slice 48: a guess mirrored into a pillar is put beside it, inside the walls.
+        pillars = _PillarSlides((await _load_rig(rig_id, db)).room_shell)
+        labels = {step.fixture_id: step.label for step in steps}
+        beside: Dict[int, Tuple[float, float]] = {}
         for rf in moved:
             rf.position_x = -float(rf.position_x or 0.0)
+            place = pillars.ask(
+                labels.get(rf.id) or rf.name or f"Fixture {rf.id}",
+                rf.position_x, float(rf.position_y or 0.0), float(rf.position_z or 0.0),
+            )
+            if place is not None:
+                rf.position_x, rf.position_z = beside[rf.id] = place
         await db.commit()
 
         for step in steps:
             step.position_x = -step.position_x
+            if step.fixture_id in beside:
+                step.position_x, step.position_z = beside[step.fixture_id]
+        if pillars.note():
+            session.pillar_note = pillars.note()
         session.mirrored = True
         return _session_state(session)
 
