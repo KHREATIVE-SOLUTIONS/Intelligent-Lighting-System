@@ -189,6 +189,19 @@ def test_a_curved_faded_chase_names_the_curve_only_when_it_forced_the_fit():
     assert _run(["square"] * 4, chase(fade=0.5, speed_beats=1.0), 128.0)["limited"] == 0
 
 
+@pytest.mark.parametrize("curve", ["s_curve", "square", "linear"])
+def test_a_half_beat_faded_chase_at_174_bpm_holds_its_tempo_and_passes_unslowed(curve):
+    # Task #59. Fed a flat level, the engine's beat clock used to "acquire" its
+    # tempo prior's peak, 124.9 BPM, two seconds in. The fit then went from x1
+    # (S-curve, at 174) to x16 mid-run, and the change cut 33 frames at the
+    # stage (10 on square law; on linear, 114, which was recorded as a D3
+    # limit at 174). The clock now holds the 174 it is given.
+    out = _run([curve] * 4, chase(fade=0.5, speed_beats=0.5), 174.0, seconds=10.0)
+    assert out["limited"] == 0 and out["mismatch"] == 0 and out["dark_lit"] == 0
+    assert out["status"]["flash_limit_multiplier"] == _status(curve, chase(fade=0.5, speed_beats=0.5),
+                                                               174.0)["flash_limit_multiplier"]
+
+
 @pytest.mark.parametrize("curve", ["square", "inverse_square"])
 @pytest.mark.parametrize("n, fade, bpm, speed", [(4, 0.5, 120.0, 0.5), (4, 0.5, 123.0, 0.25),
                                                  (4, 0.5, 99.0, 0.25), (8, 1.0, 111.0, 0.25),
