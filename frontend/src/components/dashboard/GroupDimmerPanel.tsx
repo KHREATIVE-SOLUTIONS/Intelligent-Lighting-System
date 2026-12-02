@@ -68,6 +68,13 @@ export const SPEED_LABELS: Record<string, string> = {
 // Explicit: object keys that look like integers ('1', '2', '4') iterate before '0.25'.
 const SPEED_ORDER = ['0.25', '0.5', '1', '2', '4'];
 const beatsLabel =(beats: number) => SPEED_LABELS[String(beats)] ?? `${beats} beats`;
+// D9b, read only: why a fit slowed the effect. "flash limit", or, when the
+// fixtures' own dimmer curve is what forced it, "flash limit: Square law dimmer".
+export const flashLimitWhy = (curves?: string[] | null): string => {
+  if (!curves || curves.length === 0) return 'flash limit';
+  const names = curves.length === 1 ? curves[0] : `${curves.slice(0, -1).join(', ')} and ${curves[curves.length - 1]}`;
+  return `flash limit: ${names} ${curves.length === 1 ? 'dimmer' : 'dimmers'}`;
+};
 // D6, read only: the chase's or wave's phase reset, and resets the flash limit held back.
 export const phaseParts = (r: GroupDimmerEffect): string[] => {
   const parts: string[] = [];
@@ -204,9 +211,9 @@ export default function GroupDimmerPanel() {
     if ((r.blocks ?? 1) > 1) parts.push(`blocks of ${r.blocks}`);
     if ((r.wings ?? 1) > 1) parts.push(`${r.wings} wings`);
     if ((r.flash_limit_multiplier ?? 1) > 1 && r.cycle_beats_in_use) {
-      parts.push(`cycles every ${beatsLabel(r.cycle_beats_in_use)} (flash limit)`);
+      parts.push(`cycles every ${beatsLabel(r.cycle_beats_in_use)} (${flashLimitWhy(r.flash_limit_curves)})`);
     } else if (r.flash_limit_multiplier === null) {
-      parts.push('held dark: no cycle fits the flash limit');
+      parts.push(`held dark: no cycle fits the ${flashLimitWhy(r.flash_limit_curves)}`);
     }
     parts.push(...phaseParts(r));
     return `, ${parts.join(', ')}`;
@@ -218,9 +225,9 @@ export default function GroupDimmerPanel() {
     if ((r.blocks ?? 1) > 1) parts.push(`blocks of ${r.blocks}`);
     if ((r.wings ?? 1) > 1) parts.push(`${r.wings} wings`);
     if ((r.flash_limit_multiplier ?? 1) > 1 && r.step_beats_in_use) {
-      parts.push(`steps every ${beatsLabel(r.step_beats_in_use)} (flash limit)`);
+      parts.push(`steps every ${beatsLabel(r.step_beats_in_use)} (${flashLimitWhy(r.flash_limit_curves)})`);
     } else if (r.flash_limit_multiplier === null) {
-      parts.push('held dark: no step fits the flash limit');
+      parts.push(`held dark: no step fits the ${flashLimitWhy(r.flash_limit_curves)}`);
     }
     parts.push(...phaseParts(r));
     return `, ${parts.join(', ')}`;

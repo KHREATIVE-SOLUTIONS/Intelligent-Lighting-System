@@ -1395,6 +1395,8 @@ export interface GroupDimmerEffect {
   step?: number | null;
   step_beats_in_use?: number | null;
   flash_limit_multiplier?: number | null;
+  // D9b: the dimmer curves (labels) when they, not the plain flash limit, forced the fit.
+  flash_limit_curves?: string[];
   lit?: string[];
   // wave only (D4). slots, high, low and flash_limit_multiplier are shared with the chase.
   shape?: GroupDimmerShape;

@@ -211,6 +211,31 @@ describe('GroupDimmerPanel', () => {
     expect(names.filter((n) => /\bhit\b|flash|bump now/i.test(n))).toEqual([]);
   });
 
+  it('names the dimmer curve when the curve is what forced the fit (D9b), read only', async () => {
+    status.mockResolvedValue({
+      ...running,
+      effects: [{
+        ...running.effects[0], effect: 'wave', stride_beats: null, shape: 'saw', direction: 'forward',
+        cycle_beats: 1, spread_deg: 360, slots: [['rf7'], ['rf2'], ['rf9']], slot_phase_deg: [0, 120, 240],
+        cycle_beats_in_use: 8, flash_limit_multiplier: 8, flash_limit_curves: ['Square law'],
+        reset: 'none', first_step_beat: null,
+      }],
+    });
+    render(<GroupDimmerPanel />);
+    const active = await screen.findByTestId('group-dimmer-active');
+    expect(active.textContent).toContain('cycles every 8 beats (flash limit: Square law dimmer)');
+    const names = screen.getAllByRole('button').map((b) => b.textContent ?? '');
+    expect(names.filter((n) => /curve/i.test(n))).toEqual([]);  // no new manual control
+  });
+
+  it('words the curve note for one curve, several, or none', async () => {
+    const { flashLimitWhy } = await import('../components/dashboard/GroupDimmerPanel');
+    expect(flashLimitWhy(undefined)).toBe('flash limit');
+    expect(flashLimitWhy([])).toBe('flash limit');
+    expect(flashLimitWhy(['S-curve'])).toBe('flash limit: S-curve dimmer');
+    expect(flashLimitWhy(['Square law', 'S-curve'])).toBe('flash limit: Square law and S-curve dimmers');
+  });
+
   it('tags each fixture of a running odd/even with its side, in selection order', async () => {
     status.mockResolvedValue({
       ...running,
