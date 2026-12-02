@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services.venue_import.apply import position_source
 
+from .pillars import pillar_notes, place_clear_of_pillars
 from .suggest import TAG_SCAN_HINT, movable
 
 # Two positions closer than this are the same position: stored values are
@@ -139,14 +140,20 @@ class Restore:
     # and the `rotation_y` it then goes back to (which may be none at all).
     turn_back: bool = False
     rotation_y: Optional[float] = None
+    # Slice 48: the pillar its old place now stands inside, and whether it was slid clear of it.
+    pillar: Optional[str] = None
+    clear: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        answer = {
             "rig_fixture_id": self.fixture.id,
             "name": self.name,
             "from": _point(self.from_position),
             "to": _point(self.to_position),
         }
+        if self.pillar is not None:
+            answer["clear_of" if self.clear else "inside_pillar"] = self.pillar
+        return answer
 
 
 @dataclass
@@ -195,8 +202,17 @@ def _still_turned(fixture: Any, entry: Dict[str, Any]) -> bool:
     return abs(here - float(after)) <= SAME_TURN_DEG
 
 
-def plan_undo(fixtures: Sequence[Any], record: Optional[Dict[str, Any]]) -> UndoPlan:
-    """What an undo would put back, and what it would leave alone and why."""
+def plan_undo(
+    fixtures: Sequence[Any], record: Optional[Dict[str, Any]], shell: Optional[Dict[str, Any]] = None,
+) -> UndoPlan:
+    """What an undo would put back, and what it would leave alone and why.
+
+    With the rig's stored room as `shell` (slice 48), a place to go back to
+    that now stands inside one of its pillars (one added since, or read by
+    the very scan being undone) is slid clear of it, as every other way of
+    placing a fixture is, and the restore names the pillar. Without one (the
+    room is being taken off the rig) every place is put back exactly.
+    """
     plan = UndoPlan()
     by_id = {getattr(f, "id", None): f for f in fixtures}
     for entry in (record or {}).get("moves") or []:
@@ -225,6 +241,10 @@ def plan_undo(fixtures: Sequence[Any], record: Optional[Dict[str, Any]]) -> Undo
         if not _same_place(here, went_to):
             skip("it was moved since the scan")
             continue
+        pillar, clear = None, True
+        if shell is not None:
+            x, z, pillar, clear = place_clear_of_pillars(shell, *came_from)
+            came_from = (x, came_from[1], z)
         plan.restores.append(Restore(
             fixture=fixture,
             name=name,
@@ -233,8 +253,24 @@ def plan_undo(fixtures: Sequence[Any], record: Optional[Dict[str, Any]]) -> Undo
             tags=_tags_restored(fixture, entry.get("tags_before") or []),
             turn_back=_still_turned(fixture, entry),
             rotation_y=entry.get(ROTATION_BEFORE),
+            pillar=pillar,
+            clear=clear,
         ))
     return plan
+
+
+def pillar_words(plan: UndoPlan) -> List[str]:
+    """What the pillars did to an undo (slice 48), in the words every placing path uses."""
+    moved: Dict[str, List[str]] = {}
+    stuck: List[Tuple[str, str]] = []
+    for item in plan.restores:
+        if item.pillar is None:
+            continue
+        if item.clear:
+            moved.setdefault(item.pillar, []).append(item.name)
+        else:
+            stuck.append((item.name, item.pillar))
+    return pillar_notes(moved, stuck)
 
 
 def restore(plan: UndoPlan) -> int:

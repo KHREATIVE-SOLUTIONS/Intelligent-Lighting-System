@@ -138,7 +138,9 @@ from app.services.room_scan.outline_edit import (
     corner_points, delete_corner, insert_corner, move_corner, outside_report, outside_words, room_corners, set_outline,
 )
 from app.services.room_scan.suggest import TAG_SCAN_HINT, turned_rotation
-from app.services.room_scan.undo import plan_undo, record_moves, restore, undo_count, undo_message
+from app.services.room_scan.undo import (
+    pillar_words as undo_pillar_words, plan_undo, record_moves, restore, undo_count, undo_message,
+)
 from app.services.venue_import.apply import SOURCE_TEMPLATE, is_unconfirmed, with_position_source
 
 logger = logging.getLogger(__name__)
@@ -415,9 +417,13 @@ async def import_room_scan(
     return preview
 
 
-def _undo_moves(rig: Rig) -> Dict[str, Any]:
-    """Put back what the rig's undo record says a scan moved, and spend the record."""
-    plan = plan_undo(rig.fixtures, rig.room_scan_undo)
+def _undo_moves(rig: Rig, keep_clear_of_pillars: bool = True) -> Dict[str, Any]:
+    """Put back what the rig's undo record says a scan moved, and spend the record.
+
+    A place to go back to inside a pillar of the stored room is slid clear of
+    it (slice 48), unless the room is on its way off the rig.
+    """
+    plan = plan_undo(rig.fixtures, rig.room_scan_undo, rig.room_shell if keep_clear_of_pillars else None)
     if plan.restores and locate_running(rig.id):
         raise HTTPException(status_code=409, detail=LOCATE_RUNNING.format(then="undo the room scan moves"))
     restored = [item.to_dict() for item in plan.restores]
@@ -431,7 +437,7 @@ def _undo_moves(rig: Rig) -> Dict[str, Any]:
         "skipped": len(plan.skipped),
         "restored_fixtures": restored,
         "skipped_fixtures": plan.skipped,
-        "message": undo_message(len(restored), len(plan.skipped)),
+        "message": " ".join([undo_message(len(restored), len(plan.skipped)), *undo_pillar_words(plan)]),
     }
 
 
@@ -439,7 +445,7 @@ def _undo_moves(rig: Rig) -> Dict[str, Any]:
 async def preview_room_scan_undo(rig_id: int, db: AsyncSession = Depends(get_db)):
     """What undoing the room scan's moves would put back and leave alone. Writes nothing."""
     rig = await _rig_with_fixtures(db, rig_id)
-    plan = plan_undo(rig.fixtures, rig.room_scan_undo)
+    plan = plan_undo(rig.fixtures, rig.room_scan_undo, rig.room_shell)
     record = rig.room_scan_undo or {}
     return {
         "rig_id": rig.id,
@@ -484,7 +490,8 @@ async def remove_room_shell(
     had = rig.room_shell is not None
     answer: Dict[str, Any] = {"rig_id": rig.id, "removed": had}
     if restore_fixtures:
-        undone = _undo_moves(rig)
+        # The room is going, and its pillars with it: every place is put back exactly.
+        undone = _undo_moves(rig, keep_clear_of_pillars=False)
         answer.update({
             "fixtures_restored": undone["restored"],
             "fixtures_skipped": undone["skipped"],
