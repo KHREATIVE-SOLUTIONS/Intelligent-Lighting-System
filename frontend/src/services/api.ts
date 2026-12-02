@@ -1531,7 +1531,7 @@ export interface GroupDimmerMoveLinkStatus {
   auto_linked: boolean;
 }
 
-export type GroupDimmerLayerName = 'base' | 'auto' | 'operator' | 'safety';
+export type GroupDimmerLayerName = 'base' | 'auto' | 'hits' | 'operator' | 'safety';
 
 export interface GroupDimmerMixLayer {
   layer: GroupDimmerLayerName;
@@ -1541,6 +1541,8 @@ export interface GroupDimmerMixLayer {
   level: number;
   target: number;
   configurable: boolean;
+  /** D11: the hits layer is always HTP; only its level can be set. */
+  mode_fixed?: boolean;
   blackout?: boolean;
 }
 

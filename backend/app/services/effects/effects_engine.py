@@ -3334,7 +3334,11 @@ class EffectsEngine:
             # A hit that cannot be worked out is no hit; a drain lets go.
             logger.exception("Smart hits failed on this frame")
             hits.release()
-            hit_frame = None
+            try:
+                # A blackout that was up glides back; it does not snap up in one frame.
+                hit_frame = hits.release_frame(now)
+            except Exception:
+                hit_frame = None
         hit_levels = hit_frame.levels if hit_frame else {}
         hit_ceilings = hit_frame.ceilings if hit_frame else {}
         if operator or auto_levels or hit_levels or hit_ceilings:

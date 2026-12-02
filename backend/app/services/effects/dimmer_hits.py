@@ -248,13 +248,11 @@ class FlashLedger:
         self.lanes: Dict[Hashable, _Lane] = {}
         self.rig = _Lane()
         self.last_t: Optional[float] = None
-        self._fresh = True
 
     def clear(self) -> None:
         self.lanes.clear()
         self.rig = _Lane()
         self.last_t = None
-        self._fresh = True
 
     def observe(self, now: float, levels: Mapping[Hashable, float]) -> None:
         now = float(now)
@@ -265,20 +263,16 @@ class FlashLedger:
         for fid, level in levels.items():
             lane = self.lanes.get(fid)
             if lane is None:
+                # From dark, as the stage's own history starts: a rig coming up
+                # is a flash to the stage, so it is one here too.
                 lane = self.lanes[fid] = _Lane()
-                lane.last = float(level)
             lane.push(now, float(level))
             total += float(level)
         if len(self.lanes) > len(levels) * 2 + 16:
             # Fixtures that left the rig.
             for fid in [f for f in self.lanes if f not in levels]:
                 del self.lanes[fid]
-        rig_level = total / len(levels) if levels else 0.0
-        if not self.rig.levels and not self.rig.flashes and self.rig.open_until < 0.0 and self._fresh:
-            # The first frame seen is where the rig is, not a rise from 0.
-            self.rig.last = rig_level
-        self._fresh = False
-        self.rig.push(now, rig_level)
+        self.rig.push(now, total / len(levels) if levels else 0.0)
 
     def last(self, fid: Hashable) -> float:
         lane = self.lanes.get(fid)
@@ -579,6 +573,8 @@ class DropPlan:
     # is the detector's own drop, so it already has). The build's level and
     # low end, measured before the target, are what the drop has to beat.
     confirmed: bool = False
+    # The detector named the drop for this plan: its target is no longer re-read.
+    source_hold: bool = False
     ref_energy: float = 0.0
     ref_bass: float = 0.0
     ref_t: Optional[float] = None
@@ -614,6 +610,7 @@ class SmartHits:
         self._accent_slot = 0
         self._accent_key: Optional[Tuple] = None
         self.last_hit: Optional[HitRecord] = None
+        self.last_drop: Optional[HitRecord] = None
         self.history: Deque[HitRecord] = deque(maxlen=12)
         self.counts: Dict[str, int] = {kind: 0 for kind in HIT_TYPES}
         self.debounced = 0
@@ -839,9 +836,19 @@ class SmartHits:
 
         if section in CALM_SECTIONS and self.plan is not None and self.plan.source != "reactive":
             self._cancel_plan()
+        if self.plan is not None and self.plan.source == "reactive" and section != "drop":
+            self.plan = None  # the detector took its drop back before the downbeat
 
+        # The detector names the drop while one is planned within reach: it agrees.
+        # Keep the plan (the build watch forgets the build on a drop, so the
+        # candidate is about to vanish) and let it fire on its downbeat.
+        held = self.plan
+        if section == "drop" and held is not None and held.source != "reactive" \
+                and -LATE_FIRE_BEATS <= held.target_beat - beats <= DRAIN_MAX_BEATS:
+            held.confirmed = True
+            held.source_hold = True
         # A drop the detector names without warning: the next downbeat.
-        if section == "drop" and self._last_section != "drop" and not recent_drop \
+        elif section == "drop" and self._last_section != "drop" and not recent_drop \
                 and (self.plan is None or self.plan.phase == "watching"):
             into_bar = (beats - inp.bar_offset) % 4.0
             target = beats - into_bar if into_bar <= REACTIVE_GRACE_BEATS else beats - into_bar + 4.0
@@ -849,7 +856,9 @@ class SmartHits:
                                  fixtures=rig, confirmed=True)
 
         plan = self.plan
-        if plan is None or plan.source != "reactive":
+        if plan is not None and plan.source_hold:
+            pass  # confirmed by the detector: its target stands
+        elif plan is None or plan.source != "reactive":
             candidate = None if recent_drop else self._candidate(inp)
             if candidate is None:
                 if plan is not None:
@@ -1032,6 +1041,8 @@ class SmartHits:
                            beat=float(inp.beats) if beat is None and inp.beats is not None else beat,
                            fixtures=tuple(fixtures), source=source, late_ms=late_ms)
         self.last_hit = record
+        if kind == DROP:
+            self.last_drop = record
         self.history.append(record)
         self.counts[kind] = self.counts.get(kind, 0) + 1
 
@@ -1071,6 +1082,7 @@ class SmartHits:
             "sensitivity": round(self.settings.sensitivity, 3),
             "engaged": bool(self.engaged and self.settings.enabled),
             "last_hit": record(self.last_hit) if self.last_hit is not None else None,
+            "last_drop": record(self.last_drop) if self.last_drop is not None else None,
             "next_drop": next_drop,
             "build": {
                 "watching": self.build.anchor is not None,
