@@ -15,6 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from app.models.fixture import FixtureType, ChannelType
+from app.services.dmx.fixture_realism import lamp_from_text
 
 logger = logging.getLogger(__name__)
 
@@ -970,6 +971,9 @@ def convert_ofl_to_internal(
         "source_id": f"{manufacturer_key}/{fixture_key}",
         "categories": [c.lower().replace(" ", "_") for c in categories],
         "modes": modes,
+        # D9: the bulb OFL names ("LED", "Halogen", "MSD Platinum 5R"), read
+        # as a lamp; None when it names none we know.
+        "lamp_type": lamp_from_text((physical.get("bulb") or {}).get("type")),
     }
 
     pan_range = _axis_travel(channels, "Pan")

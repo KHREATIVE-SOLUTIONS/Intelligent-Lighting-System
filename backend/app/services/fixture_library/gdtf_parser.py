@@ -15,6 +15,7 @@ from typing import Dict, Any, List, Optional
 from xml.etree import ElementTree
 
 from app.models.fixture import FixtureType, ChannelType
+from app.services.dmx.fixture_realism import lamp_from_text
 from app.services.fixture_library.xml_safety import parse_xml
 
 logger = logging.getLogger(__name__)
@@ -344,6 +345,15 @@ def _claim_slot(slots: Dict[int, Dict[str, Any]], mode_name: str, slot: int, row
     slots[slot] = row
 
 
+def _lamp_type(fixture_type_el: ElementTree.Element) -> Optional[str]:
+    """D9: the first lamp a Beam geometry's LampType names, or None."""
+    for beam in fixture_type_el.iter("Beam"):
+        lamp = lamp_from_text(beam.get("LampType"))
+        if lamp:
+            return lamp
+    return None
+
+
 def _physical_span(ch_el: ElementTree.Element, attribute: str, wanted: ChannelType) -> Optional[float]:
     """Widest plausible physical travel declared by this channel, in degrees."""
     positional = POSITION_ATTRIBUTES[wanted]
@@ -561,6 +571,9 @@ def parse_gdtf(file_content: bytes) -> Dict[str, Any]:
         "short_name": fixture_type_el.get("ShortName", ""),
         "long_name": fixture_type_el.get("LongName", ""),
         "description": fixture_type_el.get("Description", ""),
+        # D9: the lamp its Beam geometry names (LampType: LED, Discharge,
+        # Tungsten, Halogen), None when it names none we know.
+        "lamp_type": _lamp_type(fixture_type_el),
     }
 
     # Travel the file does not declare is left to the profile default rather than

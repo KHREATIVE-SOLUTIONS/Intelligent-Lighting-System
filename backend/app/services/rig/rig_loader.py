@@ -22,6 +22,7 @@ from app.models.fixture import (
 )
 from app.models.rig import Rig, RigFixture
 from app.services.dmx.channel_ranges import ChannelRangeValues, resolve_channel_ranges
+from app.services.dmx.fixture_realism import apply_realism
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
 from app.services.effects.selection_order import apply_stored_order
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
@@ -408,6 +409,9 @@ def _build_fixture(
     fixture.channel_limits = limits
     fixture.channel_defaults = defaults
     fixture.range_values = ranges
+    # D9: the profile's dimmer curve (applied by the output stage) and lamp
+    # response (a model for the previs only).
+    apply_realism(fixture, profile)
     # Which way the body is turned. Without it the engine aims every head as
     # if it faced downstage, and the 3D view - which does turn the body - shows
     # a beam the engine never meant.

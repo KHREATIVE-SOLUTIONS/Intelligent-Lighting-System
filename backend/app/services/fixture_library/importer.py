@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.fixture import ChannelType, Fixture, FixtureChannel, FixtureMode, FixtureType
+from app.services.dmx.fixture_realism import normalise_lamp
 from app.services.fixture_library.ofl_client import OFLClient, convert_ofl_to_internal
 from app.services.fixture_library.ofl_snapshot import OFLSnapshot, get_snapshot
 
@@ -49,6 +50,8 @@ def library_fixture(fixture_data: Dict[str, Any]) -> Fixture:
         source=fixture_data.get("source"),
         source_id=fixture_data.get("source_id"),
         categories=fixture_data.get("categories"),
+        # D9: the lamp the source names; None leaves it to be inferred.
+        lamp_type=normalise_lamp(fixture_data.get("lamp_type")),
     )
     for key in ("pan_range", "tilt_range"):
         if fixture_data.get(key) is not None:

@@ -136,9 +136,31 @@ class FixtureResponse(FixtureBase):
     created_at: datetime
     updated_at: datetime
     modes: List[FixtureModeResponse] = []
+    # D9: what the profile sets; None takes the lamp's default
+    # (GET /api/fixtures/{id}/realism has the values in force).
+    dimmer_curve: Optional[str] = None
+    lamp_type: Optional[str] = None
+    rise_ms: Optional[float] = None
+    fall_ms: Optional[float] = None
 
     class Config:
         from_attributes = True
+
+
+class FixtureRealismUpdate(BaseModel):
+    """D9: set a profile's dimmer curve and lamp response.
+
+    Only the fields sent change. Sending null puts that one back to the
+    lamp's default. Values are checked against
+    `services/dmx/fixture_realism.py`; anything else is a 422.
+    """
+    dimmer_curve: Optional[str] = None
+    lamp_type: Optional[str] = None
+    rise_ms: Optional[float] = Field(default=None, ge=0, le=5000)
+    fall_ms: Optional[float] = Field(default=None, ge=0, le=5000)
+
+    class Config:
+        extra = "forbid"
 
 
 class FixtureListResponse(BaseModel):
