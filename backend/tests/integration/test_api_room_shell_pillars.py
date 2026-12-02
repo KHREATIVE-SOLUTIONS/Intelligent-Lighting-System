@@ -8,7 +8,8 @@ column in it stores the pillar and names it in the assumptions, and a scan
 applied again keeps the pillars a person set.
 
 What has to hold: each change is stored in the database row, is one undo step
-and moves no fixture; one outside the walls, or with sizes out of range, is
+and, where no fixture stands in the pillar, moves none (slice 49 slides one
+that does: test_api_pillar_edit_slides.py); one outside the walls, or with sizes out of range, is
 refused and writes nothing; `shape` is refused for every other kind; and a wall
 moved in past a pillar lists it as outside.
 """

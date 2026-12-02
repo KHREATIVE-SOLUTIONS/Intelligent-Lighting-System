@@ -981,7 +981,8 @@ export default function RoomShellEditDialog({
             <Typography variant="subtitle2">Pillars</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
               Columns standing in the room. Each reaches from the floor to the ceiling and must stand
-              inside the walls. A pillar never moves a fixture. Undo takes back an add or a delete.
+              inside the walls. A fixture standing where a pillar is added is slid clear of it. Undo
+              takes back an add or a delete, and puts back any fixture it slid.
             </Typography>
             {(shell?.pillars ?? []).map((pillar, index) => (
               <Box

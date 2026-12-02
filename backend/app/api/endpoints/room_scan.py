@@ -1204,6 +1204,10 @@ async def add_room_shell_item(
     `is_dj_booth` true is the DJ's booth, and the mark comes off any other
     (`dj_booth` in the answer is its place). No fixture is moved and nothing
     reaches a device. POST .../room-shell/undo takes it out again.
+
+    `kind` `pillars` adds a pillar (slice 45): one added where a fixture
+    stands slides that fixture clear of it (slice 49, `fixtures_moved`), in
+    the same undo step.
     """
     # A pillar added slides any fixture standing where it goes (slice 49): those are read with it.
     rig = await (_rig_with_fixtures if kind == PILLARS else _rig)(db, rig_id)

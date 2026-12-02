@@ -81,6 +81,11 @@ export interface RoomScanPreview {
     unconfirmed: number;
     would_move: number;
     moves: RoomScanMove[];
+    /**
+     * Slice 49: the fixtures the suggestion does not move that stand inside a pillar of this room,
+     * and where applying would slide each. Only there when there is one.
+     */
+    pillar_slides?: Array<{ rig_fixture_id: number; name: string; clear_of: string }>;
   };
   operator_guide: string;
   /**

@@ -2009,7 +2009,16 @@ past the pillars, and a wide wash is no longer cut whole at a thin column.
     does not move (a confirmed or tapped one) that stands in one of the new
     room's pillars, its tags untouched; the preview says so first
     (`fixtures.pillar_slides`, a line in `warnings`) and the apply the same
-    (`applied.pillar_slides`, the message). See "Which fixtures move".
+    (`applied.pillar_slides`, the message). See "Which fixtures move". **No
+    undo puts these back**: they are not in the scan's undo record (which
+    only ever restores a template guess), and taking the room off leaves
+    them where they were slid; `pillar_slides[].from` is the only record of
+    where they stood. The Room Scan dialog sends the fixtures along when the
+    preview lists a slide even if the suggestion moves nothing, so the apply
+    does what the preview warned of.
+  - **A PATCH that changes anything** (a name alone included) asks the
+    pillar as it then is, so it also slides a fixture that was already
+    standing inside it from before this slice.
   - **A pillar where nothing stands is answered and stored exactly as
     before** ("... No fixture was moved.", `fixtures_moved` empty, the same
     undo label), and so is a scan of a room with no pillar in anybody's way.
@@ -2044,18 +2053,28 @@ past the pillars, and a wide wash is no longer cut whole at a thin column.
   for a view cut somewhere). Worked out once per stored room, never in the
   frame loop, from the stored room alone, and shown whether or not the
   switch is on. A room with no pillars, or no booth or stage, shows nothing.
-  **No new control.**
+  **No new control.** The app has no panel called the room panel; the line
+  sits with the 3D view's room controls. Its floor is the stored room's own
+  (its outline, or its box centred on the origin), as the crowd's is.
 - **A wide wash past a thin column** (`beamThrow.ts`, `beamLanding`'s
   `halfAngle`; `RigVisualizer.tsx`): where the beam's middle meets a column
   and the beam is wider than the column there (its cone, three.js's spot
   angle from the middle to the edge, at that distance against the column's
-  radius or a box's narrower half), 8 rays round its edge are asked too.
-  When at least half meet no pillar, the column takes only a slice out of
+  radius or a box's narrower half), 16 more rays across it are asked: 8 on
+  a ring at half its cone and 8 at its edge, turned half a step so none runs
+  straight along an upright column. When no more than a quarter of all 17
+  (the middle included) meet a pillar, the column takes only a slice out of
   the beam, which then goes on whole to the floor, ceiling or wall and is
-  not counted as blocked. Allocation-free (module scratch). A beam no wider
-  than the column where it meets it, and any caller that gives no width, is
-  cut exactly as before. The landing is worked out again when the zoom
-  changes the cone. Still one mesh per beam: the slice the column takes out
+  not counted as blocked. In practice a beam must be about five times the
+  column's width there to go on: against slice 46's column (0.4 m across, 4
+  m away) every beam the view draws is still cut, a spot-like one up to half
+  zoom (6 to 12 degrees) and every other at any zoom, and only a spot zoomed
+  near fully out (15 to 18 degrees, 2 to 2.5 m wide there) goes on.
+  (A first rule, half of 8 edge rays, let ordinary spots through and was
+  replaced before this slice ended.) Allocation-free (module scratch). A
+  beam no wider than the column where it meets it, or mostly stopped by it,
+  and any caller that gives no width, is cut exactly as before. The landing
+  is worked out again when the zoom changes the cone. Still one mesh per beam: the slice the column takes out
   of a wide wash is not drawn (that needs the beam's edges cut in the
   shader), so a wash is either cut whole at the column or not cut at all.
 - **No DMX or output stage change, no new dependency, no migration.**
@@ -2094,18 +2113,20 @@ pillars"; zoom it narrow and it ends on the column again.
   `crowdSightline.test.tsx` (6: nothing to say; a column in front of the
   booth and a wider one; a short one and one in a corner; the stage; the
   words; the line shown beside the switch and no new control),
-  `beamWashPillar.test.ts` (5: no width as before; narrow, or wide on a
-  wider column, exactly as before; a wide wash past a thin column; edges
-  stopped too; a short column), and `RoomShellPillarDialog.test.tsx` (3,
-  one new: a pillar added on a fixture shows the server's words and reads
-  the rig again, a deletion does not).
+  `beamWashPillar.test.ts` (6: no width as before; narrow, or wide on a
+  wider column, exactly as before; the view's own cones still cut at slice
+  46's column; a wide wash past a thin column; edges stopped too; a short
+  column), `RoomScanDialogPillarSlides.test.tsx` (2: a scan with only a
+  slide sends the fixtures along and shows the words; one with nothing
+  sends none, as before) and `RoomShellPillarDialog.test.tsx` (3, one new:
+  a pillar added on a fixture shows the server's words and reads the rig
+  again, a deletion does not).
 - **What was run** (Dec 2 2026, backlog #58). In `backend/`, `pytest -q -p
   no:cacheprovider -k "pillar or room or scan or venue or shell or place or
   identify or patch or truss or camera or crowd"`: **2252 passed, 14
-  skipped**, after the backend change (nothing in `backend/` changed after
-  it). In `frontend/`, `npx tsc --noEmit -p .` showed exactly the 13 older
-  errors (the same seven files), and the whole `npx vitest run` passed
-  (**98 files, 1583 tests**) at the last change. `npx vite build` was not
+  skipped**, at the last change. In `frontend/`, `npx tsc --noEmit -p .`
+  showed exactly the 13 older errors (the same seven files), and the whole
+  `npx vitest run` passed (**99 files, 1586 tests**) at the last change. `npx vite build` was not
   run. **Not seen in a browser**: a fixture slid by a pillar added in Edit
   Room, a camera moved off a pillar, the crowd line, and a wash past a
   column.

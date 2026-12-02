@@ -16,18 +16,29 @@ import type { DrawnPillar } from './pillars';
 /** Used by `beamLanding` when the caller does not ask which pillar it met. */
 const LANDING_PILLAR = createPillarHit();
 
-/** Rays asked round the edge of a beam wider than the column its middle meets (slice 49). */
-export const EDGE_SAMPLES = 8;
-// Scratch for the edge rays: nothing is allocated in the frame loop.
+/**
+ * Rays asked across a beam wider than the column its middle meets (slice 49):
+ * `BEAM_RING_SAMPLES` on each of two rings, at half the cone and at its edge,
+ * turned half a step so none runs straight along an upright column, and the
+ * middle, which the column stops.
+ */
+export const BEAM_RING_SAMPLES = 8;
+const BEAM_RINGS = [0.5, 1] as const;
+/** The beam goes on past the column when no more than this share of the rays is stopped. */
+export const BEAM_PAST_WHEN_STOPPED_AT_MOST = 0.25;
+// Scratch for the rays: nothing is allocated in the frame loop.
 const EDGE_HIT = createPillarHit();
 const EDGE: BeamVector = { x: 0, y: 0, z: 0 };
 
 /**
- * Whether at least half the rays round the edge of a beam whose middle met
- * `hit.pillar` meet no pillar before `roomReach`. False, with nothing
- * asked, when the beam is no wider than the column where it meets it.
+ * Whether most of a beam whose middle met `hit.pillar` gets past the pillars:
+ * no more than a quarter of the rays across it (the middle and two rings)
+ * meet one before `roomReach`. False, with nothing asked, when the beam is no
+ * wider than the column where it meets it. A spot a few times the column's
+ * width is still mostly stopped, and is cut as before; only a beam several
+ * times wider than the column goes on.
  */
-function edgesGetPast(
+function mostOfBeamGetsPast(
   x: number, y: number, z: number, direction: BeamVector, roomReach: number,
   pillars: readonly DrawnPillar[] | null | undefined, hit: PillarHit, halfAngle: number,
 ): boolean {
@@ -59,20 +70,29 @@ function edgesGetPast(
   const vx = dy * uz - dz * uy;
   const vy = dz * ux - dx * uz;
   const vz = dx * uy - dy * ux;
-  const along = Math.cos(halfAngle);
-  const out = Math.sin(halfAngle);
-  let past = 0;
-  for (let k = 0; k < EDGE_SAMPLES; k += 1) {
-    const turn = (2 * Math.PI * k) / EDGE_SAMPLES;
-    const c = Math.cos(turn) * out;
-    const s = Math.sin(turn) * out;
-    EDGE.x = dx * along + ux * c + vx * s;
-    EDGE.y = dy * along + uy * c + vy * s;
-    EDGE.z = dz * along + uz * c + vz * s;
-    firstPillarHit(x, y, z, EDGE, roomReach / along, pillars, EDGE_HIT);
-    if (!EDGE_HIT.pillar) past += 1;
+  const total = 1 + BEAM_RINGS.length * BEAM_RING_SAMPLES;
+  const mostStopped = Math.floor(total * BEAM_PAST_WHEN_STOPPED_AT_MOST);
+  // The middle is stopped: that is how we got here.
+  let stopped = 1;
+  for (let r = 0; r < BEAM_RINGS.length; r += 1) {
+    const angle = halfAngle * BEAM_RINGS[r];
+    const along = Math.cos(angle);
+    const out = Math.sin(angle);
+    for (let k = 0; k < BEAM_RING_SAMPLES; k += 1) {
+      const turn = (2 * Math.PI * (k + 0.5)) / BEAM_RING_SAMPLES;
+      const c = Math.cos(turn) * out;
+      const s = Math.sin(turn) * out;
+      EDGE.x = dx * along + ux * c + vx * s;
+      EDGE.y = dy * along + uy * c + vy * s;
+      EDGE.z = dz * along + uz * c + vz * s;
+      firstPillarHit(x, y, z, EDGE, roomReach / along, pillars, EDGE_HIT);
+      if (EDGE_HIT.pillar) {
+        stopped += 1;
+        if (stopped > mostStopped) return false;
+      }
+    }
   }
-  return past * 2 >= EDGE_SAMPLES;
+  return true;
 }
 
 /** Nothing is lit from closer than this, and a range must never be zero. */
@@ -339,11 +359,12 @@ function surfaceUnder(
  *
  * Slice 49: `halfAngle` (radians, from the middle of the beam to its edge;
  * 0 asks the middle alone, as before) lets a wide wash past a thin column.
- * Where the beam is wider than the column at the place they meet, rays at
- * its edge are asked too (`EDGE_SAMPLES` round it); when at least half of
- * them meet no pillar, the column takes only a slice out of the beam, and
- * the beam goes on whole to the floor, ceiling or wall. A beam no wider than
- * the column where it meets it is cut there exactly as before.
+ * Where the beam is wider than the column at the place they meet, 16 more
+ * rays across it are asked (two rings round the middle); when no more than
+ * a quarter of all 17 are stopped, the column takes only a slice out of the
+ * beam, and the beam goes on whole to the floor, ceiling or wall. A beam no
+ * wider than the column where it meets it, or mostly stopped by it (a spot
+ * a few times the column's width), is cut there exactly as before.
  */
 export function beamLanding(
   x: number,
@@ -373,7 +394,7 @@ export function beamLanding(
   const hit = pillarHit ?? LANDING_PILLAR;
   const roomReach = reach;
   reach = firstPillarHit(x, y, z, direction, reach, room.pillars, hit);
-  if (hit.pillar && halfAngle > 0 && edgesGetPast(x, y, z, direction, roomReach, room.pillars, hit, halfAngle)) {
+  if (hit.pillar && halfAngle > 0 && mostOfBeamGetsPast(x, y, z, direction, roomReach, room.pillars, hit, halfAngle)) {
     // A wash wider than the column: it goes on to the room, and no pillar is said to stop it.
     reach = firstPillarHit(x, y, z, direction, roomReach, null, hit);
   }

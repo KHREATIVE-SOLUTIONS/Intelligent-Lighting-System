@@ -206,7 +206,12 @@ export default function RoomScanDialog({
     setError(null);
     setBusy('apply');
     try {
-      const result = await roomScanApi.apply(rigId, file, options, moveFixtures && preview.fixtures.would_move > 0);
+      // Slice 49: fixtures standing in a pillar of the new room are slid with the moves, so a scan
+      // with only those to move still sends the fixtures along.
+      const slides = preview.fixtures.pillar_slides?.length ?? 0;
+      const result = await roomScanApi.apply(
+        rigId, file, options, moveFixtures && (preview.fixtures.would_move > 0 || slides > 0),
+      );
       if (requestRef.current !== request) {
         // The dialog moved on, but the rig was still written.
         onChanged();
