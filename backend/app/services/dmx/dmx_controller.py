@@ -418,6 +418,11 @@ class DMXController:
         sock.sendto(packet, (self.target_ip, self.config.port))
 
     FINAL_BLACKOUT_REPEATS = 3
+
+    # The strobe test pattern: 0.1 s on, a flash every 0.35 s (2.9 a second),
+    # under the show's three-flashes-a-second limit with room for timer jitter.
+    STROBE_PATTERN_ON_S = 0.1
+    STROBE_PATTERN_PERIOD_S = 0.35
     RELEASE_FRAMES = 3
 
     def release_universe(self, universe: int) -> None:
@@ -951,12 +956,23 @@ class DMXController:
 
         It used to flash every channel at 10 Hz, inside the photosensitive range,
         bypassing the strobe cap the engine keeps for a venue crowd.
+
+        Each flash starts a whole period after the one before by
+        `time.perf_counter`, never by summed sleeps: asyncio wakes a sleep up
+        to one tick of its clock early (about 16 ms on Windows), and two early
+        sleeps a period let a fourth flash into a second.
         """
+        next_on = time.perf_counter()
         while True:
+            while True:
+                wait = next_on - time.perf_counter()
+                if wait <= 0.0:
+                    break
+                await asyncio.sleep(wait)
+            next_on = time.perf_counter() + self.STROBE_PATTERN_PERIOD_S
             self.universes[universe].data = [255] * 512
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(self.STROBE_PATTERN_ON_S)
             self.universes[universe].data = [0] * 512
-            await asyncio.sleep(0.24)
 
     async def _fade_pattern(self, universe: int):
         """Fade up/down pattern."""
