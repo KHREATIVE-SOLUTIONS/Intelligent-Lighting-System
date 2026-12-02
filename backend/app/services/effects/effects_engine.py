@@ -256,6 +256,11 @@ _CLOCK_ACQUIRE_MIN_CONTRAST = 0.10
 # about 15%) of it. Kicks measure 0.75-0.9 here.
 _CLOCK_PEAK_SPAN = 0.15
 _CLOCK_PEAK_MIN_CONTRAST = 0.25
+# The comb is weak while its onset mass is under this share of its peak over
+# the last half minute or so (`_CLOCK_NORM_PEAK_TAU_S`): it has decayed through
+# a breakdown and the beats are only coming back.
+_CLOCK_WEAK_COMB = 0.3
+_CLOCK_NORM_PEAK_TAU_S = 30.0
 _CLOCK_EVIDENCE_S = 2.0
 _CLOCK_CHALLENGE_RATIO = 1.10
 _CLOCK_CHALLENGE_S = 0.20
@@ -578,6 +583,7 @@ class EffectsEngine:
         self._clock_comb = np.zeros(len(_CLOCK_CAND_F), dtype=np.complex128)
         self._clock_comb2 = np.zeros(len(_CLOCK_CAND_F), dtype=np.complex128)
         self._clock_comb_norm = 1e-9
+        self._clock_norm_peak = 1e-9
         self._clock_zp = 0j
         self._clock_zp_norm = 1e-9
         self._clock_bar_offset = 0
@@ -2590,6 +2596,7 @@ class EffectsEngine:
         self._clock_comb[:] = 0.0
         self._clock_comb2[:] = 0.0
         self._clock_comb_norm = 1e-9
+        self._clock_norm_peak = 1e-9
         self._clock_zp = 0j
         self._clock_zp_norm = 1e-9
         self._clock_locked = False
@@ -2660,6 +2667,8 @@ class EffectsEngine:
             phi = -2.0 * math.pi * (self._clock_beats + lead / self._clock_period)
             self._clock_zp += onset * complex(math.cos(phi), math.sin(phi))
             self._clock_zp_norm += onset
+        self._clock_norm_peak = max(self._clock_norm_peak * math.exp(-hop / _CLOCK_NORM_PEAK_TAU_S),
+                                    self._clock_comb_norm)
 
         if level > 1e-4:
             self._clock_evidence = min(30.0, self._clock_evidence + hop)
@@ -2724,15 +2733,17 @@ class EffectsEngine:
                 and abs(math.log(held_bpm / reported)) >= _CLOCK_LEVEL_MATCH
                 and _clock_relative(reported, held_bpm)):
             corrected = self._beat_clock_level(here, score, reported)
-        # A drum-aware analyser (one that publishes a tempo confidence at all,
-        # even 0 through a break) that still names the tempo the clock holds
-        # has heard no change of tempo, so the comb is not followed away from
-        # it. Its tracker follows a real change within about 4 s, and from then
-        # the comb's challenger is free again. Without this, the first kicks
-        # after a long breakdown, landing on a comb that had decayed to almost
+        # While the comb is weak (its onsets decayed below `_CLOCK_WEAK_COMB` of
+        # their recent peak: the first kicks after a long breakdown), a
+        # drum-aware analyser (one that publishes a tempo confidence at all,
+        # even 0 through a break) still naming the held tempo keeps the clock
+        # there. Those first kicks, on a comb that had decayed to almost
         # nothing, were adopted at 130 and then 116 for a second on a steady
-        # 174 BPM record.
+        # 174 BPM record. A full comb is not held back: it re-locks a real
+        # change of tempo in well under the 2 s D6 allows, long before the
+        # analyser's tracker follows it.
         analyser_holds = (tempo_confidence is not None and 40.0 <= reported <= 260.0
+                          and self._clock_comb_norm < _CLOCK_WEAK_COMB * self._clock_norm_peak
                           and abs(math.log(held_bpm / reported)) < _CLOCK_SAME_TEMPO_LOG)
         if corrected != here:
             challenger = corrected
