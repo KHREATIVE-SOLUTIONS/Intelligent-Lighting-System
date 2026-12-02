@@ -40,6 +40,7 @@ from .decision_engine import (
 from .lfo_engine import LFOEngine
 from . import live_dimmer
 from . import dimmer_auto, dimmer_mix, group_dimmer
+from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import strobe_drive_channel
 from .selection_order import group_selection
@@ -699,6 +700,18 @@ class EffectsEngine:
         # Where each head was last sent, so the next frame can only ask for a
         # move a fixture can make. Keyed by fixture id.
         self._rebuild_head_pos: Dict[str, Tuple[float, float]] = {}
+        # D10: move in black for the look engine's changes (move_in_black),
+        # with the link switch; the movement as last rendered, for a linked
+        # dimmer chase or wave (movement_link); and when it was last seen.
+        self.move_in_black = move_in_black.MoveInBlack()
+        self._rebuild_motion_used: Optional[live_looks.SectionMotion] = None
+        self._rebuild_speed_used: float = 1.0
+        self._rebuild_amp_used: float = 1.0
+        self._rebuild_section_used: Optional[str] = None
+        self._movement_wave: Optional[movement_link.MovementWave] = None
+        self._movement_wave_cache: Optional[Tuple] = None
+        self._movement_wave_t: Optional[float] = None
+        self._movement_wave_beats: Optional[float] = None
         # Bar zero is a real bar on the locked clock, so the hold has to start
         # before any bar the clock can report.
         self._rebuild_pattern_hold_until_bar: int = -(10 ** 9)
@@ -1399,6 +1412,19 @@ class EffectsEngine:
                 style_movements=style_look["patterns"] if style_look else None,
             )
             movement, look_speed, look_amp = live_library.movement_of(look)
+            # D10: every head already showing a look keeps it until it is dark
+            # (or the wait runs out); the first look of a show has nothing to keep.
+            if self._mib_may_hold() and self._rebuild_motion_used is not None:
+                for head in look_rig.heads:
+                    if head.fid in self._rebuild_head_pos:
+                        self.move_in_black.hold(head.fid, move_in_black.HeldLook(
+                            pattern=self._rebuild_look_movement, motion=self._rebuild_motion_used,
+                            speed=self._rebuild_speed_used, amp=self._rebuild_amp_used,
+                            colour=(self._rebuild_base_color.r, self._rebuild_base_color.g,
+                                    self._rebuild_base_color.b),
+                            section=self._rebuild_section_used or section,
+                            since_beats=beats, since_time=float(self.time),
+                        ))
             self._rebuild_active_pattern = look.name if look is not None else movement
             self._rebuild_look_movement = movement
             self._rebuild_style_speed = style_speed
@@ -1435,6 +1461,26 @@ class EffectsEngine:
                 max_pan_deg_per_s=live_moves.MAX_PAN_DEG_PER_S,
                 max_tilt_deg_per_s=live_moves.MAX_TILT_DEG_PER_S,
             )
+        move_speed = self._rebuild_style_speed * self._rebuild_look_speed * self._rebuild_speed_fit
+        move_amp = self._rebuild_style_amp * self._rebuild_look_amp
+        mib = self.move_in_black
+        if mib.held and not self._mib_may_hold():
+            mib.release_all()
+        # D10: the heads' movement as the link reads it. Not live while any
+        # head is still waiting to move in black: the heads are then on two waves.
+        wave_key = (pattern, look_rig.heads, motion, round(move_speed, 9))
+        if wave_key != self._movement_wave_cache:
+            self._movement_wave_cache = wave_key
+            wave = movement_link.wave_of(pattern, look_rig.heads, motion, move_speed)
+            self._movement_wave = wave if wave is not None else None
+        self._movement_wave_t = float(self.time) if self._movement_wave is not None else None
+        if self._movement_wave is not None:
+            self._movement_wave_beats = beats
+        held_section = self._rebuild_section_used or section
+        self._rebuild_motion_used = motion
+        self._rebuild_speed_used = move_speed
+        self._rebuild_amp_used = move_amp
+        self._rebuild_section_used = section
 
         base_floor = 0.62
         chase_floor = 0.26
@@ -1612,6 +1658,13 @@ class EffectsEngine:
         if self._track_transition > 0.0 and self._rebuild_color_key is not None:
             recolour = False
         if recolour:
+            if self._mib_may_hold() and self._rebuild_motion_used is not None:
+                # D10: a lit head keeps its colour until it is dark (the beams'
+                # base colour; white accents and strobe white are not held).
+                held = (self._rebuild_base_color.r, self._rebuild_base_color.g, self._rebuild_base_color.b)
+                for head in look_rig.heads:
+                    if head.fid in self._rebuild_head_pos:
+                        mib.hold_colour(head.fid, held, held_section, beats, float(self.time))
             self._rebuild_color_key = (section, phrase) if phrase is not None else None
             palette_color = self.color.get_color(self.audio_features, 0, 0.0)
             emotional_color = self._rebuild_get_emotional_color(section)
@@ -1761,6 +1814,14 @@ class EffectsEngine:
                 # Never ask for a step a head cannot make: a change of pattern
                 # or section is a glide to the new position, not a jump.
                 last = self._rebuild_head_pos.get(fid)
+                held = mib.held.get(fid) if mib.held else None
+                if held is not None and held.pattern is not None and last is not None:
+                    # D10: lit, it keeps running the look it shows; the move in
+                    # black (after the mix, `_apply_move_in_black`) knows where
+                    # the new look would have sent it.
+                    mib.frame[fid] = (last, (target_pan, target_tilt), float(delta_time or 0.0))
+                    target_pan, target_tilt = live_looks.head_pan_tilt(
+                        held.pattern, head, look_rig, beats, held.motion, speed=held.speed, amp=held.amp)
                 if last is None:
                     pan, tilt = target_pan, target_tilt
                 else:
@@ -1855,6 +1916,8 @@ class EffectsEngine:
                 fixture.blue = max(0.0, min(1.0, cb * (1.0 - white_accent) + white_accent))
                 # Apply section narrative shaping (saturation/whiteness/accent behavior).
                 self._apply_palette_narrative_to_fixture(fixture, i, section)
+                if head is not None and (mib.held or mib.fades):
+                    self._mib_colour(fixture, i, role, white_accent)
 
             snapshot.append({
                 'id': fixture.id,
@@ -2979,13 +3042,137 @@ class EffectsEngine:
         audio_ok = age is not None and age < self.AUDIO_STALE_S and not self._audio_lost
         period = self._clock_period if 0.02 < self._clock_period < 4.0 else 60.0 / 128.0
         allowed, cap = self.flash_policy()
+        # D10: the heads' wave for a linked chase or wave. Live only when the
+        # renderer moved the heads with it on this very frame and no head is
+        # still waiting to move in black; the last one is passed either way,
+        # so a linked effect can run on from it.
+        wave = self._movement_wave if self.move_in_black.settings.link_enabled else None
+        live = (wave is not None and self._movement_wave_t is not None
+                and self._movement_wave_t == float(self.time)
+                and not self.move_in_black.moving_heads_held)
         return group_dimmer.BeatInput(
             audio_beats=float(self._clock_beats) if audio_ok else None,
             bar_offset=int(self._clock_bar_offset),
             bpm=60.0 / period,
             flash_hz=group_dimmer.stage_flash_hz(allowed, cap),
             rig_size=len(self.fixtures.fixtures),
+            movement=wave,
+            movement_live=live,
         )
+
+    # --- D10: move in black and the movement link ---------------------------
+
+    def _mib_may_hold(self) -> bool:
+        """May a look change be held for a dark moment? Not while the ambient
+        hold or the idle look have the rig: both move the heads themselves."""
+        return (self.move_in_black.settings.mib_enabled and not self._idle_active
+                and self._ambient_mix <= 0.0)
+
+    def _mib_colour(self, fixture: Fixture, index: int, role: str, white_accent: float) -> None:
+        """A waiting head shows its old colour (the new one is kept for the dark
+        frame); a head that waited too long crosses to the new one over a beat."""
+        mib = self.move_in_black
+        fid = str(fixture.id)
+        held = mib.held.get(fid)
+        new_rgb = (fixture.red, fixture.green, fixture.blue)
+        if held is not None and held.colour is not None:
+            r, g, b = held.colour
+            held_section = held.section or self._rebuild_section_used or "verse"
+            if role in (live_roles.WASH, live_roles.BED):
+                r, g, b = live_roles.secondary_colour(r, g, b, held_section)
+            fixture.red = max(0.0, min(1.0, r * (1.0 - white_accent) + white_accent))
+            fixture.green = max(0.0, min(1.0, g * (1.0 - white_accent) + white_accent))
+            fixture.blue = max(0.0, min(1.0, b * (1.0 - white_accent) + white_accent))
+            self._apply_palette_narrative_to_fixture(fixture, index, held_section)
+            mib.frame_colour[fid] = new_rgb
+            mib.shown_colour[fid] = (fixture.red, fixture.green, fixture.blue)
+            return
+        if fid in mib.fades:
+            crossing = mib.fade_weight(fid, float(self._clock_beats), float(self.time))
+            if crossing is not None:
+                (r, g, b), w = crossing
+                fixture.red = r + (new_rgb[0] - r) * w
+                fixture.green = g + (new_rgb[1] - g) * w
+                fixture.blue = b + (new_rgb[2] - b) * w
+
+    def _apply_move_in_black(self) -> None:
+        """D10: after the mix, decide every head waiting for a dark moment.
+
+        Dark on this frame (the engine's level 0.0, which the output stage
+        always sends as DMX 0, or a master of 0): it starts toward its new
+        position on this frame, at the rate a head can turn, and takes its new
+        colour. Waited `max_wait_beats`: from the next frame it glides there
+        lit and its colour crosses over a beat. Intensity is never touched.
+        """
+        mib = self.move_in_black
+        if not mib.held:
+            mib.frame.clear()
+            mib.frame_colour.clear()
+            return
+        fixtures = self.fixtures.fixtures
+        levels = {fid: (float(fixtures[fid].dimmer) if fid in fixtures else None) for fid in mib.held}
+        dark, timed_out = mib.resolve(levels, float(self.output_master), float(self._clock_beats),
+                                      float(self.time))
+        moved: Dict[str, Fixture] = {}
+        for fid in dark:
+            fixture = fixtures.get(fid)
+            if fixture is None:
+                continue
+            move = mib.frame.get(fid)
+            if move is not None:
+                last, target, dt = move
+                pan = live_moves.slew(last[0], target[0], live_moves.MAX_PAN_DEG_PER_S, dt)
+                tilt = live_moves.slew(last[1], target[1], live_moves.MAX_TILT_DEG_PER_S, dt)
+                self._rebuild_head_pos[fid] = (pan, tilt)
+                fixture.pan = max(-270.0, min(270.0, float(pan)))
+                fixture.tilt = max(-135.0, min(135.0, float(tilt)))
+            colour = mib.frame_colour.get(fid)
+            if colour is not None:
+                fixture.red, fixture.green, fixture.blue = colour
+            mib.shown_colour.pop(fid, None)
+            moved[fid] = fixture
+        for fid in timed_out:
+            mib.shown_colour.pop(fid, None)
+        mib.frame.clear()
+        mib.frame_colour.clear()
+        if moved:
+            for row in self._fixture_state_snapshot or ():
+                fixture = moved.get(row.get('id'))
+                if fixture is not None:
+                    row.update(pan=fixture.pan, tilt=fixture.tilt, r=fixture.red, g=fixture.green, b=fixture.blue)
+
+    def move_link_status(self) -> Dict:
+        """D10, read only: move in black (on, the wait, how many heads wait in
+        black) and the movement a linked dimmer effect would follow."""
+        wave = self._movement_wave
+        beat = self.group_dimmer_beat()
+        linked = [
+            {"group": e["group"], "effect": e["effect"], "state": e.get("link_state"),
+             "look": e.get("link_look"), "order": e.get("link_order", []),
+             "phase": e.get("link_phase"), "lap_beats": e.get("link_lap_beats")}
+            for e in self.group_dimmers.status()["effects"] if e.get("linked")
+        ]
+        return {
+            "mib": self.move_in_black.status(),
+            "link_enabled": self.move_in_black.settings.link_enabled,
+            "movement": {
+                "running": bool(beat.movement_live),
+                "look": wave.look if wave is not None else None,
+                "motion": wave.motion if wave is not None else None,
+                "cycle_beats": round(wave.cycle_beats, 4) if wave is not None else None,
+                "heads": len(wave.tops) if wave is not None else 0,
+                "phases": wave.distinct_phases([fid for fid, _ in wave.tops]) if wave is not None else 0,
+            },
+            "linked": linked,
+            "auto_linked": bool(getattr(self.auto_dimmer.director.current, "linked", False)),
+        }
+
+    def set_move_link(self, mib_enabled: Optional[bool] = None, max_wait_beats: Optional[float] = None,
+                      link_enabled: Optional[bool] = None) -> Dict:
+        """D10: set any of move in black, its wait (beats) and the movement link. Raises ValueError."""
+        self.move_in_black.configure(mib_enabled=mib_enabled, max_wait_beats=max_wait_beats,
+                                     link_enabled=link_enabled)
+        return self.move_link_status()
 
     # D5 lets go of the rig after this long below the silence threshold: the gap
     # between two songs is not a breakdown to breathe through.
@@ -3198,6 +3385,10 @@ class EffectsEngine:
         self.auto_dimmer.forget()
 
         self._mib_states.clear()
+        # D10: a new rig has no positions to keep and no movement to follow.
+        self.move_in_black.release_all()
+        self._movement_wave = None
+        self._movement_wave_cache = None
         self._fixture_state_snapshot = []
         for cache in (
             self.movement._fixture_targets,
@@ -4006,6 +4197,9 @@ class EffectsEngine:
             self._apply_ambient_hold(delta_time)
             self._apply_idle_look(delta_time)
             self._apply_group_dimmers(auto_allowed=True)
+            # D10: last, on the frame's final intensity: heads waiting for a
+            # dark moment move now if they are dark. Positions and colours only.
+            self._apply_move_in_black()
             self._emit_dmx()
             return
 
