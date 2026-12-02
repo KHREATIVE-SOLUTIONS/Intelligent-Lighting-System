@@ -1079,7 +1079,197 @@ the movement. Code: `move_in_black.py`, `movement_link.py`, `live_looks.wave_tim
     - through the engine and stage, off is DMX 0 while linked.
   - `tests/integration/test_api_move_link.py` and `frontend/src/__tests__/MoveLinkStatus.test.tsx`.
 
+## What changed (D11: smart automatic hits)
+
+The show now places its own hits. There are still **no hit, flash or bump buttons**: `dimmer_hits.py`
+listens to the analysis the engine already has (energy, bass, high band, spectral flux, programme level,
+the beat clock, the section and the section manager's drop projection) and decides when a hit lands, what
+kind it is and on which fixtures. Code: `dimmer_hits.py`, the `hits` layer in `dimmer_mix.py`, and the
+D11 block in `_apply_group_dimmers`.
+
+- **What fires:**
+
+  | Hit | When | On what | Decay |
+  |---|---|---|---|
+  | `drop` | The drop's downbeat (the 1), confirmed by the audio | The whole rig, but dedicated strobes | 2 beats |
+  | `impact` | The low end and the level jump together (outside builds) | The accent fixtures together | 1 beat |
+  | `accent` | A snare or clap: the high band jumps and the low end does not | The next slot of the accent fixtures | 1/2 beat |
+  | `pop` | With each impact | The audience-facing fixtures | 1/4 beat |
+
+  - Every length is in beats at the current tempo. Nothing runs at a rate in Hz.
+  - **Accent fixtures** are the operator's selection when one is set (`accent_fixture_ids`), otherwise the
+    room's washes and pars (the roles D5 leaves to the look), otherwise the rig. They are cut into at most 4
+    slots, and each accent takes the next slot **in selection order**: a selection of 7, 2, 9, 4 is hit 7,
+    2, 9, 4, never by id.
+  - **Pop fixtures** are fixtures whose type or name says blinder or audience, otherwise the static washes
+    and pars that face the room.
+  - The rig's order is its stored "all" group order. Operator groups on LTP are left out, because the
+    operator layer is above the hits.
+- **Debounce.** Every onset is a z-score against the band's own running mean and spread (1.5 s), so the
+  gates read the same at any fader level, and quiet material (energy under 0.08) is never hit.
+  - Each detector has **hysteresis**: it fires on crossing its threshold and re-arms only below half of it.
+  - **Minimum spacing**: accents at least 1 beat apart, impacts at least 1 bar (4 beats).
+  - **A cap per bar**: 2 accents at the default sensitivity.
+  - Nothing fires while a drop is draining or black, for 2 beats after a drop hit, or in a breakdown, intro or outro.
+  - Impacts are not hit inside a build or while a drop is projected. That moment belongs to the drop path,
+    and a build that impacts and then breaks down must not be bumped (the musical contract tests this).
+  - A dense run of transients is therefore a bounded number of hits per bar, never one per transient. The
+    status counts what was `debounced`.
+- **Anticipating the drop.** Two sources project the drop's downbeat onto the beat clock:
+  - the section manager's `DropPredictor`, when it is pending with enough confidence. Its `seconds_to_drop`
+    is projected on the clock and snapped to the nearest bar line;
+  - the hits' own **build watch**. A build is the detector's buildup section, or two bars of rising level
+    over a snare roll without it. It is anchored to its first bar (counting back up to two bars the
+    detector was late), and the drop is projected 8 bars on, then 16 if 8 passes. Its confidence grows with
+    the rise of the level (or of the high band: a riser) from the build's first bar to its last, and with
+    the density of high-band onsets (a snare roll).
+
+  The target is read again on every frame from the live bar line, so a bar line voted a beat elsewhere
+  moves the hit with it.
+- **Blackout, then hit.**
+  1. **Drain.** From the beat boundary at least one flash window (1.1 s at the default limit, plus 50 ms)
+     before the downbeat, at most a bar, the rig may not rise. Each fixture is held at or under its level
+     of the frame before, scaled down to 0.0 by the start of the last beat. That is 3 beats at 128 BPM, 2 at
+     96 and 4 at 174.
+  2. **Blackout.** The last beat is exactly 0.0 on every fixture: DMX 0 on every dimmer byte, and on every
+     colour byte of a par with no dimmer.
+  3. **Hit.** The hit is **confirmed by the audio**, by the engine's own drop confirmation restated: louder
+     than the build's peak by 1.15x, the low end back by a real step, and the programme loud in its own
+     terms. The detector naming the drop also confirms it. A confirmation up to a quarter beat early fires
+     on the frame that crosses the downbeat, and a later one fires on its own frame. The analysis blocks come
+     about 21 times a second, so the hit lands within one block of the beat: under 50 ms (tested through
+     the engine and the real stage). The status gives each drop's `late_ms`.
+  4. **Not confirmed** within a quarter beat: no hit. The blackout glides back at 0.15 of full per 100 ms
+     (under the flash line), so **a drop that never comes only ever took light away**. That is the
+     anticipation contract D5 and the look already keep, and `test_drop_anticipation` now holds the hits to
+     it too.
+  - A drop the detector names **without warning** is hit on the next downbeat (or at once, within a tenth
+    of a beat of one), with no blackout: the drop is already playing.
+  - One drop hit per 16 beats at most.
+- **The flash limit.** `FlashLedger` watches the **final** level of every fixture on every frame (after
+  the look, D5, the operator's effects and the hits are mixed and capped), and counts flashes as the G2
+  stage does: a rise of 0.18 of full above the lowest level of the last 100 ms, counted once per 75 ms
+  attack, per fixture and on the rig's mean. The limit is the effects' own (`flash_policy`, at most
+  `live_dimmer.MAX_CYCLES_PER_S`).
+  - A hit is granted only if every fixture it would flash has a flash left in the window, and the rig too
+    when the hit would flash the rig. A fixture already lit near the hit's level needs no budget.
+  - **Accents and impacts leave one flash for the layer underneath**, so a D5 bump that follows is not
+    smeared by the stage. Where D5 spends the whole budget on a fixture, an accent there is skipped
+    (`skipped_for_flash_limit`), never fired late or slowed.
+  - **The drop makes its budget.** Nothing rises in the window before it (the drain), so its flash always fits.
+  - With **no flash budget** at all (a cap of 0) there is no drain, no blackout and no hit.
+  - The stage is unchanged, and still the last word.
+- **Strobe (D8).** Nothing here strobes. A hit is one rise followed by a decay, fitted inside the flash
+  limit; there is no repeated flash on a dimmer and no shutter use. Strobes stay off by default.
+- **Layering (D7).** The mixer gains a `hits` layer between `auto` and `operator`:
+  base, auto, **hits**, operator, safety.
+  - A hit's level is **HTP** over what is below. It only adds light, and its decay hands back to D5 or
+    the look with no step.
+  - The drain and the blackout are **ceilings** that always replace what is below, so the blackout is 0.0
+    whatever is underneath.
+  - The layer's mode is fixed (an LTP hit would end its decay in a step up, which is a flash). Its level is
+    settable like the other layers (`POST /group-dimmer/mix` with `{"layers": {"hits": {"level": 0.6}}}`)
+    and scales the hits, not the blackout.
+  - The operator's groups on LTP are above the hits and keep their fixtures, through the blackout too.
+- **When it runs:** D5's playback gate without D5's switch. Auto mode, audio arriving and not 2 s silent,
+  the clock locked, and neither the ambient hold nor the idle look up. Only on the live (rebuild) renderer.
+  Audio blocks are queued in `update_audio` and read on the next render frame.
+- **Lifecycle:**
+  - Stop All FX switches the hits off, and a drain in progress glides back.
+  - A new song forgets the build being watched.
+  - A new rig forgets everything.
+  - A failure on a frame releases any blackout.
+- **Sensitivity** (0-1, default 0.5):
+  - onset threshold `3.5 - 2 x s` (2.5 at the default);
+  - drop confidence needed `0.75 - 0.4 x s` (0.55);
+  - accents per bar `1 + round(2 x s)` (2).
+- **API:**
+  - `GET /api/effects/group-dimmer/hits` returns:
+    - `enabled`, `sensitivity`, `engaged`;
+    - `last_hit` (type, time, `ago_s`, beat, bar and beat, fixtures, source, `late_ms` for a drop);
+    - `next_drop` (source, phase `watching`, `drain` or `black`, confidence, beat, bar and beat, `in_beats`,
+      `in_s`);
+    - `build` (watching, anchor bar, confidence, rise, riser, roll);
+    - `counts`, `debounced`, `skipped_for_flash_limit`, `cancelled_drops`, `history`;
+    - the accent order and slots, the pop fixtures, and the thresholds in force.
+
+    `GET /group-dimmer` carries the same data as `hits`.
+  - `POST /api/effects/group-dimmer/hits` takes `{"enabled": true, "sensitivity": 0.6,
+    "accent_fixture_ids": ["f7", "f2", "f9", "f4"]}`, any of them. An empty list goes back to the default
+    accent fixtures. A sensitivity outside 0-1, a fixture not in the live rig, an unknown field or an empty
+    body is refused with 422, and nothing changes. Settings only: nothing here fires a hit.
+  - Stop All FX's answer adds `smart_hits_were_on` and `smart_hits_enabled`.
+- **UI** (read only): the Group Dimmer Effect card shows:
+  - "Smart hits: on · sensitivity 50%";
+  - "Last hit: Drop hit (whole rig) · 2 s ago · on bar 17 beat 1 · 18 fixtures · 12 ms after the beat";
+  - "Next drop: in 2.5 beats (1.2 s) on bar 25 beat 1 · predicted 82% · draining";
+  - chips for the counts, and for what the flash limit skipped or the debounce held back.
+
+  It has no buttons, switches or sliders.
+- **Defaults:** on, sensitivity 0.5. No DB migration; the settings live in the engine, like D7's levels.
+- **Hard rules kept:**
+  - Off is exactly 0.0 and DMX 0, through the blackout, on dimmer and colour channels.
+  - Accents walk the selection order, never ids.
+  - Every length is in beats.
+  - Every byte goes through the G2 stage, and no hit makes the stage slow a rise.
+  - D8 is untouched.
+- **Known limits:**
+  - **A drop hit is as early as the audio allows.** The hit waits for a confirming analysis block, so it
+    lands up to one block (about 47 ms) after the beat when the drop's first block arrives late. A
+    projection one or more bars wrong is a missed anticipation: the blackout lands on the wrong bar, glides
+    back, and the drop is then hit reactively on the next downbeat.
+  - **A drained, unconfirmed bar is dark.** A build that projects a drop that does not come loses its last
+    beats of light. That is the speculation the anticipation contract allows (only ever less light), but
+    it is visible.
+  - **The ledger works on engine levels**, before the grand master and the D9 curve. A master below 1 only
+    shrinks rises. A steep curve can make a rise the ledger missed into a flash; the stage then softens it.
+  - **Accents compete with D5 for the flash budget.** On a rig where D5 runs on every fixture, most accents
+    are skipped for the flash limit. The default accent fixtures (washes and pars) are the ones D5 leaves
+    alone on a rig with moving heads.
+  - **Pops need an audience-facing fixture.** A rig with no blinder, audience light or static wash has no
+    pop.
+  - **Onset detection is band-energy based.** A clap and a snare are not told apart, and a hi-hat
+    accent loud in the high band can read as one.
+- **Older tests that changed:**
+  - The D7 layer list now has five layers (`test_dimmer_layer_mix.py`, `test_api_group_dimmer_mix.py`).
+  - `test_drop_anticipation.py` measures the look's own dip and lift frame by frame, which a
+    blackout-then-hit deliberately steps. It runs with the hits off (`build_engine(smart_hits=False)`), as
+    D5's `test_live_library` did, except its two "a drop that never comes only ever takes light away" tests,
+    which run with the hits on.
+- **Tests:**
+  - `tests/unit/test_dimmer_smart_hits.py`:
+    - through the engine and the real `OutputStage`, a synthetic build then drop fires one whole-rig hit,
+      under 50 ms after the downbeat. Every fixture is 0.0 and every light byte is DMX 0 for the beat
+      before it, and the stage slows nothing in the flash window around it;
+    - a dense stream of transients is held to the cap per bar and the spacing;
+    - backbeat snares bump one slot at a time, in selection order 7, 2, 9, 4, and only that slot rises;
+    - switched off, there is no hit of any kind;
+    - an unconfirmed drop only takes light away and glides back;
+    - with no flash budget there is no drain, blackout or hit;
+    - the drain never raises a fixture under a chase;
+    - a night with hits has no limited frame near any hit, and no more limited frames than the same night
+      without them;
+    - the latency is one frame from the onset block;
+    - a 200-fixture frame costs well under 50 ms;
+    - operator groups on LTP and strobes are left out;
+    - Stop All FX;
+    - settings validation.
+  - `tests/integration/test_api_smart_hits.py`: the settings round trip, validation, the fixed mode of the
+    layer, and Stop All FX.
+  - `frontend/src/__tests__/SmartHitsStatus.test.tsx`: the wording, and that the view is read only.
+
 ## How to try it
+
+**D11 smart hits:** play a track with a build and a drop, in auto mode, with the Dashboard's Group Dimmer
+Effect card and the 3D previs open. Nothing has to be set. In a verse, the snare on 2 and 4 bumps the
+washes and pars a few at a time, walking along them; the card's "Last hit" line names each one. As the
+build rises the card reads "Next drop: in … beats · from the build" (or "predicted"). About a bar before the
+drop it adds "draining": the rig stops rising and sinks, and for the last beat every fixture is dark (DMX 0
+in the console's monitor). On the 1 of the drop the whole rig snaps to full and decays over two beats into
+the drop's look, and the card reads "Last hit: Drop hit (whole rig) · … ms after the beat". If the drop
+does not come, the rig glides back up and nothing is hit. To make the hits hunt harder, send `POST
+/api/effects/group-dimmer/hits` with `{"sensitivity": 0.8}`; `{"accent_fixture_ids": [...]}` sets which
+fixtures the accents walk, in that order; `{"enabled": false}` switches the hits off.
 
 **D10 dimmer plus movement:** play a track in auto mode on a rig with moving heads and open the 3D previs.
 At each new phrase or section, watch a head that is lit: it carries on with its old movement and colour,
