@@ -1452,7 +1452,7 @@ export interface GroupDimmerStatus {
   busking?: BuskingStatus;
 }
 
-export type BuskingChangeKind = 'section' | 'position' | 'colour' | 'density';
+export type BuskingChangeKind = 'section' | 'position' | 'colour' | 'density' | 'beam';
 export type BuskingReserveTool = 'blinders' | 'fast_chase' | 'strobe' | 'full_rig';
 
 /** D12: one look change the governor let through. */
@@ -1500,6 +1500,37 @@ export interface BuskingStatus {
     music_s: number;
     energy_tier: 'calm' | 'mid' | 'high';
     withheld: Record<BuskingReserveTool, number>;
+  };
+  /** D12b: the palette libraries. Set through POST /effects/palettes; absent on an older backend. */
+  palettes?: PaletteStatus;
+}
+
+/** D12b, read only on the Dashboard: which palette libraries run and what each shows now. */
+export interface PaletteStatus {
+  settings: { colour: 'designed' | 'library'; gobo: 'off' | 'auto'; position: 'looks' | 'focus' };
+  defaults: { colour: string; gobo: string; position: string };
+  colour: {
+    mode: 'designed' | 'library';
+    scheme: string | null;
+    label: string | null;
+    kind: 'pair' | 'triad' | null;
+    turn: number | null;
+    colours: number[][] | null;
+  };
+  gobo: {
+    mode: 'off' | 'auto';
+    palette: string | null;
+    label: string | null;
+    fixtures: number;
+    waiting: number;
+    changes_dark: number;
+    changes_phrase: number;
+  };
+  position: {
+    mode: 'looks' | 'focus';
+    palette: string | null;
+    label: string | null;
+    room_targets: string[];
   };
 }
 

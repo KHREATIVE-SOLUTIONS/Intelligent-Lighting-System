@@ -1,5 +1,5 @@
 import { Box, Chip, Typography } from '@mui/material';
-import type { BuskingReserveTool, BuskingStatus } from '../../services/api';
+import type { BuskingReserveTool, BuskingStatus, PaletteStatus } from '../../services/api';
 
 const TOOL_NAMES: Record<BuskingReserveTool, string> = {
   blinders: 'blinders',
@@ -13,6 +13,7 @@ const KIND_NAMES: Record<string, string> = {
   position: 'position',
   colour: 'colour',
   density: 'movement density',
+  beam: 'gobo palette',
 };
 
 /** "Look changes: holding (1 of 2 bars) · last: colour on bar 17, 3 s ago". */
@@ -50,6 +51,37 @@ export function restraintText(status: BuskingStatus): string {
   return parts.join(' · ');
 }
 
+/**
+ * D12b: "Palettes: colour designed (default) · gobo off · position from the looks", or with the
+ * libraries on "Palettes: colour purple / gold (pair) · gobo soft texture on 6 heads, 2 waiting
+ * for black · position audience (room)".
+ */
+export function palettesText(p: PaletteStatus): string {
+  const parts: string[] = [];
+  if (p.colour.mode === 'library') {
+    parts.push(p.colour.label ? `colour ${p.colour.label} (${p.colour.kind})` : 'colour library, from the next change');
+  } else {
+    parts.push('colour designed (default)');
+  }
+  if (p.gobo.mode === 'auto') {
+    if (!p.gobo.fixtures) parts.push('gobo: no gobo wheels in this rig');
+    else if (!p.gobo.label) parts.push(`gobo on ${p.gobo.fixtures} heads, from the next change`);
+    else {
+      const waiting = p.gobo.waiting ? `, ${p.gobo.waiting} waiting for black` : '';
+      parts.push(`gobo ${p.gobo.label} on ${p.gobo.fixtures} heads${waiting}`);
+    }
+  } else {
+    parts.push('gobo off');
+  }
+  if (p.position.mode === 'focus') {
+    const room = p.position.room_targets.length ? ' (room)' : '';
+    parts.push(p.position.label ? `position ${p.position.label}${room}` : 'position focus, from the next change');
+  } else {
+    parts.push('position from the looks');
+  }
+  return `Palettes: ${parts.join(' · ')}`;
+}
+
 // D12, read only: the anti-nervous change governor, the venue style and the
 // restraint budget. The venue style is set through the API; nothing here fires
 // a hit, a flash or a bump.
@@ -61,6 +93,9 @@ export default function BuskingStatusView({ status }: { status: BuskingStatus | 
       <Typography variant="body2" data-testid="busking-governor">{governorText(status)}</Typography>
       <Typography variant="body2" data-testid="busking-venue">{venueText(status)}</Typography>
       <Typography variant="body2" data-testid="busking-restraint">{restraintText(status)}</Typography>
+      {status.palettes && (
+        <Typography variant="body2" data-testid="busking-palettes">{palettesText(status.palettes)}</Typography>
+      )}
       {recalled.length > 0 && (
         <Box component="div" sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
           {recalled.map((section) => (
