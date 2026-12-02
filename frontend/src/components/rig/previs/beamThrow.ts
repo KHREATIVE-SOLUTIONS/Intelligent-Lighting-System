@@ -16,6 +16,65 @@ import type { DrawnPillar } from './pillars';
 /** Used by `beamLanding` when the caller does not ask which pillar it met. */
 const LANDING_PILLAR = createPillarHit();
 
+/** Rays asked round the edge of a beam wider than the column its middle meets (slice 49). */
+export const EDGE_SAMPLES = 8;
+// Scratch for the edge rays: nothing is allocated in the frame loop.
+const EDGE_HIT = createPillarHit();
+const EDGE: BeamVector = { x: 0, y: 0, z: 0 };
+
+/**
+ * Whether at least half the rays round the edge of a beam whose middle met
+ * `hit.pillar` meet no pillar before `roomReach`. False, with nothing
+ * asked, when the beam is no wider than the column where it meets it.
+ */
+function edgesGetPast(
+  x: number, y: number, z: number, direction: BeamVector, roomReach: number,
+  pillars: readonly DrawnPillar[] | null | undefined, hit: PillarHit, halfAngle: number,
+): boolean {
+  const pillar = hit.pillar;
+  if (!pillar) return false;
+  const column = pillar.shape === 'round' ? pillar.radius : Math.min(pillar.halfWidth, pillar.halfDepth);
+  if (!(hit.distance * Math.tan(halfAngle) > column)) return false;
+  // Two directions square to the beam and to each other.
+  const dx = direction.x;
+  const dy = direction.y;
+  const dz = direction.z;
+  // Crossed with up, or with across for a beam pointing nearly straight up or down.
+  let ux: number;
+  let uy: number;
+  let uz: number;
+  if (Math.abs(dy) < 0.9) {
+    ux = -dz;
+    uy = 0;
+    uz = dx;
+  } else {
+    ux = 0;
+    uy = dz;
+    uz = -dy;
+  }
+  const length = Math.hypot(ux, uy, uz);
+  ux /= length;
+  uy /= length;
+  uz /= length;
+  const vx = dy * uz - dz * uy;
+  const vy = dz * ux - dx * uz;
+  const vz = dx * uy - dy * ux;
+  const along = Math.cos(halfAngle);
+  const out = Math.sin(halfAngle);
+  let past = 0;
+  for (let k = 0; k < EDGE_SAMPLES; k += 1) {
+    const turn = (2 * Math.PI * k) / EDGE_SAMPLES;
+    const c = Math.cos(turn) * out;
+    const s = Math.sin(turn) * out;
+    EDGE.x = dx * along + ux * c + vx * s;
+    EDGE.y = dy * along + uy * c + vy * s;
+    EDGE.z = dz * along + uz * c + vz * s;
+    firstPillarHit(x, y, z, EDGE, roomReach / along, pillars, EDGE_HIT);
+    if (!EDGE_HIT.pillar) past += 1;
+  }
+  return past * 2 >= EDGE_SAMPLES;
+}
+
 /** Nothing is lit from closer than this, and a range must never be zero. */
 const SHORTEST_THROW = 0.25;
 /** Used only if the room's own size is unusable. */
@@ -277,6 +336,14 @@ function surfaceUnder(
  * With `room.pillars`, a pillar nearer than all of those ends it (slice 46):
  * the surface is then the pillar's face where the beam meets it (for a round
  * one, the plane touching it there), and `pillarHit`, given, says which.
+ *
+ * Slice 49: `halfAngle` (radians, from the middle of the beam to its edge;
+ * 0 asks the middle alone, as before) lets a wide wash past a thin column.
+ * Where the beam is wider than the column at the place they meet, rays at
+ * its edge are asked too (`EDGE_SAMPLES` round it); when at least half of
+ * them meet no pillar, the column takes only a slice out of the beam, and
+ * the beam goes on whole to the floor, ceiling or wall. A beam no wider than
+ * the column where it meets it is cut there exactly as before.
  */
 export function beamLanding(
   x: number,
@@ -287,6 +354,7 @@ export function beamLanding(
   longest: number,
   surface?: BeamSurface,
   pillarHit?: PillarHit,
+  halfAngle = 0,
 ): number {
   let reach = beamThrow(y, direction.y, room.ceilingY, longest);
   const walls = room.walls;
@@ -303,7 +371,12 @@ export function beamLanding(
     );
   }
   const hit = pillarHit ?? LANDING_PILLAR;
+  const roomReach = reach;
   reach = firstPillarHit(x, y, z, direction, reach, room.pillars, hit);
+  if (hit.pillar && halfAngle > 0 && edgesGetPast(x, y, z, direction, roomReach, room.pillars, hit, halfAngle)) {
+    // A wash wider than the column: it goes on to the room, and no pillar is said to stop it.
+    reach = firstPillarHit(x, y, z, direction, roomReach, null, hit);
+  }
   reach = Math.max(SHORTEST_THROW, reach);
   if (hit.pillar && surface) {
     // The pillar's face where the beam meets it, as a plane through that point.

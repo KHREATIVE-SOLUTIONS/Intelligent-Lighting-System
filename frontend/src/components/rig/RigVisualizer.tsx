@@ -317,8 +317,10 @@ const Fixture3D = memo(function Fixture3D({
   // `reach` below 0 is "never worked out".
   const landing = useRef<{
     reach: number; tilt: number; pan: number; room: BeamRoom | null; fixture: RigFixture | null;
-    mount: FixtureMount | null; hit: PillarHit; blocked: boolean;
-  }>({ reach: -1, tilt: 0, pan: 0, room: null, fixture: null, mount: null, hit: createPillarHit(), blocked: false });
+    mount: FixtureMount | null; hit: PillarHit; blocked: boolean; cone: number;
+  }>({
+    reach: -1, tilt: 0, pan: 0, room: null, fixture: null, mount: null, hit: createPillarHit(), blocked: false, cone: 0,
+  });
   // Out of the readout's count once it is gone.
   useEffect(() => {
     const blocked = pillarBlocked.current;
@@ -562,6 +564,7 @@ const Fixture3D = memo(function Fixture3D({
     if (
       landed.reach < 0 || landed.tilt !== tiltNow || landed.pan !== panNow
       || landed.room !== room || landed.fixture !== fixture || landed.mount !== mount
+      || landed.cone !== finalSpotAngleDeg
     ) {
       landed.reach = beamLanding(
         fixture.position_x,
@@ -578,8 +581,11 @@ const Fixture3D = memo(function Fixture3D({
         room,
         longestThrow,
         beamSurface.current,
-        landed.hit
+        landed.hit,
+        // Slice 49: a wash wider than a thin column it meets goes on past it (beamThrow.ts).
+        THREE.MathUtils.degToRad(finalSpotAngleDeg)
       );
+      landed.cone = finalSpotAngleDeg;
       landed.tilt = tiltNow;
       landed.pan = panNow;
       landed.room = room;
