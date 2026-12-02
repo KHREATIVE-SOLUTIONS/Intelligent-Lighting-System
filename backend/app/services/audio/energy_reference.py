@@ -101,9 +101,23 @@ class GainFreeEnergy:
     MIN_SAMPLES = 8
 
     # -- fast release ----------------------------------------------------------
+    # Silence is judged per block (the short-term average takes seconds to fall
+    # 40 dB): this long a run of blocks under the floor reads as no music at
+    # once, and SILENCE_RESET_S of it releases the reference.
+    SILENCE_BLOCKS_S = 0.25
     SILENCE_RESET_S = 1.5
     DROP_JUMP_DB = 10.0
     DROP_JUMP_HOLD_S = 3.0
+    # A sustained jump up (a louder record cut in): the quieter history is
+    # dropped from the window, so the percentile is the new record's own.
+    UP_JUMP_DB = 6.0
+    UP_JUMP_HOLD_S = 1.5
+    # A track change releases the reference only if the level is this far from it.
+    TRACK_CHANGE_KEEP_DB = 6.0
+    # A level this far above the track's reference is a louder record cut in,
+    # not a drop: the loud part of this track has never been near it. (A drop
+    # reads about +4 dB over a reference its own build has raised.)
+    JUMP_NOT_DROP_DB = 12.0
 
     # -- the reading -----------------------------------------------------------
     # The reference (the loud part of the track) reads as REF_LEVEL, so the loud
@@ -139,6 +153,7 @@ class GainFreeEnergy:
         self.headroom_db = 0.0
         self._silent_s = 0.0
         self._below_s = 0.0
+        self._above_s = 0.0
         self._centroid: Optional[float] = None
         self._onset_rate = 0.0
         self.releases = 0
@@ -158,6 +173,7 @@ class GainFreeEnergy:
         self._age = 0.0
         self._heard_loud = False
         self._below_s = 0.0
+        self._above_s = 0.0
         self._jump_pow = None
         self.releases += 1
         self.last_release = reason
@@ -191,10 +207,16 @@ class GainFreeEnergy:
         dt = min(1.0, max(1e-4, float(dt) if math.isfinite(float(dt)) else 0.05))
         if centroid is not None:
             centroid = float(centroid) if math.isfinite(float(centroid)) and centroid > 0.0 else None
-        if track_changed:
-            self.release("track change")
-
         power = rms * rms
+        if track_changed and self.reference_db is not None and self._short_pow is not None:
+            # The harmonic detector calls a new record seconds after the cut;
+            # by then the level rules have usually re-settled the reference. A
+            # record at the level the reference already describes keeps it (a
+            # release would re-apply the cold-start headroom to a loud record).
+            if abs(self._db(self._short_pow) - self.reference_db) >= self.TRACK_CHANGE_KEEP_DB:
+                self.release("track change")
+            else:
+                self.last_release = "track change (level kept)"
         block_db = self._db(power)
         self._short_pow = self._ema(self._short_pow, power, dt, self.SHORT_TAU_S)
         short_db = self._db(self._short_pow)
@@ -202,15 +224,17 @@ class GainFreeEnergy:
 
         gate = (short_db - self.NOISE_FLOOR_DBFS) / self.GATE_SPAN_DB
         gate = min(1.0, max(0.0, gate))
-        self.music = gate > 0.0
-        if not self.music:
+        if block_db < self.NOISE_FLOOR_DBFS:
             self._silent_s += dt
+        else:
+            self._silent_s = 0.0
+        self.music = gate > 0.0 and self._silent_s < self.SILENCE_BLOCKS_S
+        if not self.music:
             if self._silent_s >= self.SILENCE_RESET_S and self.reference_db is not None:
                 self.release("silence")
             self._onset_rate = self._ema(self._onset_rate, 0.0, dt, self.CUE_TAU_S)
             self.relative = self.level = self.cue = self.tier_energy = 0.0
             return 0.0
-        self._silent_s = 0.0
 
         # Cues: both ratios, so the fader moves neither.
         onset = block_db - short_db >= self.ONSET_JUMP_DB
@@ -252,9 +276,25 @@ class GainFreeEnergy:
         tau = self.ATTACK_TAU_S if target > self.reference_db else self.RELEASE_TAU_S
         self.reference_db = self._ema(self.reference_db, target, dt, tau)
 
-        # The big downward jump: a quieter record with no gap.
+        # The big jump up: a louder record cut in. Its quieter past is dropped
+        # from the window, and the track counts as heard loud (no headroom).
         self._jump_pow = self._ema(self._jump_pow, power, dt, self.JUMP_TAU_S)
-        if self._db(self._jump_pow) < self.reference_db - self.DROP_JUMP_DB:
+        jump_db = self._db(self._jump_pow)
+        if jump_db > self.reference_db + self.UP_JUMP_DB:
+            self._above_s += dt
+            if self._above_s >= self.UP_JUMP_HOLD_S:
+                floor_db = jump_db - self.SPREAD_KNOWN_DB
+                kept = [v for v in self._window if v >= floor_db]
+                self._window.clear()
+                self._window.extend(kept)
+                self._heard_loud = True
+                self._above_s = 0.0
+                self.last_release = "level jump up"
+        else:
+            self._above_s = 0.0
+
+        # The big downward jump: a quieter record with no gap.
+        if jump_db < self.reference_db - self.DROP_JUMP_DB:
             self._below_s += dt
             if self._below_s >= self.DROP_JUMP_HOLD_S:
                 self.release("level jump")
