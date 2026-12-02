@@ -169,6 +169,17 @@ def shape_value(shape: str, p: float, duty: float = DUTY_DEFAULT) -> float:
     raise ValueError(shape)
 
 
+def peak_phase(shape: str, duty: float = DUTY_DEFAULT) -> float:
+    """Where in its cycle a shape is brightest: the middle of its lit part (D10 puts it on a head's top)."""
+    if shape == "ramp":
+        return 1.0 - 1.0 / 64.0   # just before the drop back to the bottom
+    if shape == "square":
+        return 0.25
+    if shape == "pulse":
+        return min(DUTY_MAX, max(DUTY_MIN, float(duty))) / 2.0
+    return 0.5                    # sine and saw peak halfway
+
+
 def stage_passes(curve: Callable[[float], float], seconds: float, allowed: int, window: float,
                  warm_s: float, fps: float = ENGINE_FPS) -> bool:
     """Would the output stage let this light curve through untouched?
@@ -225,15 +236,24 @@ class WavePattern:
     wings: int = 1
     direction: str = "forward"
     slots: List[Tuple[Hashable, ...]] = field(default_factory=list)
+    # D10: each fixture's lag in cycles, given rather than spread. A wave
+    # linked to a movement takes its phases from the heads' own; spread,
+    # groups, blocks, wings and the direction are then not used.
+    fixture_offsets: Optional[Dict[Hashable, float]] = None
 
     def __post_init__(self) -> None:
-        self.slots = build_slots(self.order, self.blocks, self.wings)
         self.duty = min(DUTY_MAX, max(DUTY_MIN, float(self.duty)))
+        self.slot_offsets: List[float] = []
+        if self.fixture_offsets is not None:
+            self.direction = "forward"
+            self.slots = [(fid,) for fid in self.order]
+            self.slot_offsets = [max(0.0, float(self.fixture_offsets.get(fid, 0.0))) for fid in self.order]
+        else:
+            self.slots = build_slots(self.order, self.blocks, self.wings)
         n = len(self.slots)
         groups = int(self.groups)
         cycles = float(self.spread_deg) / 360.0
-        self.slot_offsets: List[float] = []
-        for k in range(n):
+        for k in range(n if self.fixture_offsets is None else 0):
             index = (n - 1 - k) if self.direction == "reverse" else k
             if groups > 1:
                 index, size = index % groups, min(groups, n)

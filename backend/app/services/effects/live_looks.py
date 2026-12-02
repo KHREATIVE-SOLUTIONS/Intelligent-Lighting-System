@@ -323,6 +323,36 @@ def head_target(
     return _keep_in_front(head, (head.x + rx, base[1], head.z + rz))
 
 
+def wave_timing(
+    look_name: str,
+    head: Head,
+    motion: SectionMotion = DEFAULT_MOTION,
+    speed: float = 1.0,
+) -> Optional[Tuple[float, float]]:
+    """(cycle in beats, the fraction of a cycle at which this head is at the top of its wave).
+
+    The top is where the beam leans furthest out: the peak of a tilt
+    (`sin`), the far end of a circle's tilt (`cos`), the full swing of a sweep
+    and the open end of a fly-out. `beats / cycle - top` is a whole number at
+    every top. None for a look that does not move (hold). D10 links a dimmer
+    chase or wave to this, so it is the same arithmetic `head_target` and
+    `_fly` use, not a copy of it.
+    """
+    look = LOOKS.get(look_name) or LOOKS[DEFAULT_LOOK]
+    if look.motion == "hold":
+        return None
+    if look.motion == "fly":
+        cycle = max(1.0, 2.0 * float(motion.cycle_beats) / max(0.1, float(speed)))
+        theta_top = math.pi              # opened = 0.5 - 0.5 cos(theta) is fullest at pi
+    else:
+        cycle = max(0.5, float(motion.cycle_beats) / max(0.1, float(speed)))
+        theta_top = 0.0 if look.motion == "circle" else math.pi / 2.0
+    top = ((theta_top - _phase(look, head)) / (2.0 * math.pi)) % 1.0
+    if top > 1.0 - 1e-9:
+        top = 0.0
+    return cycle, top
+
+
 def _tilt_stretch(throw: float, drop: float, size: float, wave: float) -> float:
     """How much longer or shorter the throw is, for a tilt at `wave` (-1..1).
 

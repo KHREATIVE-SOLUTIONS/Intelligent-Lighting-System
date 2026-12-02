@@ -205,9 +205,16 @@ class ChasePattern:
     seed: int = 0
     slots: List[Tuple[Hashable, ...]] = field(default_factory=list)
     heads: List[Tuple[int, ...]] = field(default_factory=list)
+    # D10: the steps, given rather than built from blocks and wings. A chase
+    # linked to a movement steps through the heads in the order they reach
+    # the top of the wave, heads at the same phase sharing a step.
+    explicit_slots: Optional[List[Tuple[Hashable, ...]]] = None
 
     def __post_init__(self) -> None:
-        self.slots = build_slots(self.order, self.blocks, self.wings)
+        if self.explicit_slots is not None:
+            self.slots = [tuple(slot) for slot in self.explicit_slots if slot]
+        else:
+            self.slots = build_slots(self.order, self.blocks, self.wings)
         self.heads = head_sequence(self.direction, len(self.slots), self.seed)
         period = len(self.heads)
         self.width = max(1, min(int(self.width), max(1, period)))

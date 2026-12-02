@@ -97,7 +97,11 @@ from .dimmer_chase import (
 )
 from .dimmer_wave import (
     DUTY_DEFAULT, DUTY_MAX, DUTY_MIN, GROUPS_MAX, SHAPES, SPREAD_DEFAULT_DEG, SPREAD_MAX_DEG,
-    WAVE_DIRECTIONS, WAVE_SPEEDS, WavePattern, normalise_cycle, normalise_shape,
+    WAVE_DIRECTIONS, WAVE_SPEEDS, WavePattern, normalise_cycle, normalise_shape, peak_phase,
+)
+from .movement_link import (
+    LAPS as LINK_LAPS, MULTIPLIER_MAX as LINK_MULTIPLIER_MAX, LinkPlan, LinkRun, MovementWave,
+    lap_cycles, normalise_laps, plan_for, shortest_step, step_bounds,
 )
 from .selection_order import _position_of as position_of, normalise_mode, ordered_ids
 
@@ -136,6 +140,7 @@ FOLLOW_MAX_RATE = 1.04
 # A jump this many beats past the tempo is a discontinuity, not a correction:
 # followed as it is, as before.
 _FOLLOW_MAX_LAG = 1.0
+_EPS_LINK = 1e-9
 
 # A tap run ends after this long without a tap; the next tap starts a new one.
 TAP_RESET_S = 2.0
@@ -296,6 +301,11 @@ class BumpSettings:
     # the default: phrase for a chase or wave, none for the bump and odd/even,
     # whose hits are already counted from beat 1 of the bar.
     reset: Optional[str] = None
+    # D10, chase and wave: take the order, phase and speed from the running
+    # pan/tilt wave on these fixtures (movement_link). `link_laps`: laps of the
+    # effect per movement cycle (1, 2, 4 or 8).
+    link: bool = False
+    link_laps: int = 1
 
     def cleaned(self) -> "BumpSettings":
         effect = str(self.effect or "beat_bump").strip().lower()
@@ -313,6 +323,9 @@ class BumpSettings:
         direction = normalise_direction(self.direction)
         if effect == "wave" and direction not in WAVE_DIRECTIONS:
             raise ValueError(f"wave direction {self.direction!r} is not one of {', '.join(WAVE_DIRECTIONS)}")
+        link = bool(self.link)
+        if link and effect not in ("chase", "wave"):
+            raise ValueError("only a chase or a wave can be linked to the movement")
         return BumpSettings(
             effect=effect,
             decay_ms=min(DECAY_MS_MAX, max(DECAY_MS_MIN, _finite(self.decay_ms, DECAY_MS_DEFAULT))),
@@ -335,7 +348,10 @@ class BumpSettings:
             spread_deg=min(SPREAD_MAX_DEG, max(0.0, _finite(self.spread_deg, SPREAD_DEFAULT_DEG))),
             duty=min(DUTY_MAX, max(DUTY_MIN, _finite(self.duty, DUTY_DEFAULT))),
             groups=int(min(GROUPS_MAX, max(0, _finite(self.groups, 0.0)))),
-            reset=normalise_reset(self.reset, "phrase" if effect in ("chase", "wave") else "none"),
+            # A linked run's phase is the movement's: it never resets on a line of its own.
+            reset="none" if link else normalise_reset(self.reset, "phrase" if effect in ("chase", "wave") else "none"),
+            link=link,
+            link_laps=normalise_laps(self.link_laps) if link else 1,
         )
 
     def chase_pattern(self, order: Sequence[Hashable]) -> ChasePattern:
@@ -356,6 +372,10 @@ class BeatInput:
     bpm: float = 120.0
     flash_hz: float = STAGE_STRICT_HZ      # what the output stage will allow
     rig_size: int = 0                      # fixtures in the rig, for the rig-wide flash limit
+    # D10: the heads' pan/tilt wave, the last one the renderer ran, and whether
+    # it is moving them on this frame (False: stopped, or heads waiting in black).
+    movement: Optional[MovementWave] = None
+    movement_live: bool = False
 
 
 class BeatFollower:
@@ -458,6 +478,9 @@ class GroupBump:
     awaiting_first: bool = True
     first_beat: Optional[float] = None
     first_offset: int = 0
+    # D10: a chase or wave linked to the movement; it replaces `chase` / `wave`.
+    link: Optional[LinkRun] = None
+    link_follower: BeatFollower = field(default_factory=BeatFollower)
 
 
 class GroupDimmerEffects:
@@ -498,10 +521,20 @@ class GroupDimmerEffects:
         name = str(group)
         order = ordered_ids(list(selection), positions, clean.order_mode, clean.seed)
         sides = split_sides(order, clean.split, clean.order_mode, positions) if clean.effect == "odd_even" else {}
-        pattern = clean.chase_pattern(order) if clean.effect == "chase" else None
-        wave = clean.wave_pattern(order) if clean.effect == "wave" else None
+        pattern = clean.chase_pattern(order) if clean.effect == "chase" and not clean.link else None
+        wave = clean.wave_pattern(order) if clean.effect == "wave" and not clean.link else None
         running = self._groups.get(name)
-        if running is not None and running.selection == list(selection):
+        if running is not None and running.selection == list(selection) and (running.link is None) == (not clean.link):
+            if clean.link:
+                # Still linked: the movement's phase carries on; the new
+                # effect, laps or levels take over from the next frame.
+                running.link.laps = clean.link_laps
+                running.link.fit_key = None
+                running.link.patterns.clear()
+                running.link.x = None
+                running.settings = clean
+                running.order = order
+                return running
             # Reconfigure in place: the beat count carries on, no stray hit.
             if wave is not None and running.wave is not None:
                 # Wave to wave: the cycle count carries on and the new shape,
@@ -527,7 +560,8 @@ class GroupDimmerEffects:
             return running
         bump = GroupBump(group=name, selection=list(selection), settings=clean, order=order, sides=sides,
                          chase=ChaseRun(pattern=pattern) if pattern is not None else None,
-                         wave=WaveRun(pattern=wave) if wave is not None else None)
+                         wave=WaveRun(pattern=wave) if wave is not None else None,
+                         link=LinkRun(laps=clean.link_laps) if clean.link else None)
         if start_full and bump.chase is not None:
             bump.chase.clock.start_step = max(0, bump.chase.pattern.width - 1)
         if start_full and bump.wave is not None:
@@ -740,6 +774,198 @@ class GroupDimmerEffects:
         run.x = x
         return run.pattern.levels(x, x_prev, settings.level, settings.floor)
 
+    # --- D10: linked to the movement -----------------------------------------
+
+    @staticmethod
+    def _link_pattern(run: LinkRun, settings: BumpSettings, plan: LinkPlan, multiplier: int):
+        """The chase or wave pattern for a plan (a wave's phases depend on the lap length too)."""
+        key = (settings.effect, plan.wave_key, plan.slots, multiplier if settings.effect == "wave" else 0,
+               run.laps, settings.width, settings.fade, settings.shape, settings.duty)
+        pattern = run.patterns.get(key)
+        if pattern is None:
+            if len(run.patterns) > 32:
+                run.patterns.clear()
+            if settings.effect == "chase":
+                pattern = ChasePattern(plan.order, direction="forward", width=settings.width, fade=settings.fade,
+                                       explicit_slots=list(plan.slots))
+            else:
+                span = lap_cycles(multiplier, run.laps)
+                pattern = WavePattern(plan.order, shape=settings.shape, duty=settings.duty,
+                                      fixture_offsets={fid: lag / span for fid, lag in plan.fixture_lags().items()})
+            run.patterns[key] = pattern
+        return pattern
+
+    def _link_multiplier(self, run: LinkRun, settings: BumpSettings, plan: LinkPlan, bpm: float,
+                         beat: BeatInput) -> Optional[int]:
+        """How many movement cycles a lap needs (x1, x2, x4...) to fit the flash budget at this tempo."""
+        hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
+        allowed, window = flash_allowance(hz)
+        key = (plan.wave_key, plan.slots, run.laps, settings.effect, settings.width, settings.fade,
+               settings.shape, settings.duty, settings.level, settings.floor,
+               round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+        if key == run.fit_key:
+            return run.fit_value
+
+        def fits(m: int, tempo: float) -> bool:
+            beat_s = 60.0 / max(1.0, tempo)
+            pattern = self._link_pattern(run, settings, plan, m)
+            if settings.effect == "chase":
+                step_s = shortest_step(plan, m, run.laps) * plan.cycle_beats * beat_s
+                return pattern.fits(step_s, allowed, window, settings.level, settings.floor,
+                                    int(beat.rig_size), TEMPO_HEADROOM)
+            lap_s = lap_cycles(m, run.laps) * plan.cycle_beats * beat_s
+            return pattern.fits(lap_s * TEMPO_HEADROOM, allowed, window, settings.level, settings.floor,
+                                int(beat.rig_size))
+
+        def smallest(tempo: float) -> Optional[int]:
+            m = 1
+            while m <= LINK_MULTIPLIER_MAX:
+                if fits(m, tempo):
+                    return m
+                m *= 2
+            return None
+
+        wanted = smallest(bpm)
+        current = run.multiplier
+        if wanted is not None and current is not None and wanted < current:
+            # Speed back up only with some margin, as the chase and wave do.
+            margin = smallest(bpm * CHASE_SPEEDUP_MARGIN)
+            wanted = current if margin is None else max(wanted, min(current, margin))
+        run.fit_key = key
+        run.fit_value = wanted
+        return wanted
+
+    def _link_step(self, bump: GroupBump, beat: BeatInput, now: float) -> Dict[Hashable, float]:
+        """Advance a linked chase or wave one frame. Returns its fixtures' levels.
+
+        The position is movement cycles since the plan's lead top, from the
+        followed beat clock: monotonic, never faster than FOLLOW_MAX_RATE times
+        the tempo, and continuous through a BPM change because the beat clock
+        integrates phase. Without a live movement it runs on from where it is.
+        """
+        run = bump.link
+        settings = bump.settings
+        low = {fid: settings.floor for fid in bump.order}
+        source, position, offset = self._beat_position(bump, beat, now)
+        switched = source != bump.source
+        bump.source = source
+        bpm = (self.tap_clock.bpm if source == "tap" else beat.bpm) or 120.0
+        followed = bump.link_follower.follow(position, source, bpm, now)
+        if followed is None or not math.isfinite(followed):
+            # No beat: held at low, and the run picks up from its own phase when it returns.
+            run.live = False
+            run.beats = None
+            return low
+
+        plan_key = (beat.movement.key if beat.movement is not None else None, tuple(bump.order))
+        if plan_key != run.plan_key:
+            run.plan_key = plan_key
+            run.plan_cached = plan_for(beat.movement, bump.order)
+        candidate = run.plan_cached
+        if run.plan is None:
+            if candidate is None:
+                run.live = False
+                return low  # nothing to follow yet: dark until a movement is seen
+            run.plan = candidate
+        plan = run.plan
+        same = candidate is not None and candidate.wave_key == plan.wave_key and candidate.slots == plan.slots
+        run.live = bool(beat.movement_live and same)
+        if beat.movement_live and candidate is not None and not same:
+            run.pending = candidate          # taken at the start of the next lap
+        elif same:
+            run.pending = None
+
+        # D6: a manual start waits for the next downbeat; a D5 landing does not.
+        if bump.start_beat is not None:
+            bump.awaiting_first = False
+        if bump.awaiting_first:
+            if bump.first_beat is None or (offset != bump.first_offset and followed < bump.first_beat - 1e-6):
+                bump.first_beat = next_downbeat(followed, offset)
+                bump.first_offset = offset
+            if followed < bump.first_beat - 1e-6:
+                return low
+            bump.awaiting_first = False
+
+        # Where the movement is: read live, or run on at the last rate.
+        if run.live or run.c is None or run.beats is None or switched:
+            c = plan.position(followed) if (run.live or run.c is None) else run.c
+        else:
+            c = run.c + (followed - run.beats) / plan.cycle_beats
+        if run.c is not None and c < run.c:
+            c = run.c                       # never backwards
+        run.beats = followed
+
+        wanted = self._link_multiplier(run, settings, plan, bpm, beat)
+        if wanted is None:
+            # No lap length fits the flash budget: hold the group at low.
+            run.c = c
+            return low
+        if run.multiplier is None:
+            run.multiplier = wanted
+        elif wanted != run.multiplier:
+            run.pending_multiplier = wanted
+        else:
+            run.pending_multiplier = None
+
+        span = lap_cycles(run.multiplier, run.laps)
+        lap_abs = int(math.floor(c / span + _EPS_LINK))
+        reset_x = False
+        if run.lap_abs is None:
+            run.lap_index = 1               # start full: the first lap is already a steady one
+            run.x_shift = 0.0
+            reset_x = True
+        elif lap_abs > run.lap_abs:
+            boundary = lap_abs * span
+            run.lap_index += 1
+            if run.pending is not None:
+                # A new movement: taken here, at the start of a lap.
+                run.plan, run.pending = run.pending, None
+                plan = run.plan
+                run.relinks += 1
+                c = plan.position(followed)
+                reset_x = True
+            if run.pending_multiplier is not None:
+                new_span = lap_cycles(run.pending_multiplier, run.laps)
+                grid = boundary / new_span
+                if abs(grid - round(grid)) < 1e-6 or reset_x:
+                    run.multiplier, run.pending_multiplier = run.pending_multiplier, None
+                    span = new_span
+                    reset_x = True
+            lap_abs = int(math.floor(c / span + _EPS_LINK))
+        run.lap_abs = lap_abs
+        run.c = c
+        pattern = self._link_pattern(run, settings, plan, run.multiplier)
+        run.current = pattern
+        if reset_x:
+            run.x = None
+
+        if settings.effect == "chase":
+            bounds = step_bounds(plan, run.multiplier, run.laps)
+            s = min(max(0.0, c - lap_abs * span), span - _EPS_LINK)
+            k = 0
+            while k + 1 < len(bounds) - 1 and s >= bounds[k + 1] - _EPS_LINK:
+                k += 1
+            width = bounds[k + 1] - bounds[k]
+            frac = min(1.0 - 1e-9, max(0.0, (s - bounds[k]) / width)) if width > 0 else 0.0
+            x = run.lap_index * len(plan.slots) + k + frac
+            if run.x is not None and x < run.x:
+                x = run.x
+            run.x = x
+            return pattern.levels(x, settings.level, settings.floor)
+
+        # Wave: each head's swell peaks at its top.
+        x_raw = c / span + peak_phase(settings.shape, settings.duty)
+        if reset_x:
+            # Whole cycles only, so the shape's phase is unchanged and no head
+            # is "before its first cycle".
+            run.x_shift = float(math.ceil(max(pattern.offsets, default=0.0)) + 1 - math.floor(x_raw))
+        x = x_raw + run.x_shift
+        x_prev = run.x
+        if x_prev is not None and x < x_prev:
+            x = x_prev
+        run.x = x
+        return pattern.levels(x, x_prev, settings.level, settings.floor)
+
     def render_groups(self, beat: BeatInput, now: float) -> Dict[str, Dict[Hashable, float]]:
         """Each running group's fixture intensities on this frame, group by group.
 
@@ -748,6 +974,9 @@ class GroupDimmerEffects:
         """
         out: Dict[str, Dict[Hashable, float]] = {}
         for name, bump in self._groups.items():
+            if bump.link is not None:
+                out[name] = self._link_step(bump, beat, now)
+                continue
             if bump.wave is not None:
                 out[name] = self._wave_step(bump, beat, now)
                 continue
@@ -792,9 +1021,11 @@ class GroupDimmerEffects:
                     }} if bump.settings.effect == "odd_even" else {}),
                     **(self._chase_status(bump) if bump.chase is not None else {}),
                     **(self._wave_status(bump) if bump.wave is not None else {}),
+                    **(self._link_status(bump) if bump.link is not None else {}),
                 }
                 for bump in self._groups.values()
             ],
+            "link_laps": list(LINK_LAPS),
             "tap_bpm": round(self.tap_clock.bpm, 2) if self.tap_clock.bpm else None,
             "available_effects": list(EFFECTS),
             "splits": list(SPLITS),
@@ -805,6 +1036,21 @@ class GroupDimmerEffects:
             "wave_directions": list(WAVE_DIRECTIONS),
             "reset_modes": list(RESETS),
         }
+
+    @staticmethod
+    def _link_status(bump: GroupBump) -> Dict:
+        run = bump.link
+        out = {
+            "high": bump.settings.level,
+            "low": bump.settings.floor,
+            "stride_beats": None,
+            **run.status(bump.settings.effect),
+        }
+        if isinstance(run.current, ChasePattern):
+            out["lit"] = [str(fid) for fid in run.current.lit_at(run.x)]
+        if bump.awaiting_first and bump.first_beat is not None:
+            out["first_step_beat"] = bump.first_beat
+        return out
 
     @staticmethod
     def _wave_status(bump: GroupBump) -> Dict:
