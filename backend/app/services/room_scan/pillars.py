@@ -314,6 +314,24 @@ def place_clear_of_pillars(
     return round(clear[0], 3) + 0.0, round(clear[1], 3) + 0.0, pillar_name(holding), True
 
 
+def slide_fixture_clear_of_pillars(shell: Optional[Dict[str, Any]], fixture: Any) -> Optional[str]:
+    """Slide one fixture record standing inside a pillar clear of it, inside the walls (slice 48).
+
+    For the routes that add or change a single fixture and have no words of
+    their own to say it with. Returns the pillar's name when it was slid; a
+    place already clear, or one with no clear place, is left exactly as it is.
+    """
+    if not usable_pillars(shell):
+        return None
+    x, z, pillar, clear = place_clear_of_pillars(
+        shell, float(fixture.position_x or 0.0), float(fixture.position_y or 0.0), float(fixture.position_z or 0.0),
+    )
+    if pillar is None or not clear:
+        return None
+    fixture.position_x, fixture.position_z = x, z
+    return pillar
+
+
 def pillar_notes(moved: Dict[str, List[str]], stuck: List[Tuple[str, str]]) -> List[str]:
     """Words for what `place_clear_of_pillars` did across a set of fixtures.
 

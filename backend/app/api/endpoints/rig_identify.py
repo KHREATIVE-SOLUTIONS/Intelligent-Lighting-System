@@ -1472,8 +1472,10 @@ async def set_row_height(
 ):
     """Give the row being located one trim height.
 
-    Height is a property of the truss, so it is set once for the row. It moves
-    nothing on the plan and confirms nothing.
+    Height is a property of the truss, so it is set once for the row. It
+    confirms nothing, and moves nothing on the plan unless the new height
+    puts a light inside a short or raised pillar: that one is slid beside it
+    (slice 48).
     """
     session = _require_session(rig_id, session_id)
     async with _session_lock(session):

@@ -473,17 +473,9 @@ def _keep_clear_of_pillars(rig: Optional[Rig], rig_fixture: RigFixture) -> None:
 
     A place already clear is left exactly as it is; one with no clear place is left too.
     """
-    from app.services.room_scan.pillars import place_clear_of_pillars
+    from app.services.room_scan.pillars import slide_fixture_clear_of_pillars
 
-    shell = rig.room_shell if rig is not None else None
-    if not shell:
-        return
-    x, z, pillar, clear = place_clear_of_pillars(
-        shell, float(rig_fixture.position_x or 0.0), float(rig_fixture.position_y or 0.0),
-        float(rig_fixture.position_z or 0.0),
-    )
-    if pillar is not None and clear:
-        rig_fixture.position_x, rig_fixture.position_z = x, z
+    slide_fixture_clear_of_pillars(rig.room_shell if rig is not None else None, rig_fixture)
 
 
 @router.delete("/{rig_id}/fixtures/{fixture_id}", status_code=204)

@@ -133,6 +133,9 @@ async def import_rdm_devices(
                     dmx_address=device.dmx_address or 1,
                     is_active=True,
                 )
+                # Slice 48: added at the middle of the floor, which may be inside a pillar.
+                from app.services.room_scan.pillars import slide_fixture_clear_of_pillars
+                slide_fixture_clear_of_pillars(rig.room_shell, rf)
                 db.add(rf)
 
         device.is_imported = True

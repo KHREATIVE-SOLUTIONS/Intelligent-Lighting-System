@@ -112,6 +112,9 @@ async def process_qr_scan(
         serial_number=scan_data.get("serial_number"),
         is_active=True,
     )
+    # Slice 48: added at the middle of the floor, which may be inside a pillar of the rig's room.
+    from app.services.room_scan.pillars import slide_fixture_clear_of_pillars
+    slide_fixture_clear_of_pillars(rig.room_shell, rf)
     db.add(rf)
     await db.flush()
     await db.refresh(rf)

@@ -306,3 +306,38 @@ class TestTheFixtureRoutes:
         assert added.status_code == 201, added.text
         assert clear_of(column, added.json()["position_x"], added.json()["position_z"])
         assert added.json()["position_z"] == 1.0 and added.json()["position_y"] == 6.0
+
+    @pytest.mark.asyncio
+    async def test_a_fixture_a_qr_scan_adds_at_the_middle_of_the_floor_is_added_beside_a_pillar_there(
+        self, client: AsyncClient, db_session, sample_rig_data, sample_fixture_data,
+    ):
+        rig_id, _ = await build_rig(
+            client, sample_rig_data, sample_fixture_data, [light("Old", 1, -4.0, -3.0)])
+        old = (await fixtures_by_name(client, rig_id))["Old"]
+        column = pillar(0.0, 0.0)
+        await put_room(db_session, rig_id, [column])
+
+        scanned = await client.post(f"/api/rigs/{rig_id}/scan", json={"qr_data": str(old["fixture_id"])})
+        assert scanned.status_code == 200, scanned.text
+        added = next(f for f in (await fixtures_by_name(client, rig_id)).values()
+                     if f["id"] == scanned.json()["rig_fixture_id"])
+        assert clear_of(column, added["position_x"], added["position_z"])
+        assert added["position_y"] == 0.0
+
+
+class TestSlideOneFixture:
+
+    def test_a_record_with_no_place_yet_is_taken_as_the_middle_of_the_floor(self):
+        from types import SimpleNamespace
+
+        from app.services.room_scan.pillars import slide_fixture_clear_of_pillars
+
+        shell = {"source": "scan", "room": dict(ROOM), "pillars": [pillar(0.0, 0.0)]}
+        record = SimpleNamespace(position_x=None, position_y=None, position_z=None)
+        assert slide_fixture_clear_of_pillars(shell, record) == "Pillar 1"
+        assert clear_of(pillar(0.0, 0.0), record.position_x, record.position_z) and record.position_y is None
+
+        elsewhere = SimpleNamespace(position_x=3.0, position_y=None, position_z=None)
+        assert slide_fixture_clear_of_pillars(shell, elsewhere) is None
+        assert (elsewhere.position_x, elsewhere.position_z) == (3.0, None), "a clear place is not touched"
+        assert slide_fixture_clear_of_pillars(None, record) is None
