@@ -706,10 +706,12 @@ class EffectsEngine:
         self._beam_palette: Optional[str] = None
         self.gobo_gate = palettes.GoboGate()
         self._gobo_order: List[str] = []
+        self._gobo_order_key: Optional[Tuple] = None
         self._palette_phrase_key: Optional[Tuple] = None
         self._palette_phrase_start = False
         self._position_palette: Optional[str] = None
         self._focus_anchors: Optional[Dict[str, Any]] = None
+        self._library_movement: Optional[str] = None    # the look library's own movement
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -1408,7 +1410,7 @@ class EffectsEngine:
 
         # The geometry the looks need: each head's place on its truss, which
         # way its truss faces, and the point the rig plays to. See live_looks.
-        look_rig = live_looks.build_rig([f for f in movers if _is_motion_capable(f)])
+        look_rig = live_looks.build_rig([f for f in movers if _is_motion_capable(f)], self._focus_anchors)
 
         # Movement is beat-locked and section-aware. Which look runs is the
         # look library's choice: one that fits the moment, never the one
@@ -1443,15 +1445,24 @@ class EffectsEngine:
         # order), and the gobo/beam palette as a primary change of its own.
         gobo_on = self.palette_settings.gobo_auto
         if gobo_on:
-            self._gobo_order = palettes.gobo_fixtures(all_fixtures, group_selection(self.fixtures, "all"))
+            selection = group_selection(self.fixtures, "all")
+            order_key = (id(self.fixtures), len(all_fixtures), tuple(selection))
+            if order_key != self._gobo_order_key:
+                self._gobo_order_key = order_key
+                self._gobo_order = palettes.gobo_fixtures(all_fixtures, selection)
         self.busk_governor.kinds = (busking.PRIMARY_CHANGES + (busking.BEAM,)
                                     if gobo_on and self._gobo_order else busking.PRIMARY_CHANGES)
         change = self.busk_governor.decide(
             section=section, phrase=phrase, bar=bar_clock, now=float(self.time), tier=tier,
             density_ceiling=len(busking.DENSITY_SPEEDS) - 1 if fast_ok else busking.DEFAULT_DENSITY)
         change_kind = change.kind if change is not None else None
-        new_look = change_kind in (busking.SECTION, busking.POSITION)
-        moves_change = new_look or change_kind == busking.DENSITY
+        # D12b: with position palettes on, a position change point moves the
+        # heads to the next focus point under the running look (its motion and
+        # phase carry on); a section change still takes the section's look.
+        focus_on = self.palette_settings.position_focus
+        palette_move = focus_on and change_kind == busking.POSITION
+        new_look = change_kind == busking.SECTION or (change_kind == busking.POSITION and not palette_move)
+        moves_change = new_look or change_kind == busking.DENSITY or palette_move
         recall = change.recall if change is not None else None
         if change is not None:
             self._busk_density_speed = busking.DENSITY_SPEEDS[change.density]
@@ -1505,6 +1516,7 @@ class EffectsEngine:
                         ))
             self._rebuild_active_pattern = look.name if look is not None else movement
             self._rebuild_look_movement = movement
+            self._library_movement = movement
             self._rebuild_style_speed = style_speed
             self._rebuild_style_amp = style_amp
             self._rebuild_look_speed = look_speed
@@ -1520,6 +1532,8 @@ class EffectsEngine:
             # look is taken: a chase's length scales a beat-locked phase.
             self._rebuild_dimmer = (
                 live_dimmer.fit_to_tempo(live_dimmer.dimmer_of(look), clock_bpm) if look is not None else None)
+        if focus_on:
+            self._choose_position_palette(change_kind, section, tier, recall)
         pattern = self._rebuild_look_movement
 
         # Fit the look's speed to the tempo, so nothing outruns a head at any
@@ -3610,6 +3624,29 @@ class EffectsEngine:
         gate.aim({fid: palettes.wheel_for(palette, place, palettes.has_prism(by_id[fid]))
                   for place, fid in enumerate(self._gobo_order) if fid in by_id})
 
+    def _choose_position_palette(self, change_kind: Optional[str], section: str, tier: int,
+                                 recall: Optional[busking.LookIdentity]) -> None:
+        """D12b: the position palette (a focus point), only on a change point that
+        is a section change or a position change. The heads aim at it with the
+        library look's motion and phase laid over it (`palettes.palette_look_name`)."""
+        current = self._position_palette
+        palette = None
+        if change_kind == busking.SECTION:
+            if recall is not None and recall.position in palettes.POSITIONS_BY_NAME:
+                palette = palettes.POSITIONS_BY_NAME[recall.position]
+            else:
+                in_use = {i.position for i in self.busk_governor.identities.values() if i.position}
+                if current:
+                    in_use.add(current)
+                palette = palettes.choose_position(section, tier, avoid=in_use)
+        elif change_kind == busking.POSITION:
+            palette = (palettes.next_position(current, section, tier) if current
+                       else palettes.choose_position(section, tier))
+        if palette is not None:
+            self._position_palette = palette.name
+            base = self._library_movement or self._rebuild_look_movement or live_looks.DEFAULT_LOOK
+            self._rebuild_look_movement = palettes.palette_look_name(palette.name, base)
+
     def _apply_gobo_palettes(self) -> None:
         """D12b, last on the frame (after the mix, the stage style and move in
         black): each texture fixture's wheel takes its palette's gobo and prism
@@ -3873,8 +3910,10 @@ class EffectsEngine:
         # D12b: a new rig's wheels are at home and its texture role is its own.
         self.gobo_gate.reset()
         self._gobo_order = []
+        self._gobo_order_key = None
         self._beam_palette = None
         self._position_palette = None
+        self._focus_anchors = None      # the installer hands over the new rig's room
 
         self._mib_states.clear()
         # D10: a new rig has no positions to keep and no movement to follow.

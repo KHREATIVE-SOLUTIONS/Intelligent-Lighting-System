@@ -73,7 +73,7 @@ def wave_of(look_name: Optional[str], heads: Sequence, motion, speed: float) -> 
     """The movement wave of a look on these heads, or None for a look that holds still."""
     if not look_name or not heads:
         return None
-    look = live_looks.LOOKS.get(look_name) or live_looks.LOOKS[live_looks.DEFAULT_LOOK]
+    look = live_looks.look_of(look_name)
     tops: List[Tuple[str, float]] = []
     cycle = None
     for head in heads:

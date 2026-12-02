@@ -61,9 +61,26 @@ def record_live_rig(app, *, rig_id: Optional[int], name: Optional[str], demo: bo
     app.state.live_rig = {"id": rig_id, "name": name, "demo": demo, "fixtures": fixtures}
 
 
-def install_patched_rig(app, manager, *, rig_id: Optional[int], name: Optional[str]) -> int:
+def rig_focus_targets(rig) -> List[Any]:
+    """D12b: the focus targets the rig's room gives (DJ booth, dance floor,
+    audience, its custom points), for the position palettes. Empty when the rig
+    has no room or it cannot be read: the palettes then use the rig's geometry."""
+    try:
+        from app.services.focus_presets.targets import all_targets
+
+        return all_targets(getattr(rig, "room_shell", None), getattr(rig, "focus_targets", None))
+    except Exception:
+        return []
+
+
+def install_patched_rig(app, manager, *, rig_id: Optional[int], name: Optional[str],
+                        focus_targets: Optional[List[Any]] = None) -> int:
     """Put a rig from the database on stage and release the demo's output hold."""
     version = swap_fixture_manager(app, manager)
+    engine = getattr(app.state, "effects_engine", None)
+    set_targets = getattr(engine, "set_focus_targets", None) if engine is not None else None
+    if callable(set_targets):
+        set_targets(focus_targets)
     app.state.dmx_output_held = False
     _sync_output_hold(app)
     record_live_rig(

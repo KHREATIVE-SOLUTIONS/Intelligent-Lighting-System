@@ -343,3 +343,154 @@ def test_gobo_palettes_switched_off_send_the_wheels_home_under_the_same_rule():
     assert not engine.gobo_gate.target                 # all home, then released
     for fid in engine._gobo_order:
         assert engine.fixtures.fixtures[fid].gobo == 0.0
+
+
+# --- position palettes (focus points) ----------------------------------------------------
+
+
+def _club_rig(anchors=None):
+    from app.services.effects import live_looks as L
+
+    manager, _ = create_venue_rig("club_night")
+    movers = [f for f in manager.fixtures.values()
+              if "pan" in f.channels and float(getattr(f, "pan_range", 0) or 0) > 0]
+    return L, L.build_rig(movers, anchors)
+
+
+def test_position_palettes_are_reachable_by_name_and_leave_the_library_looks_alone():
+    from app.services.effects import live_looks as L
+
+    assert not set(L.PALETTE_LOOKS) & set(L.LOOKS)
+    assert set(L.POSITIONS) == {"centre", "columns", "fan", "cross"}   # unchanged
+    for p in P.POSITION_PALETTES:
+        name = P.palette_look_name(p.name, "columns_tilt_ripple")
+        assert name in L.PALETTE_LOOKS, name
+    # The ceiling sweep always sweeps; a fly-out holds on a palette.
+    assert P.palette_look_name("ceiling", "centre_tilt_unison") == "pal_ceiling_sweep_unison"
+    assert P.palette_look_name("floor", "centre_fly_fan") == "pal_floor_hold"
+    assert P.palette_look_name("audience", "fan_circle_ripple") == "pal_audience_circle_ripple"
+
+
+def test_position_palettes_aim_at_the_rooms_focus_targets_when_the_rig_has_a_room():
+    from app.services.focus_presets.targets import default_targets
+
+    shell = {"room": {"width": 16.0, "depth": 20.0},
+             "risers": [{"kind": "stage", "is_dj_booth": True, "center_x": 0.0, "center_z": -8.0,
+                         "width": 4.0, "depth": 2.0, "base_height": 0.0, "height": 1.0}],
+             "dance_floor": {"center_x": 1.0, "center_z": 3.0, "radius": 4.0}}
+    anchors = P.anchors_from_targets(default_targets(shell))
+    assert set(anchors) == {"dj_booth", "floor", "audience"}
+    assert anchors["floor"] == (1.0, 0.0, 3.0)
+    L, rig = _club_rig(anchors)
+    for head in rig.heads:
+        assert L.head_target("pal_floor_hold", head, rig, 0.0) == L._keep_in_front(head, (1.0, 0.0, 3.0))
+    # The audience line: heads spread along it by their place on the truss, mirrored.
+    (ax, ay, az), (bx, _by, _bz) = anchors["audience"]
+    for head in rig.heads:
+        x, y, z = L.palette_audience(head, rig)
+        assert y == pytest.approx(ay) and z == pytest.approx(az)
+        assert x == pytest.approx(ax + (bx - ax) * (head.u + 1) / 2)
+    # Without a room the rig's own geometry places the same palettes.
+    _L, bare = _club_rig(None)
+    assert L.palette_floor(bare.heads[0], bare) == bare.focus
+
+
+def test_position_palette_ceiling_sweep_throws_high_and_stays_inside_the_lean_limit():
+    L, rig = _club_rig()
+    leans = []
+    for head in rig.heads:
+        for beats in (0.0, 1.0, 2.0, 3.0):
+            pan, tilt = L.head_pan_tilt("pal_ceiling_sweep_unison", head, rig, beats)
+            leans.append(abs(tilt))
+    assert max(leans) <= L.LEAN_MAX_DEG + 1e-6
+    assert statistics.mean(leans) > 55.0              # high and far: the most a look throws
+
+
+def _position_state(engine):
+    return engine._position_palette, engine._rebuild_look_movement
+
+
+def test_position_palettes_a_returning_section_recalls_its_focus_point():
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    show.engine.set_palettes(position="focus")
+    (_, v1), (_, c1), (_, v2), (_, c2) = _play(show, SONG, probe=_position_state)
+    assert v1[0] in P.POSITIONS_BY_NAME and c1[0] in P.POSITIONS_BY_NAME and v1[0] != c1[0]
+    assert v1[1].startswith("pal_") and c1[1].startswith("pal_")
+    assert (v2, c2) == (v1, c1)
+    assert show.engine.busk_governor.identities["verse"].position == v1[0]
+
+
+def test_position_palettes_one_primary_change_per_change_point():
+    engine, changes = _one_change_at_a_time("club_night", position="focus")
+    bars = [b for b, _ in changes]
+    assert all(b - a >= 2 for a, b in zip(bars, bars[1:])), changes
+    moves = [dims for _b, dims in changes if dims == ["position"]]
+    assert moves, changes                       # the heads move to the next focus point, alone
+    for _b, dims in changes[1:]:
+        # Inside the section the library look (dimmer shape, strobe mode) stays: a
+        # focus change is the position and nothing else.
+        assert "look" not in dims, changes
+        assert len(dims) == 1, changes
+    assert engine._rebuild_look_movement.startswith("pal_")
+
+
+def test_position_palettes_room_targets_come_with_the_rig_and_go_with_it():
+    from app.services.focus_presets.targets import default_targets
+
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    engine = show.engine
+    engine.set_focus_targets(default_targets({"room": {"width": 12.0, "depth": 14.0}}))
+    assert set(engine._focus_anchors) == {"floor", "audience"}         # no booth in that room
+    assert engine.palettes_status()["position"]["room_targets"] == ["audience", "floor"]
+    engine.set_fixture_manager(create_venue_rig("small_nightclub")[0])
+    assert engine._focus_anchors is None                                # a new rig, a new room
+    engine.set_focus_targets(None)
+    assert engine._focus_anchors is None
+
+
+# --- all three together ------------------------------------------------------------------
+
+
+def test_all_palettes_together_one_change_at_a_time_and_a_frame_well_under_50_ms():
+    engine, changes = _one_change_at_a_time("club_night", colour="library", gobo="auto", position="focus")
+    for _b, dims in changes[1:]:
+        assert len(dims) == 1, changes
+    seen = {d[0] for _b, d in changes[1:]}
+    assert {"position", "colour", "beam"} <= seen, changes
+    status = engine.palettes_status()
+    assert status["colour"]["scheme"] and status["gobo"]["palette"] and status["position"]["palette"]
+
+    # Cost: 200 moving heads, every one with a gobo wheel and a prism, palettes on
+    # against palettes off. The added cost per frame is the hard rule (< 50 ms);
+    # it is far below that.
+    def cost(**settings):
+        show = Show(_mover_rig(200))
+        show.engine.set_palettes(**settings)
+        for _ in range(int(4 * BAR_S * FPS)):
+            show.step("chorus", energy=0.7)
+        return sorted(show.update_s[30:])
+
+    off = cost()
+    on = cost(colour="library", gobo="auto", position="focus")
+    added = statistics.median(on) - statistics.median(off)
+    assert added < 0.010, (statistics.median(off), statistics.median(on))
+    # The 95th percentile, not the max: one scheduler stall under load is not the frame's cost.
+    assert on[int(0.95 * len(on))] < 0.050
+
+
+def _mover_rig(n):
+    from app.services.demo.venue_presets import MOVER_CHANNELS
+    from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
+
+    manager = FixtureGroupManager()
+    per_universe = 512 // 16
+    manager.add_fixtures([
+        Fixture(id=f"mh{i}", name=f"Mover {i}", universe=i // per_universe,
+                dmx_address=1 + 16 * (i % per_universe), x=float(i % 20) - 9.5, y=6.0,
+                z=float(i // 20) - 4.5, fixture_type="spot", pan_range=540.0, tilt_range=270.0,
+                channels=dict(MOVER_CHANNELS))
+        for i in range(n)
+    ])
+    return manager
