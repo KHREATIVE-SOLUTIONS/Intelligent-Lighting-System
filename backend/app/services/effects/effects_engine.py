@@ -2934,7 +2934,9 @@ class EffectsEngine:
                 (f.id, getattr(f, "universe", 0), f.dmx_address, len(f.channels),
                  str(getattr(f, "fixture_type", "")),
                  # The shutter guard is built from the profile's ranges.
-                 id(getattr(f, "range_values", None)), len(getattr(f, "range_values", None) or ()))
+                 id(getattr(f, "range_values", None)), len(getattr(f, "range_values", None) or ()),
+                 # D9: a curve set on the profile re-patches the stage.
+                 str(getattr(f, "dimmer_curve", "linear")))
                 for f in fixtures.values()
             ))
             if key != self._output_stage_patch_key:
@@ -2947,12 +2949,20 @@ class EffectsEngine:
                     stage.set_patch({})
                 else:
                     guards = getattr(self.fixtures, "shutter_guard_patch", None)
+                    curves = getattr(self.fixtures, "dimmer_curve_patch", None)
+                    guard_patch = guards() if guards is not None else None
                     try:
                         stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch(),
-                                        shutter_guards=guards() if guards is not None else None)
+                                        shutter_guards=guard_patch,
+                                        dimmer_curves=curves() if curves is not None else None)
                     except TypeError:
-                        # A stage that knows nothing of the shutter guard.
-                        stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch())
+                        try:
+                            # A stage that knows nothing of dimmer curves.
+                            stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch(),
+                                            shutter_guards=guard_patch)
+                        except TypeError:
+                            # Nor of the shutter guard.
+                            stage.set_patch(self.fixtures.light_patch(), self.fixtures.strobe_patch())
                 self._output_stage_patch_key = key
         except Exception:
             # The stage keeps its last policy and patch; unpatched slots are

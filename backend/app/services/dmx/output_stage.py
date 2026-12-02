@@ -18,6 +18,11 @@ round it. It owns five things:
 * the **watchdog**, which fades the rig to black when the show engine stops
   producing frames.
 
+It also puts each fixture's **dimmer curve** (D9, ``fixture_realism.py``) on
+its dimmer, or on the colours of a fixture with none, once: after the grand
+master and before the flash limiter, so the limiter judges the bytes that go
+out. 0 stays 0 and full stays full on every curve.
+
 It works on bytes, and bytes do not say which slot is a dimmer and which is a
 pan. The patch (``set_patch``) tells it. A slot the patch does not cover is
 treated as light: an unknown channel that is dimmed or slowed by mistake is a
@@ -84,6 +89,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
+
+from app.services.dmx.fixture_realism import IDENTITY_CURVES, curve_lut, normalise_curve
 
 
 SLOTS = 512
@@ -183,6 +190,32 @@ class _UniversePatch:
     guards: List[Any] = field(default_factory=list)
     guard_key: Any = None
     guard_lut: Optional[np.ndarray] = None
+    # D9, dimmer curves. `curve_luts` holds one 256-byte row per curve in use.
+    # Dimmer slots are curved byte by byte (`curve_slots`, row `curve_rows`).
+    # A fixture with no dimmer has its colour slots in `virtual_slots`, owned
+    # by `virtual_owner`, and is curved on its brightest colour, all its
+    # colours scaled by the one factor so that the hue holds.
+    curve_luts: np.ndarray = field(default_factory=lambda: np.zeros((0, 256), dtype=np.float64))
+    curve_slots: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+    curve_rows: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+    virtual_slots: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+    virtual_owner: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+    virtual_rows: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.intp))
+
+    def apply_curves(self, level: np.ndarray) -> None:
+        """D9: put this universe's levels (light, 0-255, whole numbers) through
+        each fixture's dimmer curve, in place. 0 stays 0 and 255 stays 255."""
+        if self.curve_slots.size:
+            asked = np.clip(level[self.curve_slots], 0, 255).astype(np.intp)
+            level[self.curve_slots] = self.curve_luts[self.curve_rows, asked]
+        if self.virtual_slots.size:
+            values = np.clip(level[self.virtual_slots], 0, 255)
+            peak = np.zeros(self.virtual_rows.size)
+            np.maximum.at(peak, self.virtual_owner, values)
+            target = self.curve_luts[self.virtual_rows, peak.astype(np.intp)]
+            factor = np.where(peak > 0.0, target / np.maximum(peak, 1.0), 0.0)
+            level[self.virtual_slots] = np.minimum(
+                255.0, np.floor(values * factor[self.virtual_owner] + 0.5))
 
     def guard_tables(self, max_hz: Optional[float]) -> np.ndarray:
         """One row of 256 bytes per guarded slot, for this limit (None: no strobing)."""
@@ -203,6 +236,62 @@ class _UniversePatch:
 
 
 _UNPATCHED = _UniversePatch()
+
+
+def _build_curves(entry: _UniversePatch, fixtures: Iterable[Mapping[str, Any]]) -> None:
+    """Fill a universe's D9 curve tables from what `set_patch` was given.
+
+    A slot is curved at most once: a slot named twice keeps its first curve,
+    and a slot a fixture gives as a dimmer is never curved as a colour too.
+    """
+    rows: Dict[str, int] = {}
+    luts: List[np.ndarray] = []
+    taken = np.zeros(SLOTS, dtype=bool)
+    curve_slots: List[int] = []
+    curve_rows: List[int] = []
+    virtual_slots: List[int] = []
+    virtual_owner: List[int] = []
+    virtual_rows: List[int] = []
+
+    def clean(slots: Any) -> List[int]:
+        out: List[int] = []
+        for slot in slots or ():
+            try:
+                slot = int(slot)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= slot < SLOTS and not taken[slot]:
+                taken[slot] = True
+                out.append(slot)
+        return out
+
+    for item in fixtures or ():
+        try:
+            curve = normalise_curve(item.get("curve"))
+        except AttributeError:
+            continue
+        if curve is None or curve in IDENTITY_CURVES:
+            continue
+        if curve not in rows:
+            rows[curve] = len(luts)
+            luts.append(curve_lut(curve).astype(np.float64))
+        row = rows[curve]
+        dimmers = clean(item.get("dimmers"))
+        curve_slots.extend(dimmers)
+        curve_rows.extend([row] * len(dimmers))
+        colours = clean(item.get("virtual"))
+        if colours:
+            owner = len(virtual_rows)
+            virtual_rows.append(row)
+            virtual_slots.extend(colours)
+            virtual_owner.extend([owner] * len(colours))
+    if luts:
+        entry.curve_luts = np.vstack(luts)
+    entry.curve_slots = np.asarray(curve_slots, dtype=np.intp)
+    entry.curve_rows = np.asarray(curve_rows, dtype=np.intp)
+    entry.virtual_slots = np.asarray(virtual_slots, dtype=np.intp)
+    entry.virtual_owner = np.asarray(virtual_owner, dtype=np.intp)
+    entry.virtual_rows = np.asarray(virtual_rows, dtype=np.intp)
 
 
 class _Budget:
@@ -544,7 +633,8 @@ class OutputStage:
 
     def set_patch(self, patch: Optional[Mapping[int, Iterable[Mapping[int, str]]]],
                   strobe_slots: Optional[Mapping[int, Iterable[int]]] = None,
-                  shutter_guards: Optional[Mapping[int, Mapping[int, Any]]] = None) -> None:
+                  shutter_guards: Optional[Mapping[int, Mapping[int, Any]]] = None,
+                  dimmer_curves: Optional[Mapping[int, Iterable[Mapping[str, Any]]]] = None) -> None:
         """Say what each patched slot is.
 
         ``patch`` maps a universe to its fixtures, each a mapping of 0-based
@@ -559,6 +649,12 @@ class OutputStage:
         ``guard_table(max_hz)`` returning the 256 bytes each value may be sent
         as (`ChannelRangeValues`). Left out, no slot is guarded and shutter
         bytes pass through as they always did.
+
+        ``dimmer_curves`` (D9) maps a universe to its fixtures' dimmer curves,
+        each ``{"curve": name, "dimmers": [slots], "virtual": [slots]}``:
+        the dimmer slots are curved byte by byte, the colour slots of a
+        fixture with no dimmer together on their brightest. Left out, or a
+        linear or raw curve, the bytes pass through as they always did.
         """
         built: Dict[int, _UniversePatch] = {}
 
@@ -622,6 +718,9 @@ class OutputStage:
                     slots.append(slot)
                     entry.guards.append(guard)
             entry.guard_slots = np.asarray(slots, dtype=np.intp)
+        for universe, fixtures in (dimmer_curves or {}).items():
+            entry = built.setdefault(int(universe), new_entry())
+            _build_curves(entry, fixtures)
         with self._lock:
             self._patch = built
 
@@ -683,6 +782,10 @@ class OutputStage:
             level[patch.inverted] = 255.0 - level[patch.inverted]
             if scale != 1.0:
                 level[patch.mastered] = np.floor(level[patch.mastered] * scale)
+            # D9: each fixture's dimmer curve, once, on the level after the
+            # master. Before the limiter, so the limiter judges the bytes that
+            # really go out and a curve can never slip a flash past it.
+            patch.apply_curves(level)
             state.seen_lit |= patch.unpatched & (raw > 0)
             # A strobe fixture is off while strobes are disabled. Dark here,
             # ahead of the limiter, so what it was asked to do is never seen
@@ -878,6 +981,8 @@ class OutputStage:
             "shutter_strobe_max_hz": self.shutter_strobe_max_hz,
             "shutter_guarded_slots": int(sum(entry.guard_slots.size for entry in self._patch.values())),
             "shutter_guarded_frames": self.guarded_frames,
+            "dimmer_curved_slots": int(sum(
+                entry.curve_slots.size + entry.virtual_slots.size for entry in self._patch.values())),
             "frames": self.frames,
             "limited_frames": self.limited_frames,
             "patched_universes": sorted(self._patch),

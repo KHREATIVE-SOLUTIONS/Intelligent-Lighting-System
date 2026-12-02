@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import math
 
 from app.services.dmx.channel_ranges import ChannelRangeValues, conventional_ranges
+from app.services.dmx.fixture_realism import IDENTITY_CURVES, normalise_curve
 from app.services.dmx.output_stage import (
     ROLE_COLOUR, ROLE_COLOUR_INVERTED, ROLE_FIXED, ROLE_INTENSITY, ROLE_INTENSITY_INVERTED,
 )
@@ -67,6 +68,17 @@ class Fixture:
     # strobe and dimmer channels whose profile says which bytes open, close
     # and strobe. A channel missing from here is driven on fixed numbers.
     range_values: Dict[str, ChannelRangeValues] = field(default_factory=dict)
+
+    # D9, fixture realism, from the profile (`fixture_realism.resolve_realism`).
+    # The curve is applied in the output stage; the lamp's rise and fall are a
+    # model for the previs, which nothing in the output path reads. The
+    # defaults are an LED's and change no byte. `profile_id` is the library
+    # row, so a profile edit reaches the fixtures built from it.
+    dimmer_curve: str = "linear"
+    lamp_type: str = "led"
+    rise_ms: float = 0.0
+    fall_ms: float = 0.0
+    profile_id: Optional[int] = None
 
     # Current state
     pan: float = 0.0
@@ -492,6 +504,44 @@ def fixture_light_roles(fixture: Fixture) -> Dict[int, str]:
     return roles
 
 
+def fixture_dimmer_curve(fixture: Fixture) -> Optional[Dict[str, object]]:
+    """D9: the fixture's dimmer curve as the output stage needs it, or None.
+
+    A fixture with a dimmer channel is curved on that channel (and on every
+    repeat of it, "dimmer_2" on a multi-cell bar), byte by byte. One without
+    a dimmer is dimmed through its colours (the virtual dimmer of
+    `_render_fixture`), so the same curve is put on its additive colour slots
+    together, on the brightest of them, keeping the hue. Subtractive flags
+    and everything that is not light are never curved. None for a linear or
+    raw curve, which leave every byte as it is.
+    """
+    curve = normalise_curve(getattr(fixture, 'dimmer_curve', None))
+    if curve is None or curve in IDENTITY_CURVES:
+        return None
+    base = int(getattr(fixture, 'dmx_address', 0) or 0) - 1
+    if not 0 <= base < 512:
+        return None
+    dimmers: List[int] = []
+    colours: List[int] = []
+    for name, offset in fixture.channels.items():
+        try:
+            slot = base + int(offset)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= slot < 512:
+            continue
+        kind = canonical_channel_name(name)
+        if kind == 'dimmer':
+            dimmers.append(slot)
+        elif kind in COLOR_CHANNELS:
+            colours.append(slot)
+    if dimmers:
+        return {"curve": curve, "dimmers": dimmers, "virtual": []}
+    if colours:
+        return {"curve": curve, "dimmers": [], "virtual": colours}
+    return None
+
+
 class FixtureGroupManager:
     """
     Manages fixtures and groups for effect application.
@@ -706,6 +756,15 @@ class FixtureGroupManager:
             guards = fixture_shutter_guards(fixture)
             if guards:
                 patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), {}).update(guards)
+        return patch
+
+    def dimmer_curve_patch(self) -> Dict[int, List[Dict[str, object]]]:
+        """D9: per universe, each fixture's dimmer curve, for the output stage."""
+        patch: Dict[int, List[Dict[str, object]]] = {}
+        for fixture in self.fixtures.values():
+            curve = fixture_dimmer_curve(fixture)
+            if curve:
+                patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), []).append(curve)
         return patch
 
     def get_dmx_frames(self, master: float = 1.0) -> Dict[int, List[int]]:
