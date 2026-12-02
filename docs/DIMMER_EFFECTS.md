@@ -1827,9 +1827,11 @@ so a tempo that moves changes every step length and refits the flash limit (D3, 
   - *Beat clock* (`effects_engine.py`): it takes a tempo (on acquiring or on a challenge) only from a
     real comb peak: the best score stands 10% over the median, and is a local peak standing 25% over
     its surroundings within 15% of its tempo (kicks measure 0.47-0.9; flat and swelling input under
-    0.02). A drum-aware analyser still naming the tempo the clock holds (within 2%) stops the comb's
-    challengers: after a long breakdown the first kicks once pulled the clock to 130 and 116. The
-    range now runs to 210 BPM.
+    0.02). While the comb is weak (its onsets under 0.3 of their recent peak, as when the beats come
+    back after a long breakdown), a drum-aware analyser still naming the tempo the clock holds
+    (within 2%) stops the comb's challengers: those first kicks once pulled the clock to 130 and 116.
+    A full comb is never held back, so a real change still re-locks within D6's 2 s. The range now
+    runs to 210 BPM.
   - *Analyser* (`audio_analyzer.py`): once the tracker has published a tempo, it stays the published
     tempo through low confidence; `tempo_confidence` still reads 0 then.
   - *Tracker* (`tempo_tracker.py`): the first tempo is published when two estimates agree on its
