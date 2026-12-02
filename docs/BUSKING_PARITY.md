@@ -185,7 +185,7 @@ See `docs/DIMMER_EFFECTS.md` (D12b) for the details, the limits and how to try i
 |---|---|---|
 | (b) colour schemes from a library | **Have** (colour = library) | `COLOUR_SCHEMES`: 9 designed pairs and triads. A section's scheme is recalled with the turn it opened on, and a colour change point turns it (`EffectsEngine._scheme_colours`). Beams take colour 1, the bed colour 2, the bars a triad's colour 3 |
 | (a) a texture/gobo role | **Have** (gobo = auto) | `palettes.gobo_fixtures`: fixtures with a gobo wheel, in selection order. The dimmer roles are unchanged |
-| (b) gobo/beam palettes | **Have**, with generic slot values | `BEAM_PALETTES` by section and tier, a primary change of its own (`busking.BEAM`, `ChangeGovernor.kinds`). `GoboGate` changes a wheel only at intensity 0 or on a phrase start (`_apply_gobo_palettes`) |
+| (b) gobo/beam palettes | **Have**; per-profile slots since D12c | `BEAM_PALETTES` by section and tier, a primary change of its own (`busking.BEAM`, `ChangeGovernor.kinds`). `GoboGate` changes a wheel only at intensity 0 or on a phrase start (`_apply_gobo_palettes`). D12c: a profile's gobo slot table (`fixture_library/gobo_wheel.py`, from GDTF or named ranges) gives each head its own slot by meaning, never a shake or scroll; a profile without one keeps the generic values |
 | (b) focus points as position palettes | **Have** (position = focus) | `POSITION_PALETTES` (floor, DJ booth, audience, ceiling sweep), `live_looks.PALETTE_POSITIONS`, from the rig's room targets (`live_rig.rig_focus_targets`) or its geometry |
 
 So (a) and (b) are no longer Partial when the libraries are on. The governor's rule still holds with all
@@ -202,9 +202,9 @@ D12b took its section policy and slot names instead.
 
 In order of show impact:
 
-1. **(b) Per-profile gobo slots.** The gobo palettes send a typical wheel's values, because the engine has
-   no profile slot table: "dots" is byte 30 on every fixture. On a real head the gobo shown may not be
-   the one named. Read the slots from the profile (GDTF and OFL carry them) and pick by what a slot is.
+1. **(b) Gobo charts for the bundled heads.** D12c reads per-profile slots from GDTF and from named ranges,
+   but none of the bundled gobo heads has a sourced chart yet, so they keep the generic values. Each needs
+   its manual's DMX chart checked against the bundled mode's layout (`DIMMER_EFFECTS.md`, D12c).
 2. **Turn the libraries on by default**, once they have been watched on a real rig. They are opt-in today.
 3. **Gobos without a clock lock.** With no phrase grid a wheel changes only in the dark. A rig whose gobo
    heads never go fully dark keeps its gobo until the music stops or the clock locks.

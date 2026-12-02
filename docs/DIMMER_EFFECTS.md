@@ -1441,6 +1441,98 @@ buttons**. Code: `effects/busking.py` (the decisions), wired into `_update_fixtu
   - `tests/integration/test_api_busking_parity.py`: the status, the round trip and validation.
   - `frontend/src/__tests__/BuskingStatus.test.tsx`: the wording, and that the view is read only.
 
+## What changed (D12c: gobo slot tables per fixture profile)
+
+D12b's gobo/beam palettes used one typical wheel's values for every head, so a real head could show
+the wrong gobo, and on many wheels the sharp palette's high values (0.82, 0.92) shake or scroll it.
+D12c gives each fixture profile its own gobo wheel slot table, and the palettes pick from it by meaning.
+Still no manual controls: the card only reads. Code: `fixture_library/gobo_wheel.py` (the table),
+`gdtf_parser._gobo_wheel`, `rig_loader._gobo_table`, and `palettes.wheel_for` / `GOBO_MEANINGS`.
+
+- **The table** (`GoboWheelTable`), stored on the profile as `fixtures.gobo_wheel` (JSON, migration 014):
+  - `open`: the range that leaves the beam open;
+  - `slots`: each static gobo, with its index on the wheel, its DMX range, a meaning tag (`dots`, `star`,
+    `spiral`, `breakup`, `lines`, `grid`, `cone`, `sharp`, or `texture` for an unnamed look) and its name;
+  - `shake`: ranges that shake a gobo;
+  - `scroll`: ranges that rotate, scroll, spin or randomise the wheel;
+  - `prism`: the prism's `in` and `out`, where the fixture has one;
+  - `source`: where it came from (`gdtf`, `profile ranges`, or a manual).
+
+  A stored slot whose centre lies in open, a shake or a scroll range is dropped as it is read. A table can
+  therefore never hand out an unsafe byte, even when it was written by hand.
+- **Where a table comes from**, in this order:
+  - **GDTF import** fills the column from the file's `<Wheels>` (slot names) and from each channel function's
+    attribute: `Gobo1` is the static slots, `Gobo1SelectShake` / `WheelShake` are shakes, and every other
+    gobo function (`SelectSpin`, `WheelSpin`, `WheelRandom`, `WheelIndex`, ...) is a scroll. The attribute
+    decides, not the set names: a shake function's sets carry the same names ("Dots") as the static ones.
+    This runs on every GDTF path (fixture import, rig import, MVR).
+  - A bundled definition may carry a `gobo_wheel` too. It is seeded with the fixture, and backfilled onto a
+    library that was seeded before the definition had one. A table someone entered or imported is never
+    overwritten.
+  - **Otherwise the rig loader reads one from the mode's first gobo channel's named `value_ranges`** (and
+    the first prism channel that is not a rotation): "Open", "Gobo 3", "Dots", "Gobo 1 shake", "Wheel
+    rotation". An OFL import, or a chart typed into the fixture editor, therefore works without the column.
+    A name that says nothing ("No function", "Reset", an unknown word) is never taken for a slot.
+  - **Otherwise there is no table**, and the generic values stay.
+  - **Measured on a real chart:** the snapshot's Chauvet Intimidator Spot 260 reads as open 0-7, seven
+    gobos 8-63, shakes 64-119 and wheel rotation 128-255. The sharp palette's generic bytes, 209 and 234,
+    would have spun its wheel. With the table every pick is a slot centre between 8 and 63.
+- **The bundled profiles have no table yet.** None of the 18 bundled gobo heads (Intimidator Spot 375Z,
+  Rogue R2 Spot, Robin Pointe/MegaPointe/Spikie/BMFL/T1, MAC Quantum, ERA 600, Platinum FWD, Smarty Hybrid,
+  Focus Spot 5Z, Vizi Beam 12RX, Ayrton Ghibli/Mistral/Perseo, Maverick MK2, Thrill Mini) has a sourced
+  gobo chart: `VALUE_RANGES_PROVENANCE.md` already counts 0 of 36 gobo channels sourced, and the local OFL
+  snapshot matches none of them (the T1 was refused for a phantom second wheel). A slot typed from memory is
+  the defect the provenance rules forbid, so they keep the generic values. To give one a table, check its
+  manual's DMX chart against the bundled mode's channel layout, then either add `"gobo_wheel": {...}` (with
+  `"source": "<manual and revision>"`) to the definition, or add the gobo channel's `value_ranges`.
+- **Picking a slot** (`palettes.wheel_for(palette, place, prism_ok, table)`):
+  - Each palette gobo asks for meanings, most wanted first (`GOBO_MEANINGS`). For example, "dots" asks for
+    dots then texture, "sharp_cone" for cone then sharp, and "tight_spot" for sharp then cone. It gets the
+    **centre byte of the first static slot**, in wheel order, with the first meaning the wheel has.
+  - A wheel with none of the meanings still gets one of its own static slots, never a generic byte. The
+    palette's B gobo avoids the A gobo's slot, so neighbouring heads still differ.
+  - **Open is always the profile home** (`OPEN_WHEEL`), never the table's open centre. The gate's "at home"
+    and the release when the palette is switched off are unchanged.
+  - The prism goes in at the centre of the table's "in" range. It is left out when the table names none:
+    with a table, the generic 0.5 is never used.
+  - The level handed to the renderer is `(byte + 0.5) / 255`, because the renderer truncates. Tested for all
+    256 bytes.
+- **Repeated channels.** On a fixture with a table, a second channel typed `gobo` or `prism` (a second wheel,
+  a prism rotation) is held at its home. It no longer mirrors wheel 1's byte, which there could shake a
+  static wheel or spin the prism. A fixture without a table mirrors exactly as before.
+- **Hard rules kept:**
+  - The wheel still changes only at intensity 0 or on a phrase start (`GoboGate` is unchanged).
+  - Selection order, not ids: the A/B split still walks the "all" group's stored order.
+  - Full black and every intensity rule are untouched: a gobo is not light.
+  - **With the gobo palette off the output is byte-identical.** A test plays the same show with and without
+    tables and compares every frame.
+- **Status and UI** (read only): `GET /api/effects/palettes` `gobo` gains `tabled` (texture heads with a
+  table) and `slots` (the names of their own slots on show, in selection order). The card's palette line
+  shows them: "Palettes: … · gobo soft texture (Dots, Leaves breakup) on 6 heads, 2 waiting for black · …".
+  On a rig with no tables the line reads as in D12b.
+- **Known limits:**
+  - Only the first gobo wheel is driven. A second wheel stays at its home, as in D12b.
+  - The meaning tag comes from the slot's name. A gobo named only "Gobo 4" is a `texture`, so it is reached
+    only as a fallback.
+  - The table belongs to the profile, not to the mode. A fixture whose modes lay the gobo channel out
+    differently needs the table written for the mode the rig patches.
+  - A fixture without a table keeps D12b's generic values and its mirrored repeats.
+- **Tests:** `tests/unit/test_gobo_slot_tables.py`:
+  - a chart reads as open, slots, shakes, scrolls and a prism, and round-trips through the stored form;
+  - names that say nothing are never slots, and stored unsafe slots are dropped;
+  - every byte survives the level round trip;
+  - a tabled fixture gets the named slot's centre for each palette, and no palette value ever falls in a
+    shake or scroll range (also for a wheel of unnamed slots);
+  - a fixture without a table keeps the generic values;
+  - a tabled fixture's second wheel and prism rotation stay at home;
+  - **on the wire** (`club_night`), tabled heads show only their own slot centres, untabled heads only the
+    generic bytes, and the status names the slots;
+  - with the gobo palette off, tables change no byte;
+  - GDTF import fills the table, keeping the shake function's slot-named sets as shakes; a GDTF without
+    wheel data has none;
+  - the loader prefers the stored table, then the named ranges of wheel 1 (not wheel 2, not the prism
+    rotation), then none; the importer carries the column.
+
 ## What changed (D12b: palette libraries)
 
 The next three gaps in `docs/BUSKING_PARITY.md`, built as automation. There are still **no hit, flash,
@@ -1544,12 +1636,9 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
     costs about 2 ms more than with them off (median 6.3 ms against 8.5 ms here). The test holds the added
     median under 10 ms and the 95th percentile under 50 ms.
 - **Known limits:**
-  - **Gobo slot values are a typical wheel's, not the fixture's.** The engine has no per-profile gobo slot
-    table, so "dots" is 0.12 of the channel (byte 30) on every fixture. The same goes for "prism in" (0.5).
-    On a real head the gobo shown may not be the one named. Per-profile slots are the next step.
-  - **The top of a gobo channel** is, on many real wheels, wheel shake or continuous scroll, not a fixed
-    gobo. The sharp-beam palette's 0.82 and 0.92 could then shake or scroll the beam. D8 does not see
-    that, because a gobo is not light. Per-profile slots would fix this as well.
+  - **A fixture without a gobo slot table still gets the generic values** ("dots" is byte 30, "prism in"
+    0.5), and on such a head the top of the channel (the sharp palette's 0.82 and 0.92) may shake or
+    scroll. D12c gives a profile its own table; see there for which profiles have one.
   - Gobo rotation, zoom, iris and frost are not driven: they stay at their homes.
   - **Switched on mid-song**, a library applies from the next change point, but sections already heard
     in that song keep their remembered look without a palette (an identity is kept from a section's first
@@ -1595,6 +1684,23 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
   - `frontend/src/__tests__/PaletteStatus.test.tsx`: the wording, and that the view is read only.
 
 ## How to try it
+
+**D12c gobo slot tables:** the demo rigs carry no fixture profiles, so use a database rig.
+1. Import a moving head whose wheel the source describes:
+   - a GDTF file (Fixtures → import GDTF), or
+   - an OFL fixture from the local snapshot whose gobo channel names its slots.
+   `GET /api/fixtures/{id}` shows `gobo_wheel` for a GDTF. For an OFL import, the gobo channel's
+   `value_ranges` list "Open", "Gobo 2", "Gobo 2 shake" and so on.
+2. Patch a few of those heads into a rig, activate it, and switch the gobo library on:
+   `POST /api/effects/palettes` with `{"gobo": "auto"}`.
+3. Play a track with verses, choruses and a drop in auto mode, with the Group Dimmer Effect card open.
+   - The palette line names the heads' own slots: "gobo soft texture (Dots, Leaves breakup) on 4 heads".
+   - On the DMX monitor, the head's gobo channel shows only the centres of its static slots, and never a
+     value from its chart's shake or rotation rows, even in the drop's sharp beams.
+   - The rule from D12b still holds: a lit gobo never changes mid-phrase.
+4. A bundled head (or any profile without a table) behaves exactly as in D12b.
+5. `{"gobo": "off"}` puts every wheel home on the next dark frame or phrase line. From then on the output
+   is the same, byte for byte, as a show that never had tables.
 
 **D12b palette libraries:** play a track with verses, choruses and a drop in auto mode, on a rig with
 moving heads that have gobo wheels (`club_night` among the demo rigs), with the Group Dimmer Effect card
