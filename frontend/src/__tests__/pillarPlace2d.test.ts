@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { RoomShell } from '../types';
 import {
   carriedPillarText, dropClearOfPillars, dropPillarWords, keepMovesClearOfPillars, pillarSlideText,
-  placeClearOfPillars, planAllows, standingMoves,
+  placeClearOfPillars, planAllows, standingMoves, typedPlaceClearOfPillars,
 } from '../components/rig/pillarPlace2d';
 import { PILLAR_CLEARANCE, clearOfPillars, pillarAt, scanPillars } from '../components/rig/previs/pillars';
 import { insideWalls, roomPlan } from '../components/rig/roomPlan2d';
@@ -148,6 +148,28 @@ describe('the 3D view drop or nudge', () => {
     expect(dropClearOfPillars(short, { x: 0, y: 3, z: 0 })).toEqual({ x: 0, z: 0, clear: true });
     expect(dropClearOfPillars({ ...rig, room_shell: null }, { x: 0, y: 3, z: 0 })).toEqual({ x: 0, z: 0, clear: true });
     expect(dropPillarWords({ x: 0, z: 0, clear: true })).toBe('');
+  });
+});
+
+describe('a place typed into the properties panel (slice 48)', () => {
+  const rig = { stage_width: 6, stage_depth: 4, room_shell: shell([ROUND]) };
+
+  it('is slid beside a pillar it was typed into, inside the walls, and a second time moves nothing', () => {
+    const place = typedPlaceClearOfPillars(rig, fixture(1, 0.1, 0));
+    expect(place.pillar).toBe('Pillar 1');
+    expect(place.clear).toBe(true);
+    expect(place.z).toBe(0);
+    expect(pillarAt(place.x, place.z, scanPillars(rig.room_shell))).toBeNull();
+    expect(insideWalls(roomPlan(rig.room_shell)!.walls!, place.x, place.z)).toBe(true);
+    expect(typedPlaceClearOfPillars(rig, fixture(1, place.x, place.z))).toEqual({ x: place.x, z: place.z, clear: true });
+  });
+
+  it('leaves a clear place, a fixture over a short pillar, a room with none and a half-typed number alone', () => {
+    expect(typedPlaceClearOfPillars(rig, fixture(1, 2, 1))).toEqual({ x: 2, z: 1, clear: true });
+    const short = { ...rig, room_shell: shell([{ ...ROUND, height: 1 }]) };
+    expect(typedPlaceClearOfPillars(short, fixture(1, 0, 0))).toEqual({ x: 0, z: 0, clear: true });
+    expect(typedPlaceClearOfPillars({ ...rig, room_shell: null }, fixture(1, 0, 0))).toEqual({ x: 0, z: 0, clear: true });
+    expect(typedPlaceClearOfPillars(rig, fixture(1, Number.NaN, 0)).pillar).toBeUndefined();
   });
 });
 

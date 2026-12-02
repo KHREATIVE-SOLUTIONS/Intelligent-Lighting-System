@@ -15,6 +15,7 @@ import { paletteClickSpot, planTrussTargets, roomPlan } from './roomPlan2d';
 import { scanPillars } from './previs/pillars';
 import {
   carriedPillarText, keepMovesClearOfPillars, pillarSlideText, placeClearOfPillars, planAllows, standingMoves,
+  typedPlaceClearOfPillars,
 } from './pillarPlace2d';
 import {
   heightIdsOf, heightsBefore, nearestTruss, rowOf, snapshotPositions, withMoves, withSnapshot,
@@ -856,6 +857,32 @@ export default function RigBuilder() {
     }
   };
 
+  // Slice 48: a place typed into a pillar is slid beside it once the field is left.
+  const handleFixturePositionSettled = async () => {
+    const current = rigRef.current;
+    if (!current || selectedFixtureIds.size !== 1) return;
+    const fixtureId = Array.from(selectedFixtureIds)[0];
+    const fixture = current.fixtures.find((f) => f.id === fixtureId);
+    if (!fixture) return;
+    const place = typedPlaceClearOfPillars(current, fixture);
+    if (!place.pillar) return;
+    if (!place.clear) {
+      setNotice({ severity: 'error', text: `${fixture.name || 'This fixture'} is inside ${place.pillar}: there is no clear place inside the walls.` });
+      return;
+    }
+    if (place.x === fixture.position_x && place.z === fixture.position_z) return;
+    applyRig({
+      ...current,
+      fixtures: current.fixtures.map((f) => (f.id === fixtureId ? { ...f, position_x: place.x, position_z: place.z } : f)),
+    });
+    setNotice({ severity: 'success', text: `Moved clear of ${place.pillar}.` });
+    try {
+      await rigsApi.updateFixture(current.id, fixtureId, { position_x: place.x, position_z: place.z });
+    } catch {
+      await fetchRig();
+    }
+  };
+
   const handleCheckFixture = async (fixtureId: number) => {
     // Read again first: the box decides what this fixture can be checked for
     // from its mode and address as they are now, not as they were on load.
@@ -1156,6 +1183,7 @@ export default function RigBuilder() {
                 fixture={selectedFixture}
                 availableModes={selectedFixture.fixture?.modes}
                 onChange={handleFixturePropertyChange}
+                onPositionSettled={() => { void handleFixturePositionSettled(); }}
               />
             </Paper>
           )}

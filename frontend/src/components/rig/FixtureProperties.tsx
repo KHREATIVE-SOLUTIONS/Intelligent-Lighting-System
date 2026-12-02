@@ -40,9 +40,13 @@ interface FixturePropertiesProps {
   fixture: RigFixture;
   availableModes?: Fixture['modes'];
   onChange: (updates: Partial<RigFixture>) => void;
+  /** A position field was left: the place typed is final, and can be kept out of a pillar (slice 48). */
+  onPositionSettled?: () => void;
 }
 
-export default function FixtureProperties({ fixture, availableModes = [], onChange }: FixturePropertiesProps) {
+export default function FixtureProperties({
+  fixture, availableModes = [], onChange, onPositionSettled,
+}: FixturePropertiesProps) {
   return (
     <Box sx={{ p: 1.5 }}>
       <Typography variant="subtitle2" gutterBottom>
@@ -150,6 +154,7 @@ export default function FixtureProperties({ fixture, availableModes = [], onChan
             fullWidth
             value={fixture.position_x}
             onChange={(e) => onChange({ position_x: Number(e.target.value) })}
+            onBlur={onPositionSettled}
             inputProps={{ step: 0.1 }}
           />
         </Grid>
@@ -161,6 +166,7 @@ export default function FixtureProperties({ fixture, availableModes = [], onChan
             fullWidth
             value={fixture.position_y}
             onChange={(e) => onChange({ position_y: Number(e.target.value) })}
+            onBlur={onPositionSettled}
             inputProps={{ step: 0.1 }}
           />
         </Grid>
@@ -172,6 +178,7 @@ export default function FixtureProperties({ fixture, availableModes = [], onChan
             fullWidth
             value={fixture.position_z}
             onChange={(e) => onChange({ position_z: Number(e.target.value) })}
+            onBlur={onPositionSettled}
             inputProps={{ step: 0.1 }}
           />
         </Grid>

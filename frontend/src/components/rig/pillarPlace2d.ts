@@ -136,6 +136,24 @@ export function dropClearOfPillars(
   });
 }
 
+/**
+ * A place typed into the properties panel, settled once its field is left
+ * (slice 48): never while it is being typed, so a number half written is never
+ * moved. The 2D plan's own rule (`planAllows`), so the panel, the plan and a
+ * drag agree. The server slides a typed place too (PUT .../fixtures/{id}), and
+ * one cleared here is already clear, so it is stored as it is.
+ */
+export function typedPlaceClearOfPillars(
+  rig: Pick<Rig, 'stage_width' | 'stage_depth' | 'room_shell'>, fixture: Placed,
+): PillarPlace {
+  const { position_x: x, position_y: y, position_z: z } = fixture;
+  if (![x, y, z].every(Number.isFinite)) return { x, z, clear: true };
+  return placeClearOfPillars(
+    x, y, z, scanPillars(rig.room_shell),
+    planAllows(roomPlan(rig.room_shell)?.walls ?? null, rig.stage_width, rig.stage_depth),
+  );
+}
+
 /** " Moved clear of Pillar 1." after the 3D view's own words, or nothing. */
 export function dropPillarWords(place: PillarPlace): string {
   if (!place.pillar) return '';
