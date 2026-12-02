@@ -39,7 +39,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer
+from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import strobe_drive_channel
@@ -678,6 +678,18 @@ class EffectsEngine:
         # accents and pops placed by the show itself, every one granted by a
         # ledger of the flashes the output stage would count.
         self.smart_hits = dimmer_hits.SmartHits()
+        # D12 (busking): one primary look change per change point with a hold,
+        # the energy tier it reads, a returning section's look recalled, the
+        # big tools kept in reserve, and the club or stage/camera venue style.
+        self.busk_governor = busking.ChangeGovernor(
+            int(getattr(self.config, "major_change_min_bars", busking.MIN_HOLD_BARS) or busking.MIN_HOLD_BARS))
+        self.busk_energy = busking.EnergyTier()
+        self.restraint = busking.RestraintBudget()
+        self.venue_style = busking.VenueStyle()
+        self._busk_density_speed = 1.0
+        self._rebuild_colour_target: Optional[RGB] = None
+        self._stage_prev: Dict[str, float] = {}
+        self._stage_t: Optional[float] = None
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -1392,29 +1404,54 @@ class EffectsEngine:
         # The beat clock's own tempo, the one that advances `beats`.
         clock_period = float(self._clock_period or 0.0)
         clock_bpm = (60.0 / clock_period) if clock_period > 0.0 else bpm
-        new_look = False
-        if phrase is None:
-            # No phrase grid without a locked clock: a new look every few bars.
-            if bar_clock >= self._rebuild_pattern_hold_until_bar:
-                new_look = True
-                hold_bars = max(1, int(getattr(self.config, "major_change_min_bars", 2) or 2))
-                self._rebuild_pattern_hold_until_bar = bar_clock + hold_bars
-        elif (section, phrase) != self._rebuild_pattern_key:
-            self._rebuild_pattern_key = (section, phrase)
-            new_look = True
+        # D12: the energy tier of each whole bar (with hysteresis), the restraint
+        # budget it opens, and the change governor. A change point (a phrase
+        # line, or every couple of bars without a lock) changes ONE of position
+        # (a new look), colour or movement density, and nothing changes again
+        # for two bars. A section change lands the section's whole look - the
+        # one it opened with last time, if it has been heard in this song.
+        tier = self.busk_energy.observe(bar_clock, energy)
+        self.restraint.update(float(delta_time or 0.0), tier=tier, section=section,
+                              playing=energy > float(self.config.silence_threshold))
+        fast_ok = self.restraint.allows(busking.FAST_CHASE)
+        change = self.busk_governor.decide(
+            section=section, phrase=phrase, bar=bar_clock, now=float(self.time), tier=tier,
+            density_ceiling=len(busking.DENSITY_SPEEDS) - 1 if fast_ok else busking.DEFAULT_DENSITY)
+        change_kind = change.kind if change is not None else None
+        new_look = change_kind in (busking.SECTION, busking.POSITION)
+        moves_change = new_look or change_kind == busking.DENSITY
+        recall = change.recall if change is not None else None
+        if change is not None:
+            self._busk_density_speed = busking.DENSITY_SPEEDS[change.density]
+        if moves_change and not new_look and self._mib_may_hold() and self._rebuild_motion_used is not None:
+            # D10 for a density change: a lit head keeps its old speed until it is dark.
+            for head in look_rig.heads:
+                if head.fid in self._rebuild_head_pos:
+                    self.move_in_black.hold(head.fid, move_in_black.HeldLook(
+                        pattern=self._rebuild_look_movement, motion=self._rebuild_motion_used,
+                        speed=self._rebuild_speed_used, amp=self._rebuild_amp_used,
+                        colour=(self._rebuild_base_color.r, self._rebuild_base_color.g,
+                                self._rebuild_base_color.b),
+                        section=self._rebuild_section_used or section,
+                        since_beats=beats, since_time=float(self.time),
+                    ))
         if new_look:
             programme = self._programme_level
-            look = self._look_library.choose(
-                section=section,
-                energy=live_library.look_energy(section, programme),
-                mood=live_library.mood_of(self._smoothed_valence, self._smoothed_arousal),
-                characters=live_library.audio_characters(
-                    energy=energy, bass=bass, flux=flux, section=section,
-                    programme_level=programme, impact=self.time < self._drop_hit_until,
-                ),
-                bar=bar_clock,
-                style_movements=style_look["patterns"] if style_look else None,
-            )
+            look = None
+            if recall is not None and recall.look is not None:
+                look = self._look_library.recall(recall.look)
+            if look is None:
+                look = self._look_library.choose(
+                    section=section,
+                    energy=live_library.look_energy(section, programme),
+                    mood=live_library.mood_of(self._smoothed_valence, self._smoothed_arousal),
+                    characters=live_library.audio_characters(
+                        energy=energy, bass=bass, flux=flux, section=section,
+                        programme_level=programme, impact=self.time < self._drop_hit_until,
+                    ),
+                    bar=bar_clock,
+                    style_movements=style_look["patterns"] if style_look else None,
+                )
             movement, look_speed, look_amp = live_library.movement_of(look)
             # D10: every head already showing a look keeps it until it is dark
             # (or the wait runs out); the first look of a show has nothing to keep.
@@ -1454,18 +1491,21 @@ class EffectsEngine:
         # would jump the heads. The tempo is the beat clock's own, the one
         # that advances `beats`, not the figure clamped for display. Fitted
         # again if the section or the rig changes under the look.
-        fit_key = (pattern, section, look_rig.heads)
+        # D12: the movement density (half, normal or double time) is part of the speed.
+        density_speed = self._busk_density_speed
+        fit_key = (pattern, section, look_rig.heads, density_speed)
         if new_look or self._rebuild_fit_key != fit_key:
             self._rebuild_fit_key = fit_key
             self._rebuild_speed_fit = live_looks.speed_fit(
                 pattern, look_rig, motion,
-                speed=self._rebuild_style_speed * self._rebuild_look_speed,
+                speed=self._rebuild_style_speed * self._rebuild_look_speed * density_speed,
                 amp=self._rebuild_style_amp * self._rebuild_look_amp,
                 bpm=clock_bpm,
                 max_pan_deg_per_s=live_moves.MAX_PAN_DEG_PER_S,
                 max_tilt_deg_per_s=live_moves.MAX_TILT_DEG_PER_S,
             )
-        move_speed = self._rebuild_style_speed * self._rebuild_look_speed * self._rebuild_speed_fit
+        move_speed = (self._rebuild_style_speed * self._rebuild_look_speed * density_speed
+                      * self._rebuild_speed_fit)
         move_amp = self._rebuild_style_amp * self._rebuild_look_amp
         mib = self.move_in_black
         if mib.held and not self._mib_may_hold():
@@ -1507,7 +1547,8 @@ class EffectsEngine:
         elif section == "buildup":
             base_floor = 0.74
             chase_floor = 0.20
-            chase_steps_per_beat = 3.0
+            # D12: the build's fastest chase waits until the restraint budget opens it.
+            chase_steps_per_beat = 3.0 if fast_ok else 2.4
             chase_heads = 3
             chase_falloff = 0.20
         elif section == "chorus":
@@ -1617,6 +1658,12 @@ class EffectsEngine:
             and flux > 0.055
             and (beat or high > 0.72)
         )
+        # D12: the snare strobe is a reserve tool; it waits for the budget.
+        if snare_trigger and not self.restraint.allows(busking.STROBE):
+            if strobe_enabled_runtime and (self.time - self._rebuild_snare_last_trigger) > 0.5:
+                self.restraint.withhold(busking.STROBE)
+                self._rebuild_snare_last_trigger = self.time
+            snare_trigger = False
         now = self.time
         if snare_trigger and (now - self._rebuild_snare_last_trigger) > max(0.05, float(self.config.strobe_refractory_s)):
             self._rebuild_snare_last_trigger = now
@@ -1655,10 +1702,9 @@ class EffectsEngine:
         # Hold base color for musical phrases so mood color is stable: a new
         # colour on a section change or a phrase line, and none at all while a
         # DJ is blending into the next record (that gets one when it lands).
-        if phrase is None:
-            recolour = self.time >= self._rebuild_color_hold_until
-        else:
-            recolour = (section, phrase) != self._rebuild_color_key
+        # D12: only a section change or a colour change point recolours; the
+        # governor decided which (one primary change at a time).
+        recolour = change_kind in (busking.SECTION, busking.COLOUR) or self._rebuild_colour_target is None
         if self._track_transition > 0.0 and self._rebuild_color_key is not None:
             recolour = False
         if recolour:
@@ -1669,23 +1715,37 @@ class EffectsEngine:
                 for head in look_rig.heads:
                     if head.fid in self._rebuild_head_pos:
                         mib.hold_colour(head.fid, held, held_section, beats, float(self.time))
-            self._rebuild_color_key = (section, phrase) if phrase is not None else None
-            palette_color = self.color.get_color(self.audio_features, 0, 0.0)
-            emotional_color = self._rebuild_get_emotional_color(section)
-            section_emotion_mix = {
-                "breakdown": 0.66,
-                "verse": 0.36,
-                "buildup": 0.48,
-                "chorus": 0.56,
-                "drop": 0.62,
-            }.get(section, 0.42)
-            self._rebuild_base_color = palette_color.blend(emotional_color, section_emotion_mix)
-            phrase_s = max(2.4, min(6.0, (8.0 * 60.0) / max(60.0, bpm)))
-            self._rebuild_color_hold_until = self.time + phrase_s
+            self._rebuild_color_key = (section, phrase)
+            if recall is not None:
+                # D12: a returning section opens in the colour it opened with.
+                held_colour = RGB(*recall.colour)
+                self._rebuild_base_color = held_colour
+            else:
+                palette_color = self.color.get_color(self.audio_features, 0, 0.0)
+                held_colour = self._rebuild_get_emotional_color(section)
+                section_emotion_mix = {
+                    "breakdown": 0.66,
+                    "verse": 0.36,
+                    "buildup": 0.48,
+                    "chorus": 0.56,
+                    "drop": 0.62,
+                }.get(section, 0.42)
+                self._rebuild_base_color = palette_color.blend(held_colour, section_emotion_mix)
+            # The colour settles on the mood as it was at this change, and holds
+            # there until the next colour change: it no longer drifts with the mood.
+            self._rebuild_colour_target = held_colour
+        if change_kind == busking.SECTION:
+            # D12: the look this section opened with, for when it returns.
+            target = self._rebuild_colour_target or self._rebuild_base_color
+            self.busk_governor.remember(section, busking.LookIdentity(
+                look=self._look_library.current.name if self._look_library.current is not None else None,
+                colour=(target.r, target.g, target.b),
+                density=change.density,
+            ))
 
-        # Gentle continuous blend toward current emotional target avoids abrupt color jumps.
-        live_emotional = self._rebuild_get_emotional_color(section)
-        self._rebuild_base_color = self._rebuild_base_color.blend(live_emotional, 0.018)
+        # A gentle settle onto the held colour avoids an abrupt jump.
+        if self._rebuild_colour_target is not None:
+            self._rebuild_base_color = self._rebuild_base_color.blend(self._rebuild_colour_target, 0.018)
         base_color = self._rebuild_base_color
         bed_color = live_roles.secondary_colour(base_color.r, base_color.g, base_color.b, section)
         white_accent = 0.0
@@ -1703,7 +1763,9 @@ class EffectsEngine:
                 self._white_accent_level = max(self._white_accent_level, min(0.42, bass_hit))
             # Extra "pro busker" white lift on high-energy movement peaks.
             # Keeps color identity while adding punch in energetic phrases.
-            if section in {"buildup", "chorus", "drop"} and energy > 0.68:
+            # D12: a full-rig tool, held in reserve until the budget opens it.
+            if section in {"buildup", "chorus", "drop"} and energy > 0.68 \
+                    and self.restraint.allows(busking.FULL_RIG):
                 motion_peak = 0.5 + 0.5 * math.sin(2.0 * math.pi * beat_phase)
                 white_accent += 0.04 + 0.10 * motion_peak
             white_accent += self._white_accent_level
@@ -1811,9 +1873,7 @@ class EffectsEngine:
             if head is not None:
                 fid = head.fid
                 target_pan, target_tilt = live_looks.head_pan_tilt(
-                    pattern, head, look_rig, beats, motion,
-                    speed=self._rebuild_style_speed * self._rebuild_look_speed * self._rebuild_speed_fit,
-                    amp=self._rebuild_style_amp * self._rebuild_look_amp,
+                    pattern, head, look_rig, beats, motion, speed=move_speed, amp=move_amp,
                 )
                 # Never ask for a step a head cannot make: a change of pattern
                 # or section is a glide to the new position, not a jump.
@@ -2780,6 +2840,10 @@ class EffectsEngine:
             return f"the venue's safety profile is {policy}"
         if bool(getattr(self.config, "camera_mode", False)):
             return "camera mode is on"
+        # D12: stage/camera venue style: no rapid shutter effects at all.
+        style = getattr(self, "venue_style", None)
+        if style is not None and style.stage:
+            return "the venue style is stage"
         venue_mode = str(getattr(self.config, "venue_mode", "concert") or "concert").lower()
         if venue_mode in {"theatre", "broadcast", "corporate"}:
             return f"the venue mode is {venue_mode}"
@@ -3294,6 +3358,9 @@ class EffectsEngine:
             energy = float(self.audio_features.energy)
             if self._auto_quiet_since is not None:
                 energy = 0.0  # silence is dark at once
+            # D12: the reserve tools the restraint budget has not opened yet.
+            auto.director.fast_chase_allowed = self.restraint.allows(busking.FAST_CHASE)
+            auto.director.wide_chase_allowed = self.restraint.allows(busking.FULL_RIG)
             # The director keeps deciding while the look has the drop, so the
             # handback is already on the bar grid.
             auto_levels = auto.render(
@@ -3358,7 +3425,89 @@ class EffectsEngine:
                 if fixture is not None and row.get('id') in levels:
                     row['dimmer'] = fixture.dimmer
         if auto_allowed:
+            # D12: stage/camera mode fades and floors the frame before anything
+            # downstream (the flash ledger, move in black, the stage) sees it.
+            self._apply_venue_style(now)
             self._observe_hit_ledger(now)
+
+    # --- D12: busking parity ---------------------------------------------------------
+
+    def _stage_key_fixtures(self) -> Set[str]:
+        """The key light in stage mode: fixtures assigned to a performer zone,
+        otherwise the room-facing bed (static washes and pars), otherwise the
+        moving washes. Never a strobe."""
+        fixtures = self.fixtures.fixtures
+        key: Set[str] = set()
+        try:
+            for zone in list(getattr(self.key_lighting, "_configs", {}) or {}):
+                key.update(str(fid) for fid in self.key_lighting.get_zone_fixtures(zone) or ())
+        except Exception:
+            key = set()
+        key = {fid for fid in key if fid in fixtures}
+        if not key:
+            roles = getattr(self, "_rebuild_roles", None) or {}
+            key = {fid for fid in fixtures if roles.get(str(fid)) == live_roles.BED}
+            if not key:
+                key = {fid for fid in fixtures if roles.get(str(fid)) == live_roles.WASH}
+        return {fid for fid in key if not is_strobe_fixture(fixtures[fid])}
+
+    def _apply_venue_style(self, now: float) -> None:
+        """Stage/camera mode on the final frame: every dimmer fades (a full move
+        takes busking.STAGE_FADE_S at least) and the key light never falls below
+        busking.STAGE_KEY_FLOOR. Club mode touches nothing."""
+        dt = 0.0 if self._stage_t is None else max(0.0, min(0.25, now - self._stage_t))
+        self._stage_t = now
+        if not self.venue_style.stage:
+            self._stage_prev = {}
+            return
+        try:
+            fixtures = self.fixtures.fixtures
+            levels = {fid: float(f.dimmer) for fid, f in fixtures.items() if not is_strobe_fixture(f)}
+            out = busking.stage_frame(levels, self._stage_prev, self._stage_key_fixtures(), dt)
+            cap = max(0.0, min(1.0, float(self.config.audience_intensity_cap)))
+            for fid, level in out.items():
+                fixtures[fid].dimmer = min(cap, level)
+            self._stage_prev = {fid: float(fixtures[fid].dimmer) for fid in out}
+            for row in self._fixture_state_snapshot or ():
+                fixture = fixtures.get(row.get('id'))
+                if fixture is not None and row.get('id') in out:
+                    row['dimmer'] = fixture.dimmer
+        except Exception:
+            logger.exception("Could not apply the stage style on this frame")
+
+    def busking_status(self) -> Dict:
+        """D12, read only: the change governor, the venue style and the restraint budget."""
+        bar = self._phrase_bar() if self._clock_locked else None
+        if bar is None:
+            try:
+                bar = int(math.floor(self._beat_clock_bars()))
+            except Exception:
+                bar = None
+        governor = self.busk_governor.status(float(self.time), bar)
+        governor["energy_tier"] = self.busk_energy.name
+        governor["bar_energy"] = (round(self.busk_energy.bar_energy, 3)
+                                  if self.busk_energy.bar_energy is not None else None)
+        governor["clock_locked"] = bool(self._clock_locked)
+        return {
+            "governor": governor,
+            "venue": self.venue_style.status(),
+            "restraint": self.restraint.status(),
+        }
+
+    def set_venue_style(self, style: str) -> Dict:
+        """D12: club (the default) or stage/camera. Raises ValueError; nothing changes then."""
+        before = self.venue_style.style
+        after = self.venue_style.set_style(style)
+        if after != before:
+            self._stage_prev = {}
+            if self.venue_style.stage:
+                # No shutter FX in stage mode: anything strobing stops now, and
+                # a drain or blackout before a drop glides back.
+                self._clear_strobes()
+                self.smart_hits.release()
+            self._record_safety_event("venue_style_set", {"style": after})
+            self._sync_output_stage()
+        return self.busking_status()
 
     # --- D11: smart automatic hits ------------------------------------------------
 
@@ -3410,6 +3559,9 @@ class EffectsEngine:
 
     def _smart_hits_input(self, beat: group_dimmer.BeatInput, manual: Iterable = ()) -> dimmer_hits.HitInput:
         rig, accents, pops = self._hit_fixture_sets(manual)
+        # D12: the blinders (pops) are a reserve tool; they wait for the budget.
+        if pops and not self.restraint.allows(busking.BLINDERS):
+            pops = []
         prediction = getattr(self.section_manager, "drop_prediction", None)
         return dimmer_hits.HitInput(
             now=float(self.time), beats=beat.audio_beats, bar_offset=int(beat.bar_offset),
@@ -3418,6 +3570,8 @@ class EffectsEngine:
             predicted_confidence=float(getattr(prediction, "confidence", 0.0) or 0.0),
             predicted_seconds=float(getattr(prediction, "seconds_to_drop", 0.0) or 0.0),
             rig=rig, accents=accents, pops=pops,
+            # D12: stage/camera mode makes no blackout of its own.
+            blackout_allowed=not self.venue_style.stage,
         )
 
     def _observe_hit_ledger(self, now: float) -> None:
@@ -3506,6 +3660,9 @@ class EffectsEngine:
         self.group_dimmers.clear()
         self.auto_dimmer.forget()
         self.smart_hits.forget()
+        # D12: a new rig has no look on it, and the stage fade starts from it.
+        self.busk_governor.forget()
+        self._stage_prev = {}
 
         self._mib_states.clear()
         # D10: a new rig has no positions to keep and no movement to follow.
@@ -3959,6 +4116,10 @@ class EffectsEngine:
         self._rebuild_pattern_key = None
         self._rebuild_color_key = None
         self._rebuild_color_hold_until = 0.0
+        # D12: its sections have looks of their own, and its budget starts closed.
+        self.busk_governor.forget()
+        self.restraint.forget()
+        self._rebuild_colour_target = None
 
         print(f"[Effects] Song changed! New palette: {self._current_song_palette.value}")
 

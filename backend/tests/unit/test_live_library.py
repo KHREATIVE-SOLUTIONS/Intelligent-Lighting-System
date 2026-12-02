@@ -330,12 +330,22 @@ def _run(engine, plan, frames_each=180, energy=0.6, bpm=128.0, each_frame=None):
 PLAN = ["verse", "buildup", "drop", "chorus", "breakdown", "verse", "buildup", "drop", "chorus", "drop"]
 
 
-def test_the_engine_runs_looks_from_the_library_and_does_not_repeat_them():
+def test_the_engine_runs_looks_from_the_library_and_a_returning_section_recalls_its_look():
+    # D12 changed this contract. A section heard for the first time gets a new
+    # look, never the one running; a section that returns in the same song gets
+    # the look it opened with last time (busking parity: repeatability).
     looks, _ = _run(_engine(seed=4), PLAN)
     changes = [looks[0]] + [b for a, b in zip(looks, looks[1:]) if a != b]
     assert all(LB.look_named(name) is not None for name in changes), changes
     assert len(changes) >= len(PLAN), "a new section is a new look"
-    assert len(set(changes)) >= 8, changes
+    assert len(set(changes)) >= len(set(PLAN)), changes
+    opened = {}
+    for k, section in enumerate(PLAN):
+        # These sections are shorter than the governor's 2-bar hold, so a
+        # section's look can land a little after it starts; read it at its end.
+        shown = looks[(k + 1) * 180 - 1]
+        opened.setdefault(section, shown)
+        assert shown == opened[section], (section, shown, opened[section])
     # The look running at the end of each section is one tagged for it.
     for k, section in enumerate(PLAN):
         look = LB.look_named(looks[(k + 1) * 180 - 1])
