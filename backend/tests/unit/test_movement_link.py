@@ -63,7 +63,8 @@ def test_the_wave_s_tops_follow_the_look_s_own_phase():
     tops = wave.top_of()
     assert wave.cycle_beats == pytest.approx(MOTION.cycle_beats)
     # A ripple: the centre head tops first, then each pair outward, mirrored pairs together.
-    assert tops["x"] < tops["b"] == pytest.approx(tops["a"]) < tops["k"] == pytest.approx(tops["q"])
+    assert tops["b"] == pytest.approx(tops["a"]) and tops["k"] == pytest.approx(tops["q"])
+    assert tops["x"] < tops["b"] < tops["k"]
     # At each top the head's lean really is at its largest.
     for fid in IDS:
         at_top = _lean(rig, fid, tops[fid] * wave.cycle_beats)

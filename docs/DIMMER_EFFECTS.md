@@ -941,7 +941,157 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
   - **Older test changed:** the D1 case "eases a fall to a level above zero" in
     `previsIntensityFollow.test.ts` is replaced on purpose: an LED fall is now drawn as sent.
 
+## What changed (D10: dimmer plus movement)
+
+Two things, both in the existing paths: heads **move in black** when the automatic look engine changes
+look, and a group dimmer chase or wave can be **linked to the heads' pan/tilt wave**, so light rolls with
+the movement. Code: `move_in_black.py`, `movement_link.py`, `live_looks.wave_timing`, the linked step in
+`group_dimmer.py`, the D5 choice in `dimmer_auto.py`, and `_apply_move_in_black` in the engine.
+
+- **Move in black (MIB), on by default.**
+  - When the live renderer's look library takes a new look (a new section or phrase), every head that
+    already has a position is held on the look it is showing. The old movement keeps running, so a lit
+    head neither jumps nor freezes. A phrase recolour on its own holds the heads' colour the same way.
+    Only the beams' base colour is held: white accents and strobe white still come through.
+  - After the D7 mix, as the last step before `_emit_dmx`, each waiting head is checked on the frame
+    going out:
+    - **Dark** (engine level exactly 0.0, or a master or blackout at 0): it starts toward its new
+      position and takes its new colour **on that frame**. The output stage only ever limits rises, so an
+      engine level of 0.0 is always DMX 0 on the wire: the position bytes change on a frame whose dimmer
+      byte is 0.
+    - **Still lit after `max_wait_beats`** (default 2 beats, on the beat clock; a stopped clock also ends
+      the wait after that many seconds): it glides to its new position at the head's own rate
+      (`live_moves`, the same glide a look change always used), and its colour crosses over 1 beat.
+  - **No intensity is touched.** The dimmer bytes are the same with MIB on or off, frame for frame
+    (tested), so MIB adds no latency to the light. The stage itself costs a dictionary pass over the
+    waiting heads.
+  - A dark frame **starts** the move; it does not finish it. Heads still never turn faster than
+    `MAX_PAN/TILT_DEG_PER_S`, so the head-speed tests stand unchanged.
+  - Not held: the first look of a show (there is nothing before it), and anything while the ambient
+    hold or the idle look have the rig, because those move the heads themselves.
+  - **The older travel dip** (`_apply_mib_transition`, `config.mib_enabled`, from the section templates)
+    is a different thing: it darkens a head while it travels, and it runs on the legacy renderer only.
+    It is unchanged. The section templates rewrite `config.mib_enabled` every frame, which is why the D10
+    switch is separate.
+- **Dimmer linked to the movement** (`link: true` on `POST /group-dimmer/start`, chase or wave).
+  - The renderer publishes its movement each frame as a `MovementWave`: the cycle in beats
+    (`cycle_beats / speed`, after the look's speed fit) and, for each head, the fraction of a cycle at
+    which it is at the **top of its wave**. The top is the furthest lean of a tilt, the far end of a
+    circle's tilt, the full swing of a sweep, and the open end of a fly. That is `live_looks.wave_timing`,
+    the same arithmetic the heads are aimed with.
+  - **Order:** the group's fixtures in the order they reach the top, from the one that tops first. Heads
+    at the same phase share a step: a ripple's mirrored pairs, or one truss of a rows look. Ties keep the
+    selection order, never ids. A fixture that is not in the wave goes with the fixture before it in the
+    selection.
+  - **Phase:**
+    - A linked chase's step `k` starts at its heads' top, so the lit head is the one leaning furthest
+      out (tested against the rendered tilt).
+    - A linked wave has each head's phase set from its top, so its swell peaks there: the middle of the
+      lit part for sine, saw, square and pulse, and just before the drop for a ramp.
+    - Steps can be uneven, because a ripple's tops fall in half a cycle.
+  - **Speed:** one lap per movement cycle, or `link_laps` 2, 4 or 8 laps a cycle. It is in beats, never Hz.
+  - **Beat clock:** the position is `beats / cycle - lead top`, read through the effects' `BeatFollower`.
+    It never runs backwards and never faster than 1.04 times the tempo. It is continuous through a BPM
+    change because the beat clock integrates phase (tested at 128, then 140, then 128). D6 resets are off
+    for a linked run, because its phase is the movement's.
+  - **Flash fit:** the D3 and D4 fit, made by whole movement cycles (x2, x4...). The steps are spread over
+    the longer lap, and each one still lands on its own heads' top. The chase is fitted on its shortest
+    step, so uneven steps can only make it safer.
+  - **Movement stops** (a look that holds still, the rebuild renderer off, link switched off, or heads
+    still waiting to move in black): the effect keeps its last order and runs on at its last rate from
+    where it is, with no jump. When a movement runs again, or a different one starts, the effect takes it
+    at the start of its next lap.
+- **Automatic (D5).**
+  - The build's and the drop's chases link to the movement when a wave is running with **at least 3
+    phases** across the layer's fixtures. One phase is a unison look, which is a rig pulse, not a chase.
+  - The wave counts as running for 4 beats after it was last seen, so the MIB gap at a look change does
+    not flip the choice.
+  - Laps are chosen so the step stays near the table's 1/2 or 1/4 beat, so a build still speeds up.
+  - The width is a third of the movement's steps.
+  - Linking changes the look D5 compares, so a switch lands only by the D5 rules: on the bar, after the
+    2-bar hold, and on phrases.
+  - The look engine's own look changes use MIB as above.
+- **API:**
+  - `GET /api/effects/group-dimmer/move-link` returns:
+    - `mib`: `enabled`, `max_wait_beats`, `waiting` and `waiting_fixtures`, `fading_colour`, and the
+      counts `moved_in_black` and `moved_after_wait`;
+    - `link_enabled`;
+    - `movement`: `running`, `look`, `motion`, `cycle_beats`, `heads`, `phases`;
+    - `linked`: each linked effect's group, `state` (`linked`, `holding` or `waiting`), order, phase and
+      lap length;
+    - `auto_linked`.
+
+    `GET /group-dimmer` carries the same data as `move_link`.
+  - `POST /api/effects/group-dimmer/move-link` takes `{"mib_enabled": true, "max_wait_beats": 2,
+    "link_enabled": true}`, any of them. A wait outside 0.25-16 beats, a non-boolean or an unknown field is
+    refused with 422, and nothing changes.
+  - `POST /group-dimmer/start` takes `link` and `link_laps`. A linked bump or odd/even is refused (400).
+    A linked effect's status adds `linked`, `link_state`, `link_order`, `link_steps`, `link_phase`,
+    `link_lap_beats`, `link_cycle_beats` and `lit`.
+- **UI** (read only): the Group Dimmer Effect card shows:
+  - "Move in black: on (waits up to 2 beats) · 3 fixtures waiting in black";
+  - a line per linked effect, such as "Linked to movement: group Beams · order mh2 → mh1 → … · phase 38% · lap
+    8 beats" ("movement stopped, running on" while it holds);
+  - "Automatic chase linked to movement";
+  - a movement chip.
+
+  There are no buttons, switches or sliders; settings go through the API.
+- **Defaults:** MIB on, 2 beats, link on. No DB migration: the settings live in the engine, like the D7 levels.
+- **Hard rules kept:** every byte still goes through the G2 stage. The flash limit, D8 and the D9 curves
+  are untouched. Off is exactly 0.0 and DMX 0, including through a look change and in a linked chase.
+  Order is the selection's or the wave's, never ids.
+- **Known limits:**
+  - **The link source is the live (rebuild) renderer only.** The legacy, pro and LFO movement engines
+    publish no wave. A linked effect waits dark until it sees one, and runs on alone without one.
+  - **A dark frame cannot hide a whole move.** MIB starts the glide on a dark frame. A head that is lit
+    again before it arrives is seen finishing the move. A true move in black needs a dark gap as long as
+    the travel (about 0.5-1 s for a big move).
+  - Holding is for moving heads: position, the beams' base colour, and the palette narrative of the
+    section it was in. Washes and pars recolour as before, since they are a lit bed through the music and
+    would only ever wait. The live renderer does not drive gobo or beam channels, so there is nothing
+    there to hold.
+  - **Re-linking to a different movement, or the flash fit changing its lap length, lands on a lap
+    boundary, and the phases change there.** That one join is not vetted the way a D6 reset is; the
+    output stage's flash limiter still softens any rise that is too fast.
+  - With `link_laps` above 1, the lead head lights at its top. The other heads light in order in between,
+    not at their own tops.
+  - The movement's own glide at a look change (MIB or not) is not "the wave", so the link holds for those
+    beats.
+- **Tests:**
+  - `tests/unit/test_move_in_black.py`:
+    - a dark head's position bytes change on the change frame, with its dimmer byte 0, before it lights;
+    - a lit head holds for the 2-beat wait (lit throughout), then glides within the head's rate;
+    - switched off, it glides at once;
+    - the dimmer bytes are identical with MIB on and off;
+    - off is DMX 0 through a change;
+    - the wait in beats, its stopped-clock backstop, and master 0;
+    - settings validation;
+    - the stage on a 200-head frame: median under 5 ms, every frame under 50 ms.
+  - `tests/unit/test_movement_link.py`:
+    - each head's top is its greatest lean;
+    - the order comes from the wave, with ties in selection order and not ids;
+    - the linked chase lights the head leaning furthest out;
+    - the linked wave peaks on each top and reaches exactly 0 each cycle;
+    - the phase is continuous at 128, 140, 128;
+    - when the movement stops, there is no jump and the order is kept;
+    - only a chase or wave can be linked;
+    - the D5 choice, the 3-phase rule and its grace;
+    - through the engine and stage, off is DMX 0 while linked.
+  - `tests/integration/test_api_move_link.py` and `frontend/src/__tests__/MoveLinkStatus.test.tsx`.
+
 ## How to try it
+
+**D10 dimmer plus movement:** play a track in auto mode on a rig with moving heads and open the 3D previs.
+At each new phrase or section, watch a head that is lit: it carries on with its old movement and colour,
+and swings to the new look only once a chase or bump takes it dark (or after about 2 beats, as a glide).
+The card's line reads "Move in black: on (waits up to 2 beats) · n fixtures waiting in black" while it
+waits. Then start a linked chase on the heads: `POST /api/effects/group-dimmer/start` with
+`{"group": "<heads>", "effect": "chase", "link": true}`. Once the look is a ripple or rows movement (a tilt,
+sweep or circle), the lit head is always the one leaning furthest out, and the light rolls out from the
+centre with the beams. The card shows "Linked to movement: group … · order … · phase …". In a build or a drop
+the automatic layer does this by itself ("Automatic chase linked to movement"). `POST
+/api/effects/group-dimmer/move-link` with `{"mib_enabled": false}` shows the difference: lit heads swing at
+once.
 
 **D9 fixture realism:** open a rig in the rig editor and select a fixture. Its details end with a line
 such as "Dimmer curve: Linear · LED, instant". Make one profile a tungsten lamp:
