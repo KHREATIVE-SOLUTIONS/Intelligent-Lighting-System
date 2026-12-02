@@ -212,3 +212,134 @@ def test_default_palette_settings_leave_the_show_output_unchanged():
     # Switching the libraries on and off before the show leaves no trace on the wire.
     _show2, toggled = _wire_frames("club_night", toggle=True)
     assert toggled == frames
+
+
+# --- gobo / beam palettes --------------------------------------------------------------
+
+
+def test_gobo_gate_a_lit_wheel_waits_and_changes_in_the_dark_or_on_a_phrase_start():
+    gate = P.GoboGate()
+    gate.aim({"a": (0.12, 0.0), "b": (0.42, 0.5)})
+    assert gate.shown == {"a": P.OPEN_WHEEL, "b": P.OPEN_WHEEL}     # wheels start at home
+    for _ in range(100):                                            # lit, mid-phrase: waits, however long
+        assert gate.step({"a": 0.6, "b": 0.01}, phrase_start=False) == []
+    assert sorted(gate.waiting()) == ["a", "b"]
+    assert gate.step({"a": 0.0, "b": 0.3}, phrase_start=False) == ["a"]   # dark: a changes
+    assert gate.shown["a"] == (0.12, 0.0) and gate.shown["b"] == P.OPEN_WHEEL
+    assert gate.step({"a": 0.9, "b": 0.9}, phrase_start=True) == ["b"]    # a phrase start: b changes lit
+    assert gate.settled and gate.changes_dark == 1 and gate.changes_phrase == 1
+
+
+def test_gobo_texture_role_and_a_b_split_follow_selection_order_never_id():
+    from app.services.effects.fixture_groups import Fixture
+
+    def mover(fid, x):
+        channels = {"dimmer": 0} if fid == "m9" else {"dimmer": 0, "gobo": 1, "prism": 2}
+        return Fixture(id=fid, name=fid, dmx_address=1, x=x, fixture_type="spot", channels=channels)
+
+    fixtures = [mover("m1", 0.0), mover("m2", 1.0), mover("m3", 2.0), mover("m9", 3.0)]
+    order = P.gobo_fixtures(fixtures, ["m3", "m9", "m1", "m2"])
+    assert order == ["m3", "m1", "m2"]                 # the selection's order; m9 has no wheel
+    palette = P.BEAMS_BY_NAME["soft_texture"]
+    wheels = [P.wheel_for(palette, place, True) for place in range(len(order))]
+    assert wheels[0][0] == P.GOBO_SLOTS[palette.gobo_a]
+    assert wheels[1][0] == P.GOBO_SLOTS[palette.gobo_b]
+    assert wheels[2][0] == P.GOBO_SLOTS[palette.gobo_a]
+    prism = P.BEAMS_BY_NAME["aerial_prism"]
+    assert P.wheel_for(prism, 0, True)[1] == P.PRISM_IN
+    assert P.wheel_for(prism, 0, False)[1] == 0.0      # no prism on the fixture: none asked for
+
+
+def _gobo_slots(engine):
+    """(fixture id, dimmer slot, gobo slot) for every universe-0 fixture with a gobo wheel."""
+    out = []
+    for fid in engine._gobo_order:
+        f = engine.fixtures.fixtures[fid]
+        if int(getattr(f, "universe", 0) or 0) != 0:
+            continue
+        base = f.dmx_address - 1
+        out.append((fid, base + f.channels["dimmer"], base + f.channels["gobo"]))
+    return out
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["locked_clock", "no_phrase_grid"])
+def test_gobo_changes_on_the_wire_only_at_intensity_0_or_on_a_phrase_start(locked):
+    """Without a locked clock there are no phrase starts, so every gobo change must be dark."""
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    show.locked = locked
+    engine = show.engine
+    engine.set_palettes(gobo="auto")
+    plan = [("verse", 0.45, 16), ("buildup", 0.65, 8), ("drop", 0.85, 8), ("breakdown", 0.3, 8),
+            ("chorus", 0.7, 16)]
+    if not locked:
+        # No phrase starts at all: a wheel waits for black. A bar of silence
+        # after each section (the music stops: the rig is dark) gives it one.
+        plan = [step for item in plan for step in (item, (item[0], 0.0, 1))]
+    prev = None
+    changed_dark = changed_phrase = 0
+    slots = None
+    for section, energy, bars in plan:
+        for _ in range(int(bars * BAR_S * FPS)):
+            show.step(section, energy=energy)
+            wire = show.wire
+            if wire is None:
+                continue
+            slots = slots or _gobo_slots(engine)
+            if prev is not None:
+                for fid, dim_slot, gobo_slot in slots:
+                    if wire[gobo_slot] != prev[gobo_slot]:
+                        if wire[dim_slot] == 0:
+                            changed_dark += 1
+                        else:
+                            assert engine._palette_phrase_start, (fid, show.bar(), wire[dim_slot])
+                            changed_phrase += 1
+            prev = bytes(wire)
+    assert slots, "club_night has movers with gobo wheels"
+    assert changed_dark + changed_phrase >= len(slots), (changed_dark, changed_phrase)
+    if not locked:
+        assert changed_phrase == 0 and changed_dark >= len(slots)
+    assert engine.busk_governor.kinds == B.PRIMARY_CHANGES + (B.BEAM,)
+
+
+def test_gobo_palettes_a_returning_section_recalls_its_beam_palette():
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    show.engine.set_palettes(gobo="auto")
+    (_, v1), (_, c1), (_, v2), (_, c2) = _play(show, SONG, probe=lambda e: e._beam_palette)
+    assert v1 in P.BEAMS_BY_NAME and c1 in P.BEAMS_BY_NAME and v1 != c1
+    assert (v2, c2) == (v1, c1)
+    assert show.engine.busk_governor.identities["chorus"].beam == c1
+
+
+def test_gobo_palettes_one_primary_change_per_change_point_and_the_beam_takes_its_turn():
+    engine, changes = _one_change_at_a_time("club_night", gobo="auto")
+    bars = [b for b, _ in changes]
+    assert all(b - a >= 2 for a, b in zip(bars, bars[1:])), changes
+    beam_changes = [dims for _b, dims in changes if "beam" in dims]
+    assert beam_changes and all(dims == ["beam"] for dims in beam_changes), changes
+
+
+def test_gobo_palettes_on_a_rig_without_gobo_wheels_change_nothing():
+    from .test_busking_parity import _wash_rig
+
+    show = Show(_wash_rig())
+    show.engine.set_palettes(gobo="auto")
+    _play(show, [("verse", 0.5)], bars=10)
+    assert show.engine._gobo_order == []
+    assert show.engine.busk_governor.kinds == B.PRIMARY_CHANGES
+    assert not show.engine.gobo_gate.target
+
+
+def test_gobo_palettes_switched_off_send_the_wheels_home_under_the_same_rule():
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    engine = show.engine
+    engine.set_palettes(gobo="auto")
+    _play(show, [("chorus", 0.7)], bars=10)
+    assert any(w != P.OPEN_WHEEL for w in engine.gobo_gate.shown.values())
+    engine.set_palettes(gobo="off")
+    _play(show, [("chorus", 0.7)], bars=10)
+    assert not engine.gobo_gate.target                 # all home, then released
+    for fid in engine._gobo_order:
+        assert engine.fixtures.fixtures[fid].gobo == 0.0

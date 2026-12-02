@@ -1434,6 +1434,18 @@ class EffectsEngine:
         self.restraint.update(float(delta_time or 0.0), tier=tier, section=section,
                               playing=energy > float(self.config.silence_threshold))
         fast_ok = self.restraint.allows(busking.FAST_CHASE)
+        # D12b: the first frame of a phrase of the locked clock (a section
+        # change starts phrase 0), the one lit moment a gobo may change.
+        phrase_key = (self._phrase_origin_bar, phrase) if phrase is not None else None
+        self._palette_phrase_start = phrase_key is not None and phrase_key != self._palette_phrase_key
+        self._palette_phrase_key = phrase_key
+        # D12b: the texture role (fixtures with a gobo wheel, in selection
+        # order), and the gobo/beam palette as a primary change of its own.
+        gobo_on = self.palette_settings.gobo_auto
+        if gobo_on:
+            self._gobo_order = palettes.gobo_fixtures(all_fixtures, group_selection(self.fixtures, "all"))
+        self.busk_governor.kinds = (busking.PRIMARY_CHANGES + (busking.BEAM,)
+                                    if gobo_on and self._gobo_order else busking.PRIMARY_CHANGES)
         change = self.busk_governor.decide(
             section=section, phrase=phrase, bar=bar_clock, now=float(self.time), tier=tier,
             density_ceiling=len(busking.DENSITY_SPEEDS) - 1 if fast_ok else busking.DEFAULT_DENSITY)
@@ -1443,6 +1455,7 @@ class EffectsEngine:
         recall = change.recall if change is not None else None
         if change is not None:
             self._busk_density_speed = busking.DENSITY_SPEEDS[change.density]
+        self._choose_beam_palette(change_kind, section, tier, recall, all_fixtures)
         if moves_change and not new_look:
             # D12: the club style's lean is movement too; a density change takes it.
             self._rebuild_style_speed = style_speed
@@ -3562,6 +3575,64 @@ class EffectsEngine:
             self._scheme_partner.pop(next(iter(self._scheme_partner)))
         return roles[0]
 
+    def _choose_beam_palette(self, change_kind: Optional[str], section: str, tier: int,
+                             recall: Optional[busking.LookIdentity], all_fixtures: List[Fixture]) -> None:
+        """D12b: the gobo/beam palette, chosen only on a change point the governor gave.
+
+        A section change lands the section's palette (recalled, or one made for
+        the section and tier that no other section of the song uses); a beam
+        change point moves to the next palette that fits. The wheels themselves
+        follow through `GoboGate`: only in the dark or on a phrase start.
+        Switched off, the wheels are sent home under the same rule."""
+        gate = self.gobo_gate
+        if not (self.palette_settings.gobo_auto and self._gobo_order):
+            self._beam_palette = None
+            if gate.target and not gate.at_home:
+                gate.aim({fid: palettes.OPEN_WHEEL for fid in gate.target})
+            return
+        current = self._beam_palette
+        palette = None
+        if change_kind == busking.SECTION:
+            if recall is not None and recall.beam in palettes.BEAMS_BY_NAME:
+                palette = palettes.BEAMS_BY_NAME[recall.beam]
+            else:
+                in_use = {i.beam for i in self.busk_governor.identities.values() if i.beam}
+                if current:
+                    in_use.add(current)
+                palette = palettes.choose_beam(section, tier, avoid=in_use)
+        elif change_kind == busking.BEAM or (change_kind is not None and current is None):
+            palette = (palettes.next_beam(current, section, tier) if current
+                       else palettes.choose_beam(section, tier))
+        if palette is None:
+            return
+        self._beam_palette = palette.name
+        by_id = {str(f.id): f for f in all_fixtures}
+        gate.aim({fid: palettes.wheel_for(palette, place, palettes.has_prism(by_id[fid]))
+                  for place, fid in enumerate(self._gobo_order) if fid in by_id})
+
+    def _apply_gobo_palettes(self) -> None:
+        """D12b, last on the frame (after the mix, the stage style and move in
+        black): each texture fixture's wheel takes its palette's gobo and prism
+        only if the fixture is dark on this frame or this is a phrase start.
+        Wheels and prisms are not light: the flash limit and D8 never see them."""
+        gate = self.gobo_gate
+        if not gate.target:
+            return
+        fixtures = self.fixtures.fixtures
+        master = float(self.output_master)
+        levels = {fid: (float(fixtures[fid].dimmer) if master > 0.0 else 0.0)
+                  for fid in gate.target if fid in fixtures}
+        gate.step(levels, self._palette_phrase_start)
+        for fid, (gobo, prism) in gate.shown.items():
+            fixture = fixtures.get(fid)
+            if fixture is None:
+                continue
+            fixture.gobo = gobo
+            fixture.gobo_index = gobo
+            fixture.prism = prism
+        if not self.palette_settings.gobo_auto and gate.at_home:
+            gate.reset()      # home again: the engine stops commanding the wheels
+
     def palettes_status(self) -> Dict:
         """D12b, read only: which palette libraries run and what each shows now."""
         settings = self.palette_settings
@@ -3799,6 +3870,11 @@ class EffectsEngine:
         # D12: a new rig has no look on it, and the stage fade starts from it.
         self.busk_governor.forget()
         self._stage_prev = {}
+        # D12b: a new rig's wheels are at home and its texture role is its own.
+        self.gobo_gate.reset()
+        self._gobo_order = []
+        self._beam_palette = None
+        self._position_palette = None
 
         self._mib_states.clear()
         # D10: a new rig has no positions to keep and no movement to follow.
@@ -4637,6 +4713,8 @@ class EffectsEngine:
             # D10: last, on the frame's final intensity: heads waiting for a
             # dark moment move now if they are dark. Positions and colours only.
             self._apply_move_in_black()
+            # D12b: gobo wheels change only on a dark frame or a phrase start.
+            self._apply_gobo_palettes()
             self._emit_dmx()
             return
 

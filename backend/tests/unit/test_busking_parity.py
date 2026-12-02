@@ -230,12 +230,13 @@ class Show:
         self.i = 0
         self.wire = None
         self.update_s = []
+        self.locked = True       # D12b: False plays with no phrase grid
 
     def step(self, section, energy=0.5, bass=0.45, high=0.3, flux=0.05, programme=0.6,
              valence=0.5, arousal=0.5):
         engine = self.engine
         engine._force_section(section, 1e9)
-        engine._clock_locked = True
+        engine._clock_locked = self.locked
         engine._clock_period = self.beat_s
         if self.i % 3 == 0:
             engine.update_audio(energy=energy, bass=bass, mid=0.4, high=high, spectral_flux=flux,
