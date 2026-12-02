@@ -99,6 +99,7 @@ from .dimmer_wave import (
     DUTY_DEFAULT, DUTY_MAX, DUTY_MIN, GROUPS_MAX, SHAPES, SPREAD_DEFAULT_DEG, SPREAD_MAX_DEG,
     WAVE_DIRECTIONS, WAVE_SPEEDS, WavePattern, normalise_cycle, normalise_shape, peak_phase,
 )
+from .dimmer_curve_fit import ALL_LINEAR, curve_labels, fixture_curves
 from .movement_link import (
     LAPS as LINK_LAPS, MULTIPLIER_MAX as LINK_MULTIPLIER_MAX, LinkPlan, LinkRun, MovementWave,
     lap_cycles, normalise_laps, plan_for, shortest_step, step_bounds,
@@ -231,6 +232,37 @@ def fit_stride(bpm: float, downbeat_only: bool, flash_hz: float) -> Optional[int
             return stride
         stride *= 2
     return None
+
+
+class _CurveNote:
+    """D9b: whether the curves, not the plain flash limit, set a fit. Worked out when read.
+
+    `linear` works the same fit out, by the same rule, as though every fixture
+    were linear (`ALL_LINEAR`), so a fade the rule slows on any curve is not
+    blamed on the curve. That second fit only words the card's note, so it
+    waits for the status to be read instead of slowing the frame that refits.
+    """
+
+    __slots__ = ("cmap", "wanted", "linear", "_labels")
+
+    def __init__(self, cmap, wanted: Optional[int], linear) -> None:
+        self.cmap, self.wanted, self.linear = cmap, wanted, linear
+        self._labels: Optional[List[str]] = None if cmap is not None else []
+
+    def labels(self) -> List[str]:
+        if self._labels is None:
+            plain = self.linear()
+            forced = plain is not None and (self.wanted is None or self.wanted > plain)
+            self._labels = curve_labels(self.cmap) if forced else []
+            self.linear = None
+        return list(self._labels)
+
+
+_NO_NOTE = _CurveNote(None, None, None)
+
+
+def _forced_by_curve(cmap, wanted: Optional[int], linear) -> "_CurveNote":
+    return _NO_NOTE if cmap is None else _CurveNote(cmap, wanted, linear)
 
 
 class TapClock:
@@ -376,6 +408,10 @@ class BeatInput:
     # it is moving them on this frame (False: stopped, or heads waiting in black).
     movement: Optional[MovementWave] = None
     movement_live: bool = False
+    # D9b: fixture id to its profile's dimmer curve, for fixtures on a
+    # non-linear one (missing means linear). The flash fits judge those
+    # fixtures on the light the output stage really sends after the curve.
+    curves: Dict[Hashable, str] = field(default_factory=dict)
 
 
 class BeatFollower:
@@ -434,6 +470,7 @@ class ChaseRun:
     pending: Optional[ChasePattern] = None
     fit_key: Optional[Tuple] = None
     x: Optional[float] = None               # step position on the last frame
+    fit_curves: Optional["_CurveNote"] = None  # D9b: did the curves force the fit (read by the status)
 
 
 @dataclass
@@ -447,6 +484,7 @@ class WaveRun:
     pending: Optional[WavePattern] = None
     fit_key: Optional[Tuple] = None
     x: Optional[float] = None               # cycle position on the last frame
+    fit_curves: Optional["_CurveNote"] = None  # D9b: did the curves force the fit (read by the status)
 
 
 @dataclass
@@ -682,15 +720,19 @@ class GroupDimmerEffects:
         hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
         allowed, window = flash_allowance(hz)
         pattern = run.pending or run.pattern
-        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+        curves = beat.curves or None
+        cmap = fixture_curves(pattern.ids, curves)
+        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size), cmap)
         if key == run.fit_key:
             return run.multiplier
         args = (allowed, window, settings.level, settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
-        wanted = pattern.fit_multiplier(settings.speed_beats, bpm, *args)
+        wanted = pattern.fit_multiplier(settings.speed_beats, bpm, *args, curves=curves)
+        run.fit_curves = _forced_by_curve(
+            cmap, wanted, lambda: pattern.fit_multiplier(settings.speed_beats, bpm, *args, curves=ALL_LINEAR))
         current = run.multiplier
         if wanted is not None and current is not None and wanted < current:
             # Speed back up only with some margin, or not past the margin's answer.
-            margin = pattern.fit_multiplier(settings.speed_beats, bpm * CHASE_SPEEDUP_MARGIN, *args)
+            margin = pattern.fit_multiplier(settings.speed_beats, bpm * CHASE_SPEEDUP_MARGIN, *args, curves=curves)
             wanted = current if margin is None else max(wanted, min(current, margin))
         run.fit_key = key
         run.multiplier = wanted
@@ -715,7 +757,8 @@ class GroupDimmerEffects:
             allowed, window = flash_allowance(min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)),
                                                   live_dimmer.MAX_CYCLES_PER_S))
             return pattern.reset_fits(x_from, x_to, wanted * 60.0 / bpm, allowed, window, settings.level,
-                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM,
+                                      curves=beat.curves or None)
 
         x, crossed = run.clock.position(position, source, wanted, bar_offset=offset,
                                         reset_beats=RESET_BEATS[settings.reset], lap=pattern.period,
@@ -730,15 +773,19 @@ class GroupDimmerEffects:
         hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
         allowed, window = flash_allowance(hz)
         pattern = run.pending or run.pattern
-        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+        curves = beat.curves or None
+        cmap = fixture_curves(pattern.ids, curves)
+        key = (id(pattern), round(bpm, 1), allowed, round(window, 4), int(beat.rig_size), cmap)
         if key == run.fit_key:
             return run.multiplier
         args = (allowed, window, settings.level, settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
-        wanted = pattern.fit_multiplier(settings.cycle_beats, bpm, *args)
+        wanted = pattern.fit_multiplier(settings.cycle_beats, bpm, *args, curves=curves)
+        run.fit_curves = _forced_by_curve(
+            cmap, wanted, lambda: pattern.fit_multiplier(settings.cycle_beats, bpm, *args, curves=ALL_LINEAR))
         current = run.multiplier
         if wanted is not None and current is not None and wanted < current:
             # Speed back up only with some margin, as the chase does.
-            margin = pattern.fit_multiplier(settings.cycle_beats, bpm * CHASE_SPEEDUP_MARGIN, *args)
+            margin = pattern.fit_multiplier(settings.cycle_beats, bpm * CHASE_SPEEDUP_MARGIN, *args, curves=curves)
             wanted = current if margin is None else max(wanted, min(current, margin))
         run.fit_key = key
         run.multiplier = wanted
@@ -763,7 +810,8 @@ class GroupDimmerEffects:
             allowed, window = flash_allowance(min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)),
                                                   live_dimmer.MAX_CYCLES_PER_S))
             return pattern.reset_fits(x_from, x_to, wanted * 60.0 / bpm, allowed, window, settings.level,
-                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM)
+                                      settings.floor, int(beat.rig_size), TEMPO_HEADROOM,
+                                      curves=beat.curves or None)
 
         x, crossed = run.clock.position(position, source, wanted, bar_offset=offset,
                                         reset_beats=RESET_BEATS[settings.reset], lap=pattern.period,
@@ -801,32 +849,35 @@ class GroupDimmerEffects:
         """How many movement cycles a lap needs (x1, x2, x4...) to fit the flash budget at this tempo."""
         hz = min(max(0.0, _finite(beat.flash_hz, STAGE_STRICT_HZ)), live_dimmer.MAX_CYCLES_PER_S)
         allowed, window = flash_allowance(hz)
+        all_curves = beat.curves or None
+        cmap = fixture_curves(list(plan.order), all_curves)
         key = (plan.wave_key, plan.slots, run.laps, settings.effect, settings.width, settings.fade,
                settings.shape, settings.duty, settings.level, settings.floor,
-               round(bpm, 1), allowed, round(window, 4), int(beat.rig_size))
+               round(bpm, 1), allowed, round(window, 4), int(beat.rig_size), cmap)
         if key == run.fit_key:
             return run.fit_value
 
-        def fits(m: int, tempo: float) -> bool:
+        def fits(m: int, tempo: float, curves=all_curves) -> bool:
             beat_s = 60.0 / max(1.0, tempo)
             pattern = self._link_pattern(run, settings, plan, m)
             if settings.effect == "chase":
                 step_s = shortest_step(plan, m, run.laps) * plan.cycle_beats * beat_s
                 return pattern.fits(step_s, allowed, window, settings.level, settings.floor,
-                                    int(beat.rig_size), TEMPO_HEADROOM)
+                                    int(beat.rig_size), TEMPO_HEADROOM, curves=curves)
             lap_s = lap_cycles(m, run.laps) * plan.cycle_beats * beat_s
             return pattern.fits(lap_s * TEMPO_HEADROOM, allowed, window, settings.level, settings.floor,
-                                int(beat.rig_size))
+                                int(beat.rig_size), curves=curves)
 
-        def smallest(tempo: float) -> Optional[int]:
+        def smallest(tempo: float, curves=all_curves) -> Optional[int]:
             m = 1
             while m <= LINK_MULTIPLIER_MAX:
-                if fits(m, tempo):
+                if fits(m, tempo, curves):
                     return m
                 m *= 2
             return None
 
         wanted = smallest(bpm)
+        run.fit_curves = _forced_by_curve(cmap, wanted, lambda: smallest(bpm, ALL_LINEAR))
         current = run.multiplier
         if wanted is not None and current is not None and wanted < current:
             # Speed back up only with some margin, as the chase and wave do.
@@ -1072,6 +1123,7 @@ class GroupDimmerEffects:
             "cycle": int(math.floor(x + 1e-9)) if x is not None and x >= 0 else None,
             "cycle_beats_in_use": run.clock.step_len if x is not None else None,
             "flash_limit_multiplier": run.multiplier,
+            "flash_limit_curves": run.fit_curves.labels() if run.fit_curves is not None else [],
             **GroupDimmerEffects._reset_status(bump, run.clock, pattern.period),
         }
 
@@ -1104,6 +1156,7 @@ class GroupDimmerEffects:
             "step": int(math.floor(x + 1e-9)) if x is not None and x >= 0 else None,
             "step_beats_in_use": step_len if x is not None else None,
             "flash_limit_multiplier": run.multiplier,
+            "flash_limit_curves": run.fit_curves.labels() if run.fit_curves is not None else [],
             "lit": [str(fid) for fid in pattern.lit_at(x)],
             **GroupDimmerEffects._reset_status(bump, run.clock, pattern.period),
         }

@@ -78,9 +78,10 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
 
 from .dimmer_chase import build_slots
+from .dimmer_curve_fit import fixture_curves, group_scales, light, scales_for, swing
 
 try:  # only for building the rig curve of a large group; the pure-Python path is the same sum
     import numpy as _np
@@ -274,6 +275,7 @@ class WavePattern:
         self._curve: Optional[List[float]] = None
         self._rig: Optional[List[float]] = None
         self._fit_cache: Dict[Tuple, bool] = {}
+        self._curved_cache: Dict[Tuple, List[float]] = {}
 
     @property
     def period(self) -> int:
@@ -352,7 +354,11 @@ class WavePattern:
                 self._rig = total
         return self._rig
 
-    def _passes(self, samples: List[float], scale: float, cycle_s: float, allowed: int, window: float) -> bool:
+    def _passes(self, samples: List[float], scale: float, cycle_s: float, allowed: int, window: float,
+                laps: int = 1) -> bool:
+        """`laps`: steady periods played after the warm-up (D9b's curved fits play two: a
+        flash refused while the budget warms spends no grant, so one period can look under
+        budget when the next is not)."""
         size = len(samples)
         period_s = cycle_s * self.period
         warm = window + 0.25
@@ -360,13 +366,94 @@ class WavePattern:
         for start in (0.0, 0.5 / ENGINE_FPS):
             def curve(t: float, start=start) -> float:
                 return scale * samples[int(((t + start) / cycle_s) * _GRID) % size]
-            if not stage_passes(curve, warm + max(period_s, window) + 2.0 / ENGINE_FPS, allowed, window, warm):
+            if not stage_passes(curve, warm + laps * max(period_s, window) + 2.0 / ENGINE_FPS, allowed, window, warm):
+                return False
+        return True
+
+    # --- D9b: the same fit on the light each fixture's curve really sends ------
+
+    def _curved_curve(self, curve: Optional[str], scale: float, high: float, low: float) -> List[float]:
+        """One fixture's light over a period on `curve` at master `scale`, less its light at `low`."""
+        key = ("fixture", curve, round(scale, 4), round(high, 6), round(low, 6))
+        cached = self._curved_cache.get(key)
+        if cached is None:
+            span = high - low
+            base = light(curve, low, scale)
+            cached = [light(curve, low + span * v, scale) - base for v in self._fixture_curve()]
+            self._remember(key, cached)
+        return cached
+
+    def _curved_rig(self, cmap: Tuple[Optional[str], ...], scale: float, high: float, low: float) -> List[float]:
+        """The group's summed light over a period, each fixture on its own curve."""
+        key = ("rig", cmap, round(scale, 4), round(high, 6), round(low, 6))
+        cached = self._curved_cache.get(key)
+        if cached is None:
+            size = _GRID * self.period
+            weights: Dict[Tuple[int, Optional[str]], int] = {}
+            for offset, curve in zip(self.offsets, cmap):
+                shift = int(round(offset * _GRID)) % size
+                weights[(shift, curve)] = weights.get((shift, curve), 0) + 1
+            if _np is not None:
+                total = _np.zeros(size)
+                for (shift, curve), weight in weights.items():
+                    total += weight * _np.roll(_np.asarray(self._curved_curve(curve, scale, high, low)), shift)
+                cached = total.tolist()
+            else:
+                cached = [0.0] * size
+                for (shift, curve), weight in weights.items():
+                    base = self._curved_curve(curve, scale, high, low)
+                    for j in range(size):
+                        cached[j] += weight * base[(j - shift) % size]
+            self._remember(key, cached)
+        return cached
+
+    def _remember(self, key: Tuple, value: List[float]) -> None:
+        if len(self._curved_cache) > 64:
+            self._curved_cache.clear()
+        self._curved_cache[key] = value
+
+    def _curved_fits(self, cmap: Tuple[Optional[str], ...], cycle_s: float, allowed: int, window: float,
+                     high: float, low: float, rig_size: int) -> bool:
+        """`fits` on curved fixtures: every curve in the group, at every scale it needs, and the rig's sum."""
+        distinct = sorted(set(cmap), key=lambda c: c or "")
+        worst = max(swing(c, high, low, m) for c in distinct for m in scales_for(c))
+        if worst < STAGE_FLASH_RISE:
+            return True
+        if not self.smooth and allowed <= 0:
+            return False  # a snap over the line with no budget never passes
+        for curve in distinct:
+            for scale in scales_for(curve):
+                if swing(curve, high, low, scale) < STAGE_FLASH_RISE:
+                    continue
+                if not self._passes(self._curved_curve(curve, scale, high, low), 1.0, cycle_s, allowed, window,
+                                    laps=2):
+                    return False
+        units = max(int(rig_size), len(self.ids), 1)
+        for scale in group_scales(cmap):
+            if sum(swing(c, high, low, scale) for c in cmap) / units < STAGE_FLASH_RISE:
+                continue
+            if not self._passes(self._curved_rig(cmap, scale, high, low), 1.0 / units, cycle_s, allowed, window,
+                                laps=2):
                 return False
         return True
 
     def fits(self, cycle_s: float, allowed: int, window: float, high: float, low: float,
-             rig_size: int) -> bool:
-        """Does a cycle of `cycle_s` seconds pass the stage's flash budget untouched?"""
+             rig_size: int, curves: Optional[Mapping[Hashable, str]] = None) -> bool:
+        """Does a cycle of `cycle_s` seconds pass the stage's flash budget untouched?
+
+        `curves` (D9b): fixture id to its profile's dimmer curve. Fixtures on a
+        non-linear curve are judged on the light the curve sends; with none,
+        this is the linear fit exactly as before.
+        """
+        cmap = fixture_curves(self.ids, curves)
+        if cmap is not None and self.ids:
+            key = ("curved", round(cycle_s, 4), allowed, round(window, 4), round(high, 4), round(low, 4),
+                   int(rig_size), cmap)
+            if key not in self._fit_cache:
+                if len(self._fit_cache) > 256:
+                    self._fit_cache.clear()
+                self._fit_cache[key] = self._curved_fits(cmap, cycle_s, allowed, window, high, low, rig_size)
+            return self._fit_cache[key]
         span = max(0.0, high - low)
         if span < STAGE_FLASH_RISE or not self.ids:
             return True
@@ -386,7 +473,8 @@ class WavePattern:
         return ok
 
     def reset_fits(self, x_from: float, x_to: float, cycle_s: float, allowed: int, window: float,
-                   high: float, low: float, rig_size: int, headroom: float = 0.95) -> bool:
+                   high: float, low: float, rig_size: int, headroom: float = 0.95,
+                   curves: Optional[Mapping[Hashable, str]] = None) -> bool:
         """May the wave jump from cycle position `x_from` to `x_to` (a phase reset, D6)?
 
         Each side of the jump on its own is the wave `fits` passed; only the
@@ -404,7 +492,14 @@ class WavePattern:
           plays the steady one. More than RESET_SIM_MAX distinct phases is
           refused rather than timed: the reset waits for a line where it
           costs nothing.
+
+        `curves` (D9b): as for `fits`. A curve never changes which way a
+        level moves, so only the flash rule's side of the join changes.
         """
+        cmap = fixture_curves(self.ids, curves)
+        if cmap is not None and self.ids:
+            return self._curved_reset_fits(cmap, x_from, x_to, cycle_s, allowed, window, high, low,
+                                           rig_size, headroom)
         span = max(0.0, high - low)
         if span < STAGE_FLASH_RISE or not self.ids:
             return True
@@ -458,14 +553,81 @@ class WavePattern:
                     return False
         return True
 
+    def _curved_reset_fits(self, cmap: Tuple[Optional[str], ...], x_from: float, x_to: float, cycle_s: float,
+                           allowed: int, window: float, high: float, low: float, rig_size: int,
+                           headroom: float) -> bool:
+        """`reset_fits` on curved fixtures: the same join, judged on each fixture's curved light."""
+        distinct = sorted(set(cmap), key=lambda c: c or "")
+        if max(swing(c, high, low, m) for c in distinct for m in scales_for(c)) < STAGE_FLASH_RISE:
+            return True
+        span = max(0.0, high - low)
+        every = self.bottom_every
+        rises = False
+        for offset in set(self.offsets):
+            a, b = x_from - offset, x_to - offset
+            before = self.value(a) if a >= 0.0 else 0.0
+            if b < -_EPS:
+                after = 0.0
+            elif self.smooth and math.floor((b + _EPS) / every) > math.floor((max(a, 0.0) + _EPS) / every):
+                after = 0.0  # through the bottom
+            else:
+                after = self.value(max(0.0, b))
+            if span * (after - before) > HALF_BYTE:
+                rises = True
+                if self.smooth:
+                    return False
+        if self.smooth:
+            return self.fits(cycle_s * headroom, 0, window, high, low, rig_size,
+                             curves=dict(zip(self.ids, cmap)))
+        if not rises:
+            return True
+        if allowed <= 0:
+            return False
+        combos = sorted({(round(o % self.period, 6), c) for o, c in zip(self.offsets, cmap)},
+                        key=lambda oc: (oc[0], oc[1] or ""))
+        if len(combos) > RESET_SIM_MAX:
+            return False
+        step_s = cycle_s * headroom
+        warm = window + 0.25
+        join = warm + 2.0 / ENGINE_FPS
+        seconds = join + window + 2.0 / ENGINE_FPS
+
+        def spliced(offset: float, curve: Optional[str], scale: float, start: float) -> Callable[[float], float]:
+            base = light(curve, low, scale)
+
+            def lit(t: float) -> float:
+                t = t + start - join
+                u = (x_from + t / step_s if t < 0.0 else x_to + t / step_s) - offset
+                return 0.0 if u < 0.0 else light(curve, low + span * self.value(u), scale) - base
+            return lit
+
+        units = max(int(rig_size), len(self.ids), 1)
+        counts = _count(zip(self.offsets, cmap))
+        for start in (0.0, 0.5 / ENGINE_FPS):
+            for offset, curve in combos:
+                for scale in scales_for(curve):
+                    if swing(curve, high, low, scale) < STAGE_FLASH_RISE:
+                        continue
+                    if not stage_passes(spliced(offset, curve, scale, start), seconds, allowed, window, warm):
+                        return False
+            for scale in group_scales(cmap):
+                if sum(swing(c, high, low, scale) for c in cmap) / units < STAGE_FLASH_RISE:
+                    continue
+                parts = [(spliced(o, c, scale, start), n) for (o, c), n in counts.items()]
+                rig = lambda t, parts=parts: sum(p(t) * n for p, n in parts) / units  # noqa: E731
+                if not stage_passes(rig, seconds, allowed, window, warm):
+                    return False
+        return True
+
     def fit_multiplier(self, cycle_beats: float, bpm: float, allowed: int, window: float,
                        high: float = 1.0, low: float = 0.0, rig_size: int = 0,
-                       headroom: float = 0.95) -> Optional[int]:
+                       headroom: float = 0.95, curves: Optional[Mapping[Hashable, str]] = None) -> Optional[int]:
         """The smallest of 1, 2, 4... times `cycle_beats` that fits the budget. None if none does."""
         beat_s = 60.0 / max(1.0, bpm if math.isfinite(bpm) else 120.0)
         multiplier = 1
         while multiplier <= MULTIPLIER_MAX:
-            if self.fits(cycle_beats * multiplier * beat_s * headroom, allowed, window, high, low, rig_size):
+            if self.fits(cycle_beats * multiplier * beat_s * headroom, allowed, window, high, low, rig_size,
+                         curves=curves):
                 return multiplier
             multiplier *= 2
         return None

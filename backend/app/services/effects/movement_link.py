@@ -201,6 +201,7 @@ class LinkRun:
     relinks: int = 0
     patterns: Dict[Tuple, object] = field(default_factory=dict)
     current: Optional[object] = None         # the chase or wave pattern in use
+    fit_curves: Optional[object] = None      # D9b: did the curves force the fit (anything with .labels())
 
     def status(self, kind: str) -> Dict:
         plan = self.plan
@@ -221,4 +222,5 @@ class LinkRun:
             "link_heads": plan.in_wave if plan is not None else 0,
             "link_relinks": self.relinks,
             "flash_limit_multiplier": self.multiplier,
+            "flash_limit_curves": self.fit_curves.labels() if self.fit_curves is not None else [],
         }

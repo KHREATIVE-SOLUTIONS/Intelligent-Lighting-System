@@ -78,7 +78,11 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .dimmer_curve_fit import fixture_curves, frames_pass, group_scales, light, light_array, scales_for, swing
 
 DIRECTIONS = ("forward", "reverse", "bounce", "centre_out", "random")
 _DIRECTION_ALIASES = {
@@ -98,6 +102,8 @@ PHASE_MAX_DEG = 360.0
 FLASH_RISE = 0.15
 STAGE_FLASH_WINDOW_S = 0.100
 MULTIPLIER_MAX = 64
+# Points along a curve where a bent fade's steepest 100 ms is looked for (D9b).
+_RISE_SAMPLES = 32
 
 _EPS = 1e-9
 
@@ -243,6 +249,7 @@ class ChasePattern:
             steady.append(lit)
         self._steady = steady
         self._span_cache: Dict[Tuple[str, int], float] = {}
+        self._curved_fit_cache: Dict[Tuple, bool] = {}
 
     @property
     def period(self) -> int:
@@ -337,9 +344,151 @@ class ChasePattern:
             self._span_cache[key] = _min_span(times, allowed + 1, self.period)
         return self._span_cache[key]
 
+    # --- D9b: the fit on the light each fixture's curve really sends ----------
+
+    def _curved_rise(self, cmap: Tuple[Optional[str], ...], step_s: float, high: float, low: float) -> float:
+        """The largest rise one fixture's change makes inside the stage's window, on any curve and scale in use.
+
+        A snap is the whole curved swing. A fade is a straight ramp in level,
+        which a curve bends: its steepest 100 ms is found by sliding a window
+        of the ramp's width along the curve.
+        """
+        span = max(0.0, high - low)
+        part = span
+        if self.fade > 0.0 and step_s > 0.0:
+            part = span * min(1.0, STAGE_FLASH_WINDOW_S / (self.fade * step_s))
+        worst = 0.0
+        for curve in set(cmap):
+            for scale in scales_for(curve):
+                if part >= span - _EPS:
+                    worst = max(worst, swing(curve, high, low, scale))
+                    continue
+                for i in range(_RISE_SAMPLES + 1):
+                    x = low + (span - part) * i / _RISE_SAMPLES
+                    worst = max(worst, light(curve, x + part, scale) - light(curve, x, scale))
+        return worst
+
+    def _step_states(self, row, xf):
+        """Per frame at step positions `xf` (numpy): (lit, rising, falling, fade fraction or -1)."""
+        period = self.period
+        k = np.floor(xf + _EPS).astype(np.int64)
+        frac = np.maximum(0.0, xf - k)
+        now = row[k % period]
+        before = row[(k - 1) % period]
+        if self.fade > 0.0:
+            fading = frac < self.fade * (1.0 - 1e-9)
+            ramp = np.where(fading, frac / self.fade, -1.0)
+        else:
+            ramp = np.full(xf.shape, -1.0)
+        return now, before, ramp
+
+    def _fade_passes(self, cmap: Tuple[Optional[str], ...], step_s: float, allowed: int, window: float,
+                     high: float, low: float, units: int, headroom: float) -> bool:
+        """A faded chase on curved fixtures, played through the stage's own rule.
+
+        A bent ramp can stay over the stage's line for longer than one granted
+        attack, which a count of rises cannot see, and a crossfade on a curve
+        no longer sums flat (x^2 + (1 - x)^2 dips to a half), so the rig's mean
+        light can swing every step. So each fixture's lap, and the group's
+        summed light, is played frame by frame, as the wave's fit does.
+        """
+        from .dimmer_wave import ENGINE_FPS  # the wave module imports this one
+
+        step = step_s * headroom
+        if step <= 0.0 or not self.ids:
+            return True
+        period = self.period
+        lap_s = period * step
+        warm = window + 0.25
+        # Two steady laps after the warm-up: a flash refused while the budget
+        # warms spends no grant, so one lap alone can look under budget when
+        # the lap after it is not.
+        seconds = warm + 2.0 * max(lap_s, window) + 2.0 / ENGINE_FPS
+        times = np.arange(int(math.ceil(seconds * ENGINE_FPS)) + 1) / ENGINE_FPS
+        span = high - low
+        rows = [np.asarray(r, dtype=bool) for r in self._steady]
+
+        def levels(now, before, ramp):
+            up = np.where(ramp >= 0.0, low + span * np.maximum(ramp, 0.0), high)
+            down = np.where(ramp >= 0.0, high - span * np.maximum(ramp, 0.0), low)
+            return np.where(now, np.where(before, high, up), np.where(before, down, low))
+
+        # One run per distinct lap shape and curve: a forward chase's fixtures
+        # all make the same lap, shifted, so they share one.
+        seen = set()
+        for f, curve in enumerate(cmap):
+            row = self._steady[f]
+            first = next((p for p in range(period) if row[p] and not row[p - 1]), None)
+            if first is None:
+                continue  # never rises
+            shape = (tuple(row[first:] + row[:first]), curve)
+            if shape in seen:
+                continue
+            seen.add(shape)
+            for start in (0.0, 0.5 / ENGINE_FPS):
+                level = levels(*self._step_states(rows[f], first + (times + start) / step))
+                for scale in scales_for(curve):
+                    if not frames_pass(light_array(curve, level, scale), allowed, window, warm, ENGINE_FPS):
+                        return False
+        scales = [s for s in group_scales(cmap) if sum(swing(c, high, low, s) for c in cmap) / units >= FLASH_RISE]
+        if not scales:
+            return True
+        # The group's summed light: fixtures that share an offset, a curve and
+        # a lap make the same light at the same moment, so each such set is
+        # worked out once and weighted by its size.
+        sets: Dict[Tuple, int] = {}
+        for f, curve in enumerate(cmap):
+            key = (round(self.offsets[f], 9), curve, tuple(self._steady[f]))
+            sets[key] = sets.get(key, 0) + 1
+        for start in (0.0, 0.5 / ENGINE_FPS):
+            x = (times + start) / step
+            states = {}
+            for (offset, curve, row), n in sets.items():
+                states[(offset, curve, row)] = (levels(*self._step_states(np.asarray(row, dtype=bool), x - offset)), n)
+            for scale in scales:
+                total = np.zeros(times.shape)
+                for (offset, curve, row), (level, n) in states.items():
+                    total += n * light_array(curve, level, scale)
+                if not frames_pass(total / units, allowed, window, warm, ENGINE_FPS):
+                    return False
+        return True
+
+    def _curved_fits(self, cmap: Tuple[Optional[str], ...], step_s: float, allowed: int, window: float,
+                     high: float, low: float, rig_size: int, headroom: float) -> bool:
+        rise = self._curved_rise(cmap, step_s, high, low)
+        if rise < FLASH_RISE:
+            return True
+        if allowed <= 0:
+            return False
+        if self.fixture_span(allowed) * step_s * headroom < window - _EPS:
+            return False
+        units = max(int(rig_size), len(self.ids), 1)
+        min_net = max(1, int(math.ceil(FLASH_RISE * units / rise - _EPS)))
+        if self.rig_span(allowed, min_net) * step_s * headroom < window - _EPS:
+            return False
+        if self.fade > 0.0:
+            return self._fade_passes(cmap, step_s, allowed, window, high, low, units, headroom)
+        return True
+
     def fits(self, step_s: float, allowed: int, window: float, high: float, low: float,
-             rig_size: int, headroom: float) -> bool:
-        """Does a step of `step_s` seconds stay inside the stage's flash budget?"""
+             rig_size: int, headroom: float, curves: Optional[Mapping[Hashable, str]] = None) -> bool:
+        """Does a step of `step_s` seconds stay inside the stage's flash budget?
+
+        `curves` (D9b): fixture id to its profile's dimmer curve. Fixtures on a
+        non-linear curve are judged on the light the curve sends; with none,
+        this is the linear fit exactly as before.
+        """
+        cmap = fixture_curves(self.ids, curves)
+        if cmap is not None:
+            key = ("curved", round(step_s, 5), allowed, round(window, 4), round(high, 4), round(low, 4),
+                   int(rig_size), round(headroom, 4), cmap)
+            cached = self._curved_fit_cache.get(key)
+            if cached is None:
+                if len(self._curved_fit_cache) > 256:
+                    self._curved_fit_cache.clear()
+                cached = self._curved_fits(cmap, step_s, allowed, window, high, low, rig_size, headroom)
+                self._curved_fit_cache[key] = cached
+            return cached
         rise = max(0.0, high - low)
         if self.fade > 0.0 and step_s > 0.0:
             # A ramp spread over more than the stage's window climbs only part
@@ -356,7 +505,8 @@ class ChasePattern:
         return self.rig_span(allowed, min_net) * step_s * headroom >= window - _EPS
 
     def reset_fits(self, x_from: float, x_to: float, step_s: float, allowed: int, window: float,
-                   high: float, low: float, rig_size: int, headroom: float) -> bool:
+                   high: float, low: float, rig_size: int, headroom: float,
+                   curves: Optional[Mapping[Hashable, str]] = None) -> bool:
         """Would jumping from step position `x_from` to `x_to` stay inside the flash budget? (D6)
 
         A phase reset splices two runs of the chase together: the steps up to
@@ -366,10 +516,16 @@ class ChasePattern:
         (no fixture, and not the rig, has `allowed + 1` rises inside
         `window`, with the same headroom), applied to the rises of the
         spliced run within reach of the jump.
+
+        `curves` (D9b): the rise is the curved one, as in `fits`.
         """
-        rise = max(0.0, high - low)
-        if self.fade > 0.0 and step_s > 0.0:
-            rise *= min(1.0, STAGE_FLASH_WINDOW_S / (self.fade * step_s))
+        cmap = fixture_curves(self.ids, curves)
+        if cmap is not None:
+            rise = self._curved_rise(cmap, step_s, high, low)
+        else:
+            rise = max(0.0, high - low)
+            if self.fade > 0.0 and step_s > 0.0:
+                rise *= min(1.0, STAGE_FLASH_WINDOW_S / (self.fade * step_s))
         if rise < FLASH_RISE:
             return True
         if allowed <= 0 or step_s <= 0.0 or not self.ids:
@@ -414,12 +570,13 @@ class ChasePattern:
 
     def fit_multiplier(self, speed_beats: float, bpm: float, allowed: int, window: float,
                        high: float = 1.0, low: float = 0.0, rig_size: int = 0,
-                       headroom: float = 0.95) -> Optional[int]:
+                       headroom: float = 0.95, curves: Optional[Mapping[Hashable, str]] = None) -> Optional[int]:
         """The smallest of 1, 2, 4... times `speed_beats` that fits the budget. None if none does."""
         beat_s = 60.0 / max(1.0, bpm if math.isfinite(bpm) else 120.0)
         multiplier = 1
         while multiplier <= MULTIPLIER_MAX:
-            if self.fits(speed_beats * multiplier * beat_s, allowed, window, high, low, rig_size, headroom):
+            if self.fits(speed_beats * multiplier * beat_s, allowed, window, high, low, rig_size, headroom,
+                         curves=curves):
                 return multiplier
             multiplier *= 2
         return None

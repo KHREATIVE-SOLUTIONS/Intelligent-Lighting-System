@@ -42,7 +42,7 @@ from . import live_dimmer
 from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palettes
 from . import move_in_black, movement_link
 from . import strobe_safety
-from .fixture_groups import strobe_drive_channel
+from .fixture_groups import fixture_dimmer_curve, strobe_drive_channel
 from .selection_order import group_selection
 from . import live_library
 from . import live_looks
@@ -513,6 +513,8 @@ class EffectsEngine:
         # this one, and the engine renders at full and leaves the scaling to it.
         self._output_stage = None
         self._output_stage_patch_key = None
+        # D9b: fixture id to the non-linear dimmer curve the stage puts on it.
+        self._fit_curves: Dict[str, str] = {}
         self._output_held = False
 
         # Beat tracking
@@ -2880,6 +2882,7 @@ class EffectsEngine:
         """
         self._output_stage = stage
         self._output_stage_patch_key = None
+        self._fit_curves = {}  # D9b: no stage, no curve on the wire
         if stage is None:
             return
         stage.set_master(self._grand_master)
@@ -3168,6 +3171,9 @@ class EffectsEngine:
                 # real rig, so the stage is told nothing and treats every slot
                 # as light.
                 # For the same reason it names no strobe fixtures.
+                # D9b: the flash fits read the curves the stage is given,
+                # fixture by fixture, so they judge the light that goes out.
+                self._fit_curves = {} if held else self._stage_curve_map()
                 if held:
                     stage.set_patch({})
                 else:
@@ -3206,6 +3212,11 @@ class EffectsEngine:
         # renderer moved the heads with it on this very frame and no head is
         # still waiting to move in black; the last one is passed either way,
         # so a linked effect can run on from it.
+        if self._output_stage is not None and self._output_stage_patch_key is None and not self._output_held:
+            # D9b: the stage is patched when this frame is emitted, after the
+            # effects run. Read the curves now so the first fit already knows
+            # them, rather than fit linear and wait a long step to correct.
+            self._fit_curves = self._stage_curve_map()
         wave = self._movement_wave if self.move_in_black.settings.link_enabled else None
         live = (wave is not None and self._movement_wave_t is not None
                 and self._movement_wave_t == float(self.time)
@@ -3218,7 +3229,20 @@ class EffectsEngine:
             rig_size=len(self.fixtures.fixtures),
             movement=wave,
             movement_live=live,
+            curves=self._fit_curves,
         )
+
+    def _stage_curve_map(self) -> Dict[str, str]:
+        """D9b: each fixture the stage curves, to its curve. Linear and raw fixtures are left out."""
+        out: Dict[str, str] = {}
+        for fid, fixture in self.fixtures.fixtures.items():
+            try:
+                patch = fixture_dimmer_curve(fixture)
+            except Exception:
+                patch = None
+            if patch:
+                out[fid] = str(patch["curve"])
+        return out
 
     # --- D10: move in black and the movement link ---------------------------
 
