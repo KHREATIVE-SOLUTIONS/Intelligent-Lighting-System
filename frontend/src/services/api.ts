@@ -1525,6 +1525,10 @@ export interface PaletteStatus {
     waiting: number;
     changes_dark: number;
     changes_phrase: number;
+    // D12c: heads whose profile has a gobo wheel slot table, and the names of
+    // their own slots on show (absent on an older backend).
+    tabled?: number;
+    slots?: string[];
   };
   position: {
     mode: 'looks' | 'focus';

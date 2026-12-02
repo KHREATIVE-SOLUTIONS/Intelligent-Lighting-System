@@ -50,6 +50,14 @@ describe('palette status line', () => {
     );
   });
 
+  it('names the profiles own gobo slots in use, and only when there are some', () => {
+    const gobo = { mode: 'auto' as const, palette: 'soft_texture', label: 'soft texture', fixtures: 6, waiting: 0,
+      changes_dark: 4, changes_phrase: 1, tabled: 4 };
+    expect(palettesText(palettes({ gobo: { ...gobo, slots: ['Dots', 'Leaves breakup'] } })))
+      .toContain('gobo soft texture (Dots, Leaves breakup) on 6 heads');
+    expect(palettesText(palettes({ gobo: { ...gobo, slots: [] } }))).toContain('gobo soft texture on 6 heads');
+  });
+
   it('says when a library waits for the next change point, and a rig with no gobo wheels', () => {
     const p = palettes({
       colour: { mode: 'library', scheme: null, label: null, kind: null, turn: null, colours: null },

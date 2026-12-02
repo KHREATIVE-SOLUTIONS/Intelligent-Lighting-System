@@ -54,7 +54,8 @@ export function restraintText(status: BuskingStatus): string {
 /**
  * D12b: "Palettes: colour designed (default) · gobo off · position from the looks", or with the
  * libraries on "Palettes: colour purple / gold (pair) · gobo soft texture on 6 heads, 2 waiting
- * for black · position audience (room)".
+ * for black · position audience (room)". D12c: where the heads' profiles name their gobo slots,
+ * the slots in use follow the palette: "gobo soft texture (Dots, Leaves) on 6 heads".
  */
 export function palettesText(p: PaletteStatus): string {
   const parts: string[] = [];
@@ -68,7 +69,8 @@ export function palettesText(p: PaletteStatus): string {
     else if (!p.gobo.label) parts.push(`gobo on ${p.gobo.fixtures} heads, from the next change`);
     else {
       const waiting = p.gobo.waiting ? `, ${p.gobo.waiting} waiting for black` : '';
-      parts.push(`gobo ${p.gobo.label} on ${p.gobo.fixtures} heads${waiting}`);
+      const slots = p.gobo.slots?.length ? ` (${p.gobo.slots.join(', ')})` : '';
+      parts.push(`gobo ${p.gobo.label}${slots} on ${p.gobo.fixtures} heads${waiting}`);
     }
   } else {
     parts.push('gobo off');
