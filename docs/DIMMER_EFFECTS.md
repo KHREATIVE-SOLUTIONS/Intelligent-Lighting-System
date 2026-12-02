@@ -776,7 +776,173 @@ one predicate and one function; the G2 output stage enforces the result on the w
     - `test_live_strobe.py`: its flash counter skips fixtures strobing on their own shutter, because
       it counts dimmer flashes.
 
+## What changed (D9: fixture realism)
+
+Each fixture profile now says how its lamp turns a level into light: a **dimmer curve**, applied to the
+bytes on the wire, and a **lamp response** (rise and fall times), which the 3D previs uses to draw the
+lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `output_stage.py`, and
+`frontend/src/components/rig/previs/intensityFollow.ts`.
+
+- **Curves** (`dimmer_curve`):
+
+  | Curve | Shape | Byte 128 goes out as |
+  |---|---|---|
+  | `none` | raw: the bytes are left alone, for a fixture with its own curve | 128 |
+  | `linear` | straight | 128 |
+  | `square` | square law, x², slow start | 64 |
+  | `inverse_square` | 1 - (1 - x)², fast start | 192 |
+  | `s_curve` | smoothstep 3x² - 2x³: slow at both ends, fast through the middle | 128 |
+
+  - Every curve sends **0 as exactly 0 and 255 as exactly 255**. That is set in the table, so it does
+    not depend on rounding. Any level above 0 goes out as at least 1, so a lit fixture never reads dark.
+    Every curve is monotonic. Full black is still DMX 0 on every curve.
+  - Each curve is a 256-entry table, built once.
+- **Lamps and their defaults** (`lamp_type`, `rise_ms`, `fall_ms`):
+
+  | Lamp | Curve | Rise | Fall | Why |
+  |---|---|---|---|---|
+  | `led` | linear | 0 ms | 0 ms | The driver follows the byte within a frame |
+  | `tungsten` | square law | 200 ms | 350 ms | A filament's thermal lag; it cools slower than it heats. Square law gives a fader travel that looks even |
+  | `discharge` | linear | 50 ms | 50 ms | The arc stays lit; a mechanical dimmer flag and shutter do the dimming |
+
+  - Each value is optional on the profile. If it is unset, the profile takes the lamp's default.
+  - If the profile does not name its lamp, the lamp is **inferred from evidence only**:
+    - a `dimmer` fixture type (a conventional dimmer channel) is tungsten;
+    - words in the model name or categories: "halogen", "tungsten", "PAR64", "Fresnel", "Source Four" are
+      tungsten; "MSD", "HMI", "Platinum", "discharge" are discharge; "LED" is LED (and wins, because an
+      "LED PAR 64" is an LED);
+    - with no evidence, a fixture is an LED.
+  - A moving head's type alone is not evidence, so LED movers are never drawn ramping by mistake.
+  - OFL imports read `physical.bulb.type` and GDTF imports read the Beam geometry's `LampType`. A new
+    import therefore names its lamp when the source does.
+  - The engine's own `Fixture` defaults to an LED (linear, instant). The demo rig and every fixture built
+    without a profile send exactly the bytes they sent before D9.
+- **Where the curve is applied: once, in the G2 output stage.** In `OutputStage._process` the order is:
+  1. inversion;
+  2. `x grand master x blackout/watchdog`;
+  3. **the curve**;
+  4. the strobe hold-off;
+  5. the flash limiter;
+  6. the shutter guard.
+
+  So the full chain is: effect x group x layer (D7), the audience cap, the grand master, the curve, then
+  the flash limit.
+  - **After the master.** A 50% level at 50% master is curved once, as byte 63. It is not curved twice,
+    and it is not `curve(full) x 0.5`. The master is not applied anywhere else, so neither is the curve.
+  - **Before the flash limiter.** The limiter judges the bytes that really go out. An inverse-square
+    curve turns a free linear rise of 0.157 of full into 0.29 of full, which is a flash, and the limiter
+    counts it (tested). Putting the curve after the limiter would let it slip flashes past.
+  - **Which slots.** A fixture with a dimmer channel is curved on that channel (and on each repeat,
+    `dimmer_2`), byte by byte. A fixture with no dimmer channel (the **virtual dimmer**) is curved on its
+    additive colours together: the brightest colour takes the curve exactly, and the others are scaled
+    by the same factor, so the hue holds. Subtractive CMY flags, `dimmer_fine`, position, shutter and
+    unpatched slots are never curved. A slot named twice is curved once.
+  - The engine hands the curves to the stage with the rest of the patch
+    (`FixtureGroupManager.dimmer_curve_patch()`, `set_patch(dimmer_curves=...)`). The curve is part of
+    the engine's patch key, so a profile edit re-patches the stage on the next frame.
+- **The lamp response is a model, not smoothing on the wire.** Nothing in the output path reads
+  `rise_ms` or `fall_ms`. A 0-to-full step on a tungsten profile is byte 255 on the very next staged
+  frame (tested), so DMX still snaps and D9 adds no latency on the wire. The curve itself is one table
+  lookup per curved slot: a 200-fixture frame with curves is tested under 50 ms, and the added time is a
+  fraction of a millisecond.
+- **The previs** (`intensityFollow.ts`, called from `RigVisualizer`'s per-fixture frame loop, through refs
+  and with no React state per frame):
+  - The fixture's response comes from the `realism` block its profile carries (below). A fixture with
+    no data is drawn as sent.
+  - **LED: instant both ways.** A 0-to-1 step reads 1 on the next frame, and a fall reads its new level
+    on the next frame. The D1 fall ease (15 per second) was generic smoothing and has been removed.
+  - **Tungsten and discharge** slew at a fixed rate. A full-scale rise takes the rise time and a
+    full-scale fall takes the fall time, and the lamp arrives at the sent level exactly, so a dark lamp
+    draws exactly 0 with no lens tail.
+  - A change the lamp completes within one frame is taken exactly as sent.
+  - **Colour.** A fixture whose colour carries its level (RGB with no dimmer) is split into level (the
+    brightest colour) and hue. The response applies to the level, and the hue snaps. The old colour ease
+    from black at 15/s used to soften every snap on RGB pars. A dark fixture keeps its last hue, so a
+    lamp fading down keeps its colour.
+  - Beams are drawn one component per fixture, not instanced (only the crowd is instanced). That has not
+    changed; the response is a few comparisons per fixture per frame.
+- **API:**
+  - `GET /api/fixtures/{id}/realism` returns:
+    - `set`: what the profile sets, with null meaning the default;
+    - `realism`: the values in force, with labels, `instant`, and `source` for each value (`profile`,
+      `default` or `inferred`);
+    - `options`.
+  - `POST /api/fixtures/{id}/realism` takes any of `dimmer_curve`, `lamp_type`, `rise_ms` and `fall_ms`:
+    - only the fields sent change, and null resets a field to the lamp's default;
+    - an unknown curve or lamp, a time outside 0-5000 ms, or an unknown field is refused with 422, and
+      nothing changes;
+    - running fixtures built from the profile take the change at once (`live_fixtures_updated`), with
+      no rig reload, so running effects carry on.
+  - `GET /api/fixtures/realism/options` lists the curves, and the lamps with their defaults.
+  - Profile responses include the four raw fields.
+  - The rig's fixture data, which the previs receives (`GET /api/rigs/{id}`, and the demo rig), includes
+    the resolved `realism` block for every fixture.
+  - The output stage status adds `dimmer_curved_slots`.
+- **DB:** migration 013 adds four nullable columns to `fixtures`: `dimmer_curve`, `lamp_type`, `rise_ms`
+  and `fall_ms`. It only adds them, and unset means the default.
+- **UI** (read only): the rig editor's fixture details end with one line, for example "Dimmer curve:
+  Square law · Tungsten, rises in 200 ms, falls in 350 ms" or "Dimmer curve: Linear · LED, instant".
+- **Hard rules kept:**
+  - Every byte still goes through the G2 stage, and the flash limit and the D8 strobe safety are not
+    loosened.
+  - Off is exactly 0 on every curve.
+  - Selection order is untouched.
+  - The D1-D8 tests pass unchanged, because the engine's default curve is linear.
+- **Known limits:**
+  - **The D1-D6 flash fits are worked out on the level before the curve.** A non-linear curve steepens
+    part of the range: square law up to 2x near the top, inverse square up to 2x near the bottom, and the
+    S-curve 1.5x in the middle. A wave or chase fitted on such fixtures can therefore meet the stage's
+    limiter, which softens it into a fade. That is safe, never a flash, but it qualifies D7's note that
+    the fits stay valid: they stay valid on linear fixtures. Snap steps are unaffected, because 0 and full
+    are fixed points.
+  - **The defaults change real output for one kind of profile.** A profile of type `dimmer`, or one whose
+    name says tungsten, now goes out on a square law, so its mid levels are lower than before D9. Set
+    `{"dimmer_curve": "linear"}` on it to go back.
+  - The curve is not applied to a frame rendered with **no output stage** attached. Only tests do that;
+    the live app always has a stage.
+  - On a **multi-cell fixture with no dimmer**, the virtual-dimmer curve is taken from the brightest
+    colour across the whole fixture, not per cell.
+  - A 16-bit dimmer's fine byte is not curved, just as the master does not scale it.
+  - A colour's own dimness counts as level on a fixture with no dimmer. That is how the stage already
+    reads such fixtures.
+  - Settings are per profile: every fixture of a profile shares them. There is no per-instance override.
+  - The response model is a constant slew, not a thermal model. It ignores the real fixture's own
+    internal curve and any preheat.
+- **Tests:**
+  - `tests/unit/test_fixture_realism.py`:
+    - every curve maps 0 to 0 and 255 to 255, is monotonic, and sends lit levels as at least 1;
+    - the square-law midpoint is below linear, inverse square is above, and the S-curve has its shape;
+    - lamp inference, defaults and their sources;
+    - the stage curves a slot once, after the master, never twice and never compounding frame to frame;
+    - the virtual dimmer keeps the hue;
+    - the limiter judges curved bytes;
+    - a chase step off reads exactly DMX 0 through every curve, through the engine and the real stage;
+    - a profile edit re-patches the stage;
+    - the response data is in the fixture payload;
+    - a tungsten snap leaves on the same frame;
+    - a 200-fixture frame with curves stays under 50 ms.
+  - `tests/integration/test_api_fixture_realism.py`: GET and POST, validation and 404, the rig payload,
+    and a live edit reaching only that profile's fixtures.
+  - `frontend/src/__tests__/previsIntensityFollow.test.ts`:
+    - an LED steps instantly both ways;
+    - tungsten ramps over its rise time and falls to exactly 0 over its fall time;
+    - an RGB par's snap is not softened;
+    - the level and hue split;
+    - the detail line's wording.
+  - **Older test changed:** the D1 case "eases a fall to a level above zero" in
+    `previsIntensityFollow.test.ts` is replaced on purpose: an LED fall is now drawn as sent.
+
 ## How to try it
+
+**D9 fixture realism:** open a rig in the rig editor and select a fixture. Its details end with a line
+such as "Dimmer curve: Linear · LED, instant". Make one profile a tungsten lamp:
+`POST /api/fixtures/<profile id>/realism` with `{"lamp_type": "tungsten"}`. The line now reads "Dimmer
+curve: Square law · Tungsten, rises in 200 ms, falls in 350 ms" (reload the rig to see it). Start a
+**Chase** on a group that mixes those fixtures with LED pars, and open the 3D previs. Each LED step snaps
+on and off, while each tungsten step glows up over a fifth of a second and fades out a little slower. In
+the DMX monitor both kinds still step in one frame, and a dark tungsten step is byte 0. Set the grand
+master to half: the tungsten fixtures' bytes drop to about a quarter (square law), and the LEDs drop to
+half. `{"lamp_type": null}` puts the profile back.
 
 **D8 strobe safety:** open the Dashboard. The "Strobe Safety" card reads **Strobe OFF · cap 10 Hz**.
 Play a track with a drop: nothing strobes, and in the DMX monitor every shutter channel sits at its
