@@ -146,6 +146,9 @@ CONFIRM_MIN_PROGRAMME = 0.60
 CONFIRM_REF_DECAY = 0.25
 # A drop the detector names this soon after a downbeat is hit at once.
 REACTIVE_GRACE_BEATS = 0.1
+# The detector naming the drop confirms a plan only this close before its
+# target. Earlier, the drop came before the projection: the plan is let go.
+DETECTOR_CONFIRM_BEATS = 0.5
 
 # Accents walk the accent fixtures in this many slots at most.
 ACCENT_SLOTS = 4
@@ -839,17 +842,22 @@ class SmartHits:
         if self.plan is not None and self.plan.source == "reactive" and section != "drop":
             self.plan = None  # the detector took its drop back before the downbeat
 
-        # The detector names the drop while one is planned within reach: it agrees.
-        # Keep the plan (the build watch forgets the build on a drop, so the
-        # candidate is about to vanish) and let it fire on its downbeat.
+        # The detector names the drop at the planned downbeat: it agrees. Keep the
+        # plan (the build watch forgets the build on a drop, so the candidate is
+        # about to vanish) and let it fire on its downbeat. The detector lags the
+        # music, so a drop it names more than half a beat BEFORE the target came
+        # early: that plan is wrong, its blackout is let go, and the drop is hit
+        # reactively instead.
         held = self.plan
         if section == "drop" and held is not None and held.source != "reactive" \
-                and -LATE_FIRE_BEATS <= held.target_beat - beats <= DRAIN_MAX_BEATS:
+                and -LATE_FIRE_BEATS <= held.target_beat - beats <= DETECTOR_CONFIRM_BEATS:
             held.confirmed = True
             held.source_hold = True
-        # A drop the detector names without warning: the next downbeat.
-        elif section == "drop" and self._last_section != "drop" and not recent_drop \
-                and (self.plan is None or self.plan.phase == "watching"):
+        # A drop the detector names without warning (or ahead of a mispointed
+        # projection): the next downbeat.
+        elif section == "drop" and self._last_section != "drop" and not recent_drop:
+            if self.plan is not None:
+                self._cancel_plan()
             into_bar = (beats - inp.bar_offset) % 4.0
             target = beats - into_bar if into_bar <= REACTIVE_GRACE_BEATS else beats - into_bar + 4.0
             self.plan = DropPlan(target_beat=target, source="reactive", confidence=1.0, phase="watching",

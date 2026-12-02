@@ -456,6 +456,35 @@ def test_a_steady_build_and_its_drop_never_need_the_stage_to_slow_a_rise():
     assert show.stage.limited_frames == 0, show.limited_at
 
 
+def test_a_projection_pointing_past_the_real_drop_lets_go_and_hits_reactively():
+    """The build projects the drop two bars late. The detector names the real drop
+    first: the drain is let go (no blackout over the real drop), and the drop is hit
+    on the next downbeat instead of at the wrong target."""
+    rig = [f"f{i}" for i in range(4)]
+    wrong = 6 * 4 * BEAT_S          # projected: the 1 of bar 6, beat 24
+    # The drain for it starts 3 beats ahead (beat 21); the detector names the
+    # real, earlier drop at beat 21.5, mid-drain and 2.5 beats before the target.
+    real_named = 21.5 * BEAT_S
+    sim = Sim(rig, below=0.5)
+    build = drop_programme(10_000.0)
+    while sim.i * DT < real_named:
+        sim.step(audio=build(sim.i * DT), section="buildup", predicted=(wrong, 0.9))
+    named = sim.i
+    assert sim.hits.plan is not None and sim.hits.plan.phase == "drain"
+    while sim.i * DT < wrong + 2.0:
+        sim.step(audio=dict(energy=0.9, bass=0.95, mid=0.7, high=0.75, flux=0.4, programme=0.85),
+                 section="drop", predicted=None)
+    drop = sim.hits.last_drop
+    assert drop is not None and drop.source == "reactive"
+    assert sim.hits.cancelled_drops == 1
+    # The drain is let go on the naming frame: from there the rig only glides
+    # back up and is never held at black through the real drop.
+    after = [f for _t, _b, f, _fr in sim.frames[named:]]
+    assert all(min(f.values()) > 0.0 for f in after)
+    assert all(b[fid] >= a[fid] - 1e-12 for a, b in zip(after, after[1:]) for fid in rig
+               if b[fid] < 0.5)  # rising back, never pulled down again
+
+
 def test_a_drop_named_without_warning_is_hit_on_the_next_downbeat_without_a_blackout():
     rig = [f"f{i}" for i in range(4)]
     sim = Sim(rig, below=0.5)
