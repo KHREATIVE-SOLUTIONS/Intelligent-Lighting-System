@@ -53,6 +53,7 @@ import type { OutlinePoint } from './previs/roomShell';
 import { boxHeading } from './previs/raisedArea';
 import { boxFloor, placeScanBooth, placeScanCrowd } from './previs/scanFloor';
 import { boothCameraPreset, boothFloorStand } from './previs/boothCamera';
+import { presetClearOfPillars } from './previs/cameraSightline';
 import { isDjBooth } from './previs/boothPick';
 import type { FloorCamera } from './previs/scanFloor';
 import { RoomShellView } from './previs/RoomShellView';
@@ -1131,20 +1132,27 @@ function Scene({
   // the DJ and Floor cameras go by the booth that is drawn there (marked, the room's own or a
   // guess), at its heading; every other camera, and every camera of a room with no scan or no
   // booth, is the preset as it always was.
+  // Keyed on the shell, not the rig: a fixture moved makes a new rig but the same pillars.
+  const pillars = useMemo(() => scanPillars(rig.room_shell), [rig.room_shell]);
+  // Slice 49: a preset standing in a pillar, or with one between it and what it looks at, is moved to
+  // the nearest 0.25 m grid point with a clear line (cameraSightline.ts). A room with no pillars, or
+  // a preset with a clear line, is the preset as it was.
   const camera = useMemo(() => {
     const preset = cameraPreset(cameraMode, venue.layout, venue.outline);
-    return scanFloor
+    const placed = scanFloor
       ? boothCameraPreset(cameraMode, preset, scanFloor.booth, scanFloor.outline, scanFloor.risers)
       : preset;
-  }, [cameraMode, venue, scanFloor]);
+    if (pillars.length === 0) return placed;
+    const { layout } = venue;
+    const floor = venue.outline ?? boxFloor(-layout.wallX, layout.wallX, layout.backZ, layout.houseZ);
+    return presetClearOfPillars(cameraMode, placed, pillars, floor);
+  }, [cameraMode, venue, scanFloor, pillars]);
   const longestThrow = useMemo(() => roomSpan(venue.layout), [venue.layout]);
   // With the venue hidden no walls are drawn, so none stops a beam. In a room
   // that is not a box a beam ends on the outline's walls, not on the box.
   // Slice 46: and with "Pillars block beams" on, a beam ends on the first
   // pillar in its way. Pillars are drawn with the venue, so with it hidden
-  // they stop nothing, as the walls do not. Keyed on the shell, not the rig:
-  // a fixture moved makes a new rig but the same pillars.
-  const pillars = useMemo(() => scanPillars(rig.room_shell), [rig.room_shell]);
+  // they stop nothing, as the walls do not.
   const blocking = showVenue && pillarsBlock && pillars.length > 0 ? pillars : null;
   const room = useMemo(
     () => ({ ...beamRoom(venue.layout, showVenue, venue.outlineWalls), pillars: blocking }),
