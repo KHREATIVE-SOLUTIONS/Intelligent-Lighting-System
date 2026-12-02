@@ -74,6 +74,7 @@ from dataclasses import dataclass, field, replace
 from typing import Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
 
 from .group_dimmer import BeatInput, BumpSettings, GroupDimmerEffects
+from .movement_link import LAPS as LINK_LAPS, MovementWave, plan_for
 from .selection_order import ordered_ids
 
 GROUP = "auto"            # the private group name the main layer runs under
@@ -108,6 +109,14 @@ HIGH_BY_FAMILY = {"calm": 0.6, "verse": 0.8, "chorus": 0.9, "build": 0.9, "drop"
 # stage's flash line is 0.18), and a scale keeps every 0 at exactly 0.
 ENERGY_FULL = 0.7
 ENVELOPE_TAU_S = 0.8
+
+# D10. A linked chase needs a wave with this many phases across the layer's
+# fixtures: one phase (a unison look) is a rig pulse, not a chase.
+LINK_MIN_PHASES = 3
+# The wave counts as running for this many beats after it was last seen, so
+# the gap while heads move in black at a look change (at most the MIB wait)
+# never flips the choice back and forth.
+LINK_GRACE_BEATS = 4.0
 
 
 def family_of(section: Optional[str]) -> str:
@@ -151,6 +160,11 @@ class AutoChoice:
         return self.layers[0][1].effect
 
     @property
+    def linked(self) -> bool:
+        """D10: the main layer takes its order and phase from the heads' movement."""
+        return bool(self.layers[0][1].link)
+
+    @property
     def rate_beats(self) -> float:
         """The main layer's requested rate in beats (step, cycle, or hit spacing)."""
         s = self.layers[0][1]
@@ -168,6 +182,8 @@ class AutoChoice:
         for _, s in self.layers:
             if s.effect == "wave":
                 names.append(f"{s.shape} wave, {_beats(s.cycle_beats)} a cycle")
+            elif s.effect == "chase" and s.link:
+                names.append("chase linked to the movement")
             elif s.effect == "chase":
                 names.append(f"chase, {_beats(s.speed_beats)} a step")
             elif s.effect == "odd_even":
@@ -186,12 +202,18 @@ def chase_width(size: int, fraction: float) -> int:
     return max(1, int(round(max(0, int(size)) * fraction)))
 
 
-def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: int = 0) -> AutoChoice:
+def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: int = 0,
+               linked: bool = False) -> AutoChoice:
     """The table: which effect layers a section family and energy run.
 
     `size` is the number of fixtures; a chase lights a share of them (a third,
     half for a loud chorus) rather than one, so a big rig is not one lamp in
     eighteen through a build.
+
+    `linked` (D10): the heads are running a pan/tilt wave with at least
+    LINK_MIN_PHASES phases across these fixtures. The build's and the drop's
+    chases then roll with it (movement_link): the light is on the head at the
+    top of the wave. Their speed stays the table's, as laps of the movement.
     """
     high = HIGH_BY_FAMILY.get(family, 0.8)
     base = dict(order_mode=order_mode, level=high, floor=0.0, beat_source="audio")
@@ -214,12 +236,12 @@ def choice_for(family: str, tier: int, build_stage: int, order_mode: str, size: 
         main = (odd_even(), chase(1.0), chase(1.0, share=0.5, direction="bounce"))[tier]
     elif family == "build":
         situation = f"build{build_stage}"
-        main = chase(0.5 if build_stage == 0 else 0.25)
+        main = chase(0.5 if build_stage == 0 else 0.25, **({"link": True} if linked else {}))
     else:  # drop
         situation = "drop"
         accent = BumpSettings(effect="beat_bump", downbeat_only=True, decay_ms=420.0, **base)
         return AutoChoice(family, situation, order_mode,
-                          ((GROUP, chase(0.5)), (ACCENT_GROUP, accent)))
+                          ((GROUP, chase(0.5, **({"link": True} if linked else {}))), (ACCENT_GROUP, accent)))
     return AutoChoice(family, situation, order_mode, ((GROUP, main),))
 
 
@@ -260,6 +282,7 @@ class FrameInput:
     energy: float
     beats: Optional[float]       # the beat clock; None: no beat
     bar_offset: int = 0
+    linkable: bool = False       # D10: a pan/tilt wave with phases to chase is running
 
 
 @dataclass
@@ -292,6 +315,7 @@ class AutoDimmerDirector:
     memo_tier: Dict[str, int] = field(default_factory=dict)
     _rotation: int = 0
     history: List[Landing] = field(default_factory=list)
+    linkable: bool = False                # D10: this frame, a linked chase is possible
 
     HISTORY_KEEP = 16
 
@@ -349,7 +373,8 @@ class AutoDimmerDirector:
         return pick
 
     def desired(self, family: str) -> AutoChoice:
-        return choice_for(family, self.tier or 0, self.build_stage, self._order_for(family), self.size)
+        return choice_for(family, self.tier or 0, self.build_stage, self._order_for(family), self.size,
+                          linked=self.linkable)
 
     def _update_levels(self, new_bar: bool) -> None:
         """New tier and build stage from the bar just finished (the build's own, once it is on stage)."""
@@ -393,6 +418,9 @@ class AutoDimmerDirector:
         into = (bars - bar) * 4.0          # beats since the bar line
         energy = max(0.0, min(1.0, float(frame.energy))) if math.isfinite(float(frame.energy)) else 0.0
         new_bar = self._bar_energy_step(bar, energy)
+        # A change of it lands only by the usual rules (bar line, hold, phrase),
+        # because it changes the desired look and `same_look` sees that.
+        self.linkable = bool(frame.linkable)
         family = family_of(frame.section)
         self._update_levels(new_bar)
 
@@ -457,6 +485,9 @@ class AutoDimmer:
         # which fixtures the layer runs on ("beams", or "all" on a rig without).
         self.yielding = False
         self.group_label = "all"
+        # D10: the last pan/tilt wave seen running, and the beat it was seen on.
+        self._wave: Optional[MovementWave] = None
+        self._wave_seen_beats: Optional[float] = None
 
     # --- control ----------------------------------------------------------
 
@@ -503,9 +534,38 @@ class AutoDimmer:
         self.director.size = len(self.selection)
         return True
 
+    def _linkable(self, beat: BeatInput) -> bool:
+        """D10: is a pan/tilt wave with enough phases across the layer's fixtures running (or just was)?"""
+        if beat.movement is not None and beat.movement_live and beat.audio_beats is not None:
+            self._wave = beat.movement
+            self._wave_seen_beats = float(beat.audio_beats)
+        if beat.movement is None or self._wave is None or self._wave_seen_beats is None \
+                or beat.audio_beats is None:
+            return False
+        if float(beat.audio_beats) - self._wave_seen_beats > LINK_GRACE_BEATS:
+            return False
+        return self._wave.distinct_phases(self.selection) >= LINK_MIN_PHASES
+
+    def link_laps(self, speed_beats: float) -> int:
+        """Laps of the movement cycle that bring a linked chase's step nearest the table's speed."""
+        plan = plan_for(self._wave, self.selection)
+        if plan is None or not plan.slots:
+            return 1
+        per_lap_step = plan.cycle_beats / len(plan.slots)
+        want = max(1.0, per_lap_step / max(1e-6, float(speed_beats)))
+        laps = 2 ** int(round(math.log2(want)))
+        return max(LINK_LAPS[0], min(LINK_LAPS[-1], laps))
+
     def _start(self, choice: AutoChoice, beat: Optional[float]) -> None:
         self.fx.clear()
         for name, settings in choice.layers:
+            if settings.link:
+                # A third of the movement's steps lit, not a third of the fixtures:
+                # heads at the same phase already share a step.
+                plan = plan_for(self._wave, self.selection)
+                steps = len(plan.slots) if plan is not None else len(self.selection)
+                settings = replace(settings, link_laps=self.link_laps(settings.speed_beats),
+                                   width=chase_width(steps, 1.0 / 3.0))
             self.fx.start(name, self.selection, replace(settings, order_mode=choice.order_mode),
                           positions=self._positions, start_beat=beat, start_full=True)
 
@@ -534,7 +594,8 @@ class AutoDimmer:
                 bar_beat = math.floor(bars) * 4.0 + beat.bar_offset
             self._start(self.director.current, bar_beat)
         landing = self.director.update(FrameInput(section=section, energy=energy,
-                                                  beats=beat.audio_beats, bar_offset=beat.bar_offset))
+                                                  beats=beat.audio_beats, bar_offset=beat.bar_offset,
+                                                  linkable=self._linkable(beat)))
         if landing is not None:
             self._start(landing.choice, landing.beat)
         if self.director.current is None:
@@ -565,6 +626,7 @@ class AutoDimmer:
                     "downbeat_only": s.downbeat_only if s.effect == "beat_bump" else None,
                     # D6: the chase or wave restarts its lap on this line (phrase by default).
                     "reset": e.get("reset") or s.cleaned().reset,
+                    "linked": bool(s.link),
                 })
         order = running.get(GROUP, {}).get("order") or []
         # The phase reset of the layer that has one (a chase or wave); none for hits alone.
@@ -585,6 +647,8 @@ class AutoDimmer:
             "fixture_count": len(self.selection) if current is not None else 0,
             "effect": current.effect if current is not None else None,
             "description": current.describe() if current is not None else None,
+            # D10: the main chase rolls with the heads' pan/tilt wave.
+            "linked_to_movement": bool(current is not None and current.linked),
             "situation": current.situation if current is not None else None,
             "rate_beats": current.rate_beats if current is not None else None,
             "order_mode": current.order_mode if current is not None else None,
