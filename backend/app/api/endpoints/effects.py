@@ -6,7 +6,7 @@ Controls the intelligent lighting effects system.
 import copy
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Dict, Any
 from enum import Enum
 
@@ -481,8 +481,20 @@ class GroupDimmerStart(BaseModel):
     # D6, chase and wave: restart the step or cycle on each "bar" or "phrase"
     # (4 bars) line, or "none". Omitted: phrase.
     reset: Optional[str] = None
+    # D10, chase and wave: take the order, phase and speed from the heads'
+    # running pan/tilt wave; `link_laps` laps of the effect per movement cycle.
+    link: bool = False
+    link_laps: int = 1
     # Keep a given selection as the group's order, on the live rig as well.
     save_order: bool = True
+
+
+class MoveLinkSettings(BaseModel):
+    """D10: move in black and the movement link. Any field may be left out."""
+    model_config = ConfigDict(extra="forbid")
+    mib_enabled: Optional[bool] = None
+    max_wait_beats: Optional[float] = Field(None, ge=0.25, le=16.0)
+    link_enabled: Optional[bool] = None
 
 
 class GroupDimmerStop(BaseModel):
@@ -538,6 +550,7 @@ async def group_dimmer_status(request: Request):
     }
     status["auto"] = _auto_status(engine)
     status["mix"] = engine.dimmer_mix_status()
+    status["move_link"] = engine.move_link_status()
     return status
 
 
@@ -626,7 +639,7 @@ async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: Async
         direction=body.direction, speed_beats=body.speed_beats, width=body.width, fade=body.fade,
         blocks=body.blocks, wings=body.wings, phase_deg=body.phase_deg,
         shape=body.shape, cycle_beats=body.cycle_beats, spread_deg=body.spread_deg, duty=body.duty,
-        groups=body.groups, reset=body.reset,
+        groups=body.groups, reset=body.reset, link=body.link, link_laps=body.link_laps,
     )
     try:
         bump = engine.group_dimmers.start(name, selection, settings, positions=known)
@@ -662,6 +675,25 @@ async def group_dimmer_stop(request: Request, body: Optional[GroupDimmerStop] = 
     engine = _engine_for(request)
     stopped = engine.group_dimmers.stop(body.group if body else None)
     return {"status": "ok", "stopped": stopped, **engine.group_dimmers.status()}
+
+
+@router.get("/group-dimmer/move-link")
+async def group_dimmer_move_link_status(request: Request):
+    """D10, read only: move in black (on, the wait in beats, heads waiting in
+    black) and the movement a linked chase or wave follows."""
+    return _engine_for(request).move_link_status()
+
+
+@router.post("/group-dimmer/move-link")
+async def group_dimmer_move_link_set(body: MoveLinkSettings, request: Request):
+    """D10: switch move in black and the movement link, and set the longest wait in beats (0.25-16)."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_move_link(mib_enabled=body.mib_enabled, max_wait_beats=body.max_wait_beats,
+                                      link_enabled=body.link_enabled)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
 
 
 @router.post("/group-dimmer/tap")
