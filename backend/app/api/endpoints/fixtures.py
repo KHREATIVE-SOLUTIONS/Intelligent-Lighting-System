@@ -386,6 +386,11 @@ async def import_gdtf(
         existing_result = await db.execute(existing_query)
         existing = existing_result.scalar_one_or_none()
         if existing:
+            # D12c: a profile imported before gobo tables gets the file's table
+            # now; one it already has (or someone entered) is left alone.
+            if not existing.gobo_wheel and fixture_data.get("gobo_wheel"):
+                existing.gobo_wheel = fixture_data["gobo_wheel"]
+                await db.flush()
             return {
                 "message": "Fixture already exists",
                 "fixture_id": existing.id,

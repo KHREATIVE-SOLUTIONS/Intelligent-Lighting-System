@@ -62,6 +62,9 @@ async def import_mvr(
                 select(Fixture).where(Fixture.gdtf_id == parsed["gdtf_id"]).limit(1)
             )
             existing = result.scalars().first()
+            # D12c: fill an older import's empty gobo table from the file.
+            if existing is not None and not existing.gobo_wheel and parsed.get("gobo_wheel"):
+                existing.gobo_wheel = parsed["gobo_wheel"]
 
         if not existing:
             fixture = Fixture(

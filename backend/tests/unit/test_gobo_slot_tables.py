@@ -177,6 +177,11 @@ def test_a_tabled_fixture_holds_its_second_wheel_and_prism_rotation_at_home():
     tabled = _render_fixture(head(_table()))
     assert tabled["gobo"] == 14 and tabled["prism"] == 73
     assert tabled["gobo_2"] == 0 and tabled["prism_2"] == 128   # their homes
+    # Gobo palette off (wheels uncommanded): the repeats render identically with or without a table.
+    off_plain, off_tabled = head(None), head(_table())
+    for f in (off_plain, off_tabled):
+        f.gobo = f.prism = 0.0
+    assert _render_fixture(off_plain) == _render_fixture(off_tabled)
 
 
 # --- on the wire ---------------------------------------------------------------------------
@@ -264,14 +269,14 @@ def test_with_the_gobo_palette_off_tables_change_no_byte():
 # --- where a table comes from ---------------------------------------------------------------
 
 
-def _gdtf_with_wheel() -> bytes:
+def _gdtf_with_wheel(shake_suffix=" shake") -> bytes:
     sets = "".join(
         f'<ChannelSet Name="{n}" DMXFrom="{d}/1" WheelSlotIndex="{i}"/>'
         for n, d, i in (("Open", 0, 1), ("", 10, 2), ("", 20, 3), ("", 30, 4))
     )
     shake_sets = "".join(
-        f'<ChannelSet Name="{n}" DMXFrom="{d}/1" WheelSlotIndex="{i}"/>'
-        for n, d, i in (("Dots shake", 40, 2), ("Star shake", 70, 3), ("Breakup shake", 100, 4))
+        f'<ChannelSet Name="{n}{shake_suffix}" DMXFrom="{d}/1" WheelSlotIndex="{i}"/>'
+        for n, d, i in (("Dots", 40, 2), ("Star", 70, 3), ("Breakup", 100, 4))
     )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?><GDTF DataVersion="1.2">'
@@ -329,6 +334,85 @@ def test_gdtf_without_wheel_data_has_no_table():
     plain = parse_gdtf(gdtf_archive([("Std", [{"offset": "1", "attribute": "Dimmer"},
                                               {"offset": "2", "attribute": "Gobo1"}])]))
     assert plain["gobo_wheel"] is None
+
+
+def test_a_gdtf_profile_never_reads_a_table_from_its_flattened_set_names():
+    """A GDTF's value_ranges flatten every function's ChannelSets, so a shake
+    function's sets named like the slots ("Dots") would read as static slots.
+    A GDTF profile with no stored table (imported before D12c) has none."""
+    parsed = parse_gdtf(_gdtf_with_wheel(shake_suffix=""))
+    gobo = [c for c in parsed["modes"][0]["channels"] if c["channel_type"] == "gobo"][0]
+    names = [r["name"] for r in gobo["value_ranges"]]
+    assert names.count("Dots") == 1 and any(r["min_value"] == 40 for r in gobo["value_ranges"])
+    mode = SimpleNamespace(channels=[_channel(2, "gobo", "Gobo1", gobo["value_ranges"])])
+    profile = SimpleNamespace(gobo_wheel=None, source="gdtf", manufacturer="T", model="M")
+    assert _gobo_table(profile, mode) is None            # generic, not a misread shake
+    profile.gobo_wheel = parsed["gobo_wheel"]
+    table = _gobo_table(profile, mode)                  # the stored table, read by attribute
+    for palette in P.BEAM_PALETTES:
+        for place in range(2):
+            byte = _to_byte(P.wheel_for(palette, place, True, table)[0])
+            assert not 40 <= byte <= 255, (palette.name, place, byte)
+
+
+def _ofl_static_bytes(raw_channel, wheels):
+    """The bytes where an OFL channel holds one whole gobo still (ground truth)."""
+    static = set()
+    for cap in raw_channel.get("capabilities") or []:
+        if cap.get("type") != "WheelSlot" or "slotNumber" not in cap:
+            continue
+        number = cap["slotNumber"]
+        if not float(number).is_integer():
+            continue                       # between two slots: half a gobo
+        wheel = wheels.get(cap.get("wheel") or raw_channel.get("_key"), {})
+        slots = wheel.get("slots") or []
+        index = int(number) - 1
+        if 0 <= index < len(slots) and str((slots[index] or {}).get("type")) == "Open":
+            continue
+        low, high = cap["dmxRange"]
+        static.update(range(int(low), int(high) + 1))
+    return static
+
+
+def test_on_every_ofl_snapshot_wheel_a_table_slot_is_a_whole_still_gobo():
+    """Ground truth from the local OFL snapshot: every slot the classifier accepts
+    from a converted gobo channel's names sits on a WheelSlot capability with one
+    whole slot number, so no pick can be a shake, a rotation or a half slot."""
+    from app.services.fixture_library.ofl_snapshot import get_snapshot
+
+    snapshot = get_snapshot()
+    if not snapshot.available:
+        pytest.skip("no OFL snapshot")
+    fixtures = snapshot._data["fixtures"]
+    tables = checked = 0
+    wrong = []
+    for key, raw in fixtures.items():
+        manufacturer, _, model = key.partition("/")
+        converted = snapshot.convert(manufacturer, model)
+        if not converted:
+            continue
+        for mode in converted.get("modes", []):
+            for ch in mode.get("channels", []):
+                if ch.get("channel_type") != "gobo" or not ch.get("value_ranges"):
+                    continue
+                raw_channel = dict((raw.get("availableChannels") or {}).get(ch["name"]) or {})
+                if not raw_channel:
+                    continue
+                raw_channel["_key"] = ch["name"]
+                table = table_from_value_ranges(ch["value_ranges"])
+                if table is None:
+                    continue
+                tables += 1
+                static = _ofl_static_bytes(raw_channel, raw.get("wheels") or {})
+                for palette in P.BEAM_PALETTES:
+                    for place in range(2):
+                        byte = _to_byte(P.wheel_for(palette, place, True, table)[0])
+                        checked += 1
+                        if byte and byte not in static:
+                            wrong.append((key, ch["name"], palette.name, byte))
+            break                          # one mode per fixture: the layouts repeat
+    assert tables > 20, tables
+    assert not wrong, wrong[:20]
 
 
 def _channel(number, kind, name, ranges=None):

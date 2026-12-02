@@ -435,8 +435,15 @@ def _build_fixture(
 
 def _gobo_table(profile: FixtureProfile, mode: Optional[FixtureMode]):
     """D12c: the profile's stored gobo wheel table, else one read from the
-    mode's first gobo channel's named ranges (and its prism's), else None."""
+    mode's first gobo channel's named ranges (and its prism's), else None.
+
+    A GDTF profile is never read from its ranges: they flatten every channel
+    function's sets, and a shake function's sets carry the slots' own names,
+    so a shake would read as a static gobo. Only its stored table (read from
+    the functions' attributes on import) counts; without one it is generic."""
     gobo_ranges = prism_ranges = None
+    if str(getattr(profile, "source", "") or "").lower() == "gdtf":
+        mode = None
     if mode is not None:
         ordered = sorted(
             (ch for ch in (mode.channels or []) if ch.channel_number is not None
@@ -445,8 +452,14 @@ def _gobo_table(profile: FixtureProfile, mode: Optional[FixtureMode]):
         )
         for ch in ordered:
             kind = getattr(ch.channel_type, "value", ch.channel_type)
+            label = str(ch.name or "").lower()
             if kind == "gobo" and gobo_ranges is None:
-                gobo_ranges = ch.value_ranges or []
+                # The palettes write the canonical "gobo" channel, the first one;
+                # its table must describe that channel or nothing. A first gobo
+                # channel that is a shake or mode channel gives no table.
+                not_a_select = any(word in label for word in
+                                   ("shake", "rotat", "spin", "scroll", "function", "mode", "effect"))
+                gobo_ranges = [] if not_a_select else (ch.value_ranges or [])
             elif (kind == "prism" and prism_ranges is None
                   and "rotat" not in str(ch.name or "").lower()):
                 prism_ranges = ch.value_ranges or []

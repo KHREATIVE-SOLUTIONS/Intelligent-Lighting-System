@@ -1469,10 +1469,20 @@ Still no manual controls: the card only reads. Code: `fixture_library/gobo_wheel
   - A bundled definition may carry a `gobo_wheel` too. It is seeded with the fixture, and backfilled onto a
     library that was seeded before the definition had one. A table someone entered or imported is never
     overwritten.
+  - **A GDTF profile is never read from its named ranges.** Those flatten every function's sets, so a shake
+    set named "Dots" would read as a static gobo (tested). A GDTF imported before D12c gets its table by
+    importing the same file again: that fills an empty `gobo_wheel` and leaves everything else alone.
   - **Otherwise the rig loader reads one from the mode's first gobo channel's named `value_ranges`** (and
     the first prism channel that is not a rotation): "Open", "Gobo 3", "Dots", "Gobo 1 shake", "Wheel
     rotation". An OFL import, or a chart typed into the fixture editor, therefore works without the column.
-    A name that says nothing ("No function", "Reset", an unknown word) is never taken for a slot.
+    A name that says nothing ("No function", "Reset", an unknown word) is never taken for a slot. Neither is
+    a range spanning several slots ("Gobo 1 - Gobo 7") or a phrase like "Normal gobo change". The first gobo
+    channel is the one the palettes write, so only its ranges count. If it is a shake, rotation or mode
+    channel, the fixture has no table.
+    - **Checked against the whole local OFL snapshot:** for every gobo channel that yields a table, every
+      palette pick sits on a `WheelSlot` capability with one whole slot number (not open, not a shake,
+      rotation, half slot or span). The sweep found and fixed three misreads: span labels, a substring
+      ("during" read as "ring") and a mode channel's phrases.
   - **Otherwise there is no table**, and the generic values stay.
   - **Measured on a real chart:** the snapshot's Chauvet Intimidator Spot 260 reads as open 0-7, seven
     gobos 8-63, shakes 64-119 and wheel rotation 128-255. The sharp palette's generic bytes, 209 and 234,
@@ -1517,7 +1527,12 @@ Still no manual controls: the card only reads. Code: `fixture_library/gobo_wheel
   - The table belongs to the profile, not to the mode. A fixture whose modes lay the gobo channel out
     differently needs the table written for the mode the rig patches.
   - A fixture without a table keeps D12b's generic values and its mirrored repeats.
+  - The GDTF reader has been run only on synthesised files: the repository ships no real `.gdtf`. It
+    takes `WheelSlotIndex` to count from 1 (Open is usually slot 1), which should be checked against a
+    real file and the DIN SPEC 15800 text.
 - **Tests:** `tests/unit/test_gobo_slot_tables.py`:
+  - a GDTF profile is never read from its flattened set names;
+  - the whole-snapshot OFL sweep above;
   - a chart reads as open, slots, shakes, scrolls and a prism, and round-trips through the stored form;
   - names that say nothing are never slots, and stored unsafe slots are dropped;
   - every byte survives the level round trip;

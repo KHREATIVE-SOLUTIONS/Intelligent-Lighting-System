@@ -57,9 +57,15 @@ _TAG_WORDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 # Range names that are never a static slot. Shake first, then movement.
 _SHAKE_WORDS = ("shak",)
 _SCROLL_WORDS = ("rotat", "scroll", "spin", "rainbow", "random", "index", "continuous",
-                 "audio", "sound", "music", "cw", "swap", "flow")
-_NOT_A_SLOT_WORDS = ("no function", "no func", "reset", "macro", "effect", "speed", "stop", "reserved")
-_SLOT_WORDS = ("gobo", "slot", "pattern", "image")
+                 "audio", "sound", "music", "cw", "swap")
+# "Gobo 1 - Gobo 7": OFL's label for one range spanning several slots (a
+# slotNumberStart/End capability), where the wheel moves through them.
+_SPAN_RE = re.compile(r"\S\s+-\s+\S")
+_NOT_A_SLOT_WORDS = ("no function", "no func", "reset", "macro", "effect", "speed", "stop", "reserved",
+                     "blackout", "change", "mode", "position", "function", "dimmer", "strobe")
+# "Gobo 3", "Slot 2": a numbered slot. A bare "gobo" in a phrase ("Normal gobo
+# change") is not one.
+_SLOT_RE = re.compile(r"\b(?:gobo|slot|pattern|image)\s*#?\s*\d+\b")
 _OPEN_RE = re.compile(r"\bopen\b")
 _NUMBER_RE = re.compile(r"(\d+)")
 
@@ -88,11 +94,16 @@ def _inside(byte: int, spans: Iterable[Span]) -> bool:
     return any(low <= byte <= high for low, high in spans)
 
 
+def _starts_a_word(word: str, text: str) -> bool:
+    """`word` at the start of a word in `text` ("dots", "stars" match; "during" is no "ring")."""
+    return re.search(r"(?<![a-z])" + re.escape(word), text) is not None
+
+
 def tag_for(name: str) -> str:
     """The meaning tag a slot's name gives, "texture" when it names nothing we know."""
     text = str(name or "").lower()
     for tag, words in _TAG_WORDS:
-        if any(word in text for word in words):
+        if any(_starts_a_word(word, text) for word in words):
             return tag
     return "texture"
 
@@ -268,11 +279,11 @@ def _classify(text: str) -> str:
         return "shake"
     if any(word in text for word in _SCROLL_WORDS):
         return "scroll"
-    if any(word in text for word in _NOT_A_SLOT_WORDS):
+    if any(word in text for word in _NOT_A_SLOT_WORDS) or _SPAN_RE.search(text):
         return ""
     if _OPEN_RE.search(text):
         return "open"
-    if any(word in text for word in _SLOT_WORDS):
+    if _SLOT_RE.search(text):
         return "slot"
     if tag_for(text) != "texture":
         return "slot"
