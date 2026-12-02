@@ -219,6 +219,63 @@ def test_settings_are_validated_and_off_releases_every_head():
     assert mib.waiting() == []  # off: nothing is held
 
 
+def test_what_d10_adds_to_a_200_head_frame_stays_under_50_ms(monkeypatch):
+    """A ripple movement, a linked chase and a linked wave on 100 heads each, and a look change that
+    holds heads in black. Timed on every frame, including the ones that build the link's flash fit:
+    the group effects with the link, the move in black stage and the wave snapshot.
+
+    Not the whole frame: taking a new look on 200 heads already costs about 180 ms once (the
+    look's head-speed fit, `live_looks.peak_rates`, cached after), with or without D10."""
+    from app.services.effects import movement_link as ML
+    added = {"t": 0.0}
+
+    def timed(fn):
+        def wrapper(*a, **kw):
+            t0 = time.perf_counter()
+            try:
+                return fn(*a, **kw)
+            finally:
+                added["t"] += time.perf_counter() - t0
+        return wrapper
+
+    monkeypatch.setattr(ML, "wave_of", timed(ML.wave_of))
+    manager = FixtureGroupManager()
+    manager.add_fixtures([
+        Fixture(id=f"mh{i}", name=f"Head {i}", dmx_address=1 + 8 * (i % 60), universe=i // 60,
+                x=float(i % 20) - 10.0, y=6.0, z=float(i // 20), fixture_type="moving_head",
+                channels=dict(CHANNELS))
+        for i in range(200)
+    ])
+    look = {"name": "columns_tilt_ripple"}
+    stage = OutputStage()
+    engine, sent = _engine(manager, monkeypatch, look, stage)
+    ids = list(manager.fixtures)
+    engine.group_dimmers.start("chase", ids[:100], BumpSettings(effect="chase", link=True), start_beat=0.0)
+    engine.group_dimmers.start("wave", ids[100:], BumpSettings(effect="wave", link=True), start_beat=0.0)
+    engine._apply_group_dimmers = timed(engine._apply_group_dimmers)
+    engine._apply_move_in_black = timed(engine._apply_move_in_black)
+    clock = M._Clock()
+    times = []
+    held_frames = 0
+    with M.virtual_clock(clock):
+        for i in range(360):
+            clock.t = (i + 1) / FPS
+            if i == 0:
+                engine._force_section("verse", 1e9)
+            if i == 180:
+                look["name"] = "fan_tilt_ripple"
+                engine._force_section("chorus", 1e9)
+            engine.update_audio(energy=0.6, bass=0.5, is_beat=(i % 28 == 0), beat_number=i // 28, bpm=128.0)
+            added["t"] = 0.0
+            engine.update(delta_time=DT)
+            stage.process({u: sent[u] for u in sent}, now=i * DT)
+            times.append(added["t"])
+            held_frames += bool(engine.move_in_black.held)
+    assert held_frames > 0, "heads waited in black"
+    assert any(row["state"] == "linked" for row in engine.move_link_status()["linked"])
+    assert max(times) < 0.050, max(times)
+
+
 def test_the_stage_adds_well_under_50_ms_on_a_200_head_frame(monkeypatch):
     manager = FixtureGroupManager()
     manager.add_fixtures([

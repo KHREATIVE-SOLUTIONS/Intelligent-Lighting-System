@@ -149,6 +149,31 @@ def test_phase_is_continuous_across_bpm_changes_while_linked(effect):
     # And it stays the movement's phase: no lag builds up.
     beats = frames[-1][0]
     assert cs[-1] == pytest.approx(beats / wave.cycle_beats - wave.top_of()["x"], abs=1e-6)
+    # What goes out is continuous too: the step or cycle position never jumps.
+    xs = [x for _, _, _, x in frames if x is not None]
+    jumps = [b - a for a, b in zip(xs, xs[1:])]
+    assert min(jumps) >= 0.0
+    assert max(jumps) < (0.25 if effect == "chase" else 0.02), max(jumps)
+
+
+def test_a_linked_chase_does_not_take_a_unison_movement_it_runs_on_instead():
+    rig = _rig()
+    ripple, unison = _wave(rig), _wave(rig, look="columns_tilt_unison")
+    fx = GroupDimmerEffects()
+    fx.start("g", IDS, BumpSettings(effect="chase", link=True), start_beat=0.0)
+    switch = int(8 * FPS)
+    beats = 0.0
+    lit_counts = []
+    for i in range(int(20 * FPS)):
+        beats += 128.0 / 60.0 * DT
+        wave = ripple if i < switch else unison
+        levels = fx.render(BeatInput(audio_beats=beats, bpm=128.0, flash_hz=3.0, rig_size=len(IDS),
+                                     movement=wave, movement_live=True), i * DT)
+        if i > switch:
+            lit_counts.append(sum(1 for v in levels.values() if v > 0.0))
+    status = fx.status()["effects"][0]
+    assert status["link_state"] == "holding" and status["link_relinks"] == 0
+    assert max(lit_counts) < len(IDS)   # never the whole group solid
 
 
 def test_when_the_movement_stops_the_effect_keeps_its_order_and_runs_on_without_a_jump():
@@ -213,6 +238,58 @@ def test_the_automatic_layer_links_its_build_and_drop_chases_only_when_a_wave_ca
     assert not auto._linkable(beat(2.0 + LINK_GRACE_BEATS + 0.5, ripple, live=False))
     # A build's faster stage runs more laps of the same movement.
     assert auto.link_laps(0.25) >= auto.link_laps(0.5) >= 1
+
+
+def _auto_build_then_drop(monkeypatch, link):
+    """D5 on, movers, the look a ripple through a build, then a unison into a drop, through the real stage."""
+    manager = _mover_rig(6)
+    engine = EffectsEngine(EffectsConfig(fps=FPS, auto_mode=True, movement_enabled=True, dimmer_enabled=True,
+                                         look_seed=1))
+    engine.set_fixture_manager(manager)
+    engine.set_move_link(link_enabled=link)
+    stage = OutputStage()
+    engine.attach_output_stage(stage)
+    sent = {}
+    engine.set_dmx_callback(lambda u, frame: sent.__setitem__(u, list(frame)))
+    look = {"name": LOOK}
+    monkeypatch.setattr(live_library, "movement_of", lambda chosen: (look["name"], 1.0, 1.0))
+    clock = M._Clock()
+    linked_frames = 0
+    solid_run = longest_solid = 0
+    switch = int(14 * FPS)
+    with M.virtual_clock(clock):
+        for i in range(int(26 * FPS)):
+            clock.t = (i + 1) / FPS
+            if i == 0:
+                engine._force_section("buildup", 1e9)
+            if i == switch:
+                look["name"] = "columns_tilt_unison"
+                engine._force_section("drop", 1e9)
+            engine.update_audio(energy=0.7, bass=0.6, mid=0.3, high=0.2, is_beat=(i % 28 == 0),
+                                beat_number=i // 28, bpm=128.0)
+            engine.update(delta_time=DT)
+            stage.process({0: sent[0]}, now=i * DT)
+            auto = engine.auto_dimmer.status(True)
+            if auto["linked_to_movement"]:
+                linked_frames += 1
+            if i > switch + 6 * FPS and auto["linked_to_movement"]:
+                lit = [f for f in manager.fixtures.values() if f.dimmer > 0.0]
+                solid_run = solid_run + 1 if len(lit) == len(manager.fixtures) else 0
+                longest_solid = max(longest_solid, solid_run)
+    return linked_frames, longest_solid, stage.limited_frames
+
+
+def test_the_automatic_build_links_through_the_engine_and_a_unison_look_never_makes_it_solid(monkeypatch):
+    linked_frames, longest_solid, limited = _auto_build_then_drop(monkeypatch, link=True)
+    assert linked_frames > 0, "the build's chase linked to the ripple"
+    # A unison wave is never adopted as a one-step chase lit solid for bars.
+    assert longest_solid < FPS
+    # The stage limits no more than the same show unlinked. On this 6-head rig
+    # D5's own handover to the drop's lift is limited a few frames either way
+    # (measured: 5 linked, 15 unlinked); linking adds nothing to that.
+    unlinked_frames, _, unlinked_limited = _auto_build_then_drop(monkeypatch, link=False)
+    assert unlinked_frames == 0
+    assert limited <= unlinked_limited
 
 
 def _mover_rig(n=5):

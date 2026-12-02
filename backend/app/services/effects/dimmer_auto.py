@@ -537,10 +537,11 @@ class AutoDimmer:
     def _linkable(self, beat: BeatInput) -> bool:
         """D10: is a pan/tilt wave with enough phases across the layer's fixtures running (or just was)?"""
         if beat.movement is not None and beat.movement_live and beat.audio_beats is not None:
-            self._wave = beat.movement
             self._wave_seen_beats = float(beat.audio_beats)
-        if beat.movement is None or self._wave is None or self._wave_seen_beats is None \
-                or beat.audio_beats is None:
+        # Judge the wave a linked run would take now (the renderer's current
+        # one, even while heads still wait in black), not the last live one.
+        self._wave = beat.movement
+        if beat.movement is None or self._wave_seen_beats is None or beat.audio_beats is None:
             return False
         if float(beat.audio_beats) - self._wave_seen_beats > LINK_GRACE_BEATS:
             return False

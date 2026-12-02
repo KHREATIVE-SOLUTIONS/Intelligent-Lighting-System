@@ -531,6 +531,7 @@ class GroupDimmerEffects:
                 running.link.laps = clean.link_laps
                 running.link.fit_key = None
                 running.link.patterns.clear()
+                running.link.plan_key = None
                 running.link.x = None
                 running.settings = clean
                 running.order = order
@@ -861,6 +862,10 @@ class GroupDimmerEffects:
         if plan_key != run.plan_key:
             run.plan_key = plan_key
             run.plan_cached = plan_for(beat.movement, bump.order)
+            if run.plan_cached is not None and settings.effect == "chase" and len(run.plan_cached.slots) < 2:
+                # One phase (a unison look) is no chase: a one-step chase is
+                # lit solid. Treated as no movement, so it runs on its last plan.
+                run.plan_cached = None
         candidate = run.plan_cached
         if run.plan is None:
             if candidate is None:
