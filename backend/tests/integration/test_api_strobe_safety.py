@@ -6,11 +6,15 @@ The strobe switch (off by default), the rate cap and its hard range, and
 Stop All FX. docs/DIMMER_EFFECTS.md.
 """
 
+import asyncio
+import time
+
 import pytest
 from httpx import AsyncClient
 
 from app.api.endpoints import effects as effects_api
 from app.main import app
+from app.services.dmx.dmx_controller import DMXController
 from app.services.effects.effects_engine import EffectsConfig, EffectsEngine
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
 
@@ -146,3 +150,32 @@ class TestStrobeSafetyApi:
         refused = await client.post("/api/dmx/test/pattern", params={"universe": 0, "pattern": "strobe"})
         assert refused.status_code == 409
         assert "switched off" in refused.json()["detail"]
+
+    @pytest.mark.asyncio
+    async def test_switched_on_the_strobe_test_pattern_runs_under_the_flash_limit(
+            self, client: AsyncClient, live_engine):
+        controller = DMXController()
+        controller.config.ip_address = "127.0.0.1"
+        controller.config.port = 9  # discard; nothing listens and nothing is sent
+        controller.config.broadcast = False
+        saved = getattr(app.state, "dmx_controller", None)
+        app.state.dmx_controller = controller
+        try:
+            assert (await client.post(SAFETY, json={"enabled": True})).json()["state"] == "armed"
+            started = await client.post("/api/dmx/test/pattern", params={"universe": 0, "pattern": "strobe"})
+            assert started.status_code == 200 and started.json()["pattern"] == "strobe"
+            # The G2 limit: no more than three flashes in any one second.
+            on_edges, last = 0, 0
+            end = time.perf_counter() + 1.0
+            while time.perf_counter() < end:
+                value = controller.get_universe(0).data[0]
+                on_edges += bool(value and not last)
+                last = value
+                await asyncio.sleep(0.005)
+            assert 1 <= on_edges <= 3
+        finally:
+            await controller.stop_test_pattern()
+            if saved is None:
+                del app.state.dmx_controller
+            else:
+                app.state.dmx_controller = saved
