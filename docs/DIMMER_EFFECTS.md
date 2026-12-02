@@ -892,12 +892,7 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
   - Selection order is untouched.
   - The D1-D8 tests pass unchanged, because the engine's default curve is linear.
 - **Known limits:**
-  - **The D1-D6 flash fits are worked out on the level before the curve.** A non-linear curve steepens
-    part of the range: square law up to 2x near the top, inverse square up to 2x near the bottom, and the
-    S-curve 1.5x in the middle. A wave or chase fitted on such fixtures can therefore meet the stage's
-    limiter, which softens it into a fade. That is safe, never a flash, but it qualifies D7's note that
-    the fits stay valid: they stay valid on linear fixtures. Snap steps are unaffected, because 0 and full
-    are fixed points.
+  - (Fixed in D9b: the D1-D6 flash fits now judge the light after each fixture's curve.)
   - **The previs draws RGB fixtures with no dimmer a little differently.** It now gives the beam a full
     hue at a lower level, where it used to give a dim colour at full level. The beam's alpha and the
     pool light are linear in level, so the overall brightness is about the same, but the dark-colour lift
@@ -940,6 +935,106 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
     - the detail line's wording.
   - **Older test changed:** the D1 case "eases a fall to a level above zero" in
     `previsIntensityFollow.test.ts` is replaced on purpose: an LED fall is now drawn as sent.
+
+## What changed (D9b: flash fits that know the dimmer curve)
+
+Before D9b, the D1-D6 flash fits worked on the level the effect asks for. But the G2 stage puts each
+profile's dimmer curve on the bytes (D9) *before* its flash limiter, so the limiter judged
+`curve(level)`, not the level. Square law, S-curve and inverse square are each steeper than linear
+over part of the range. A wave or faded chase fitted for linear could therefore reach the limiter on
+those fixtures and come out as a fade. That was safe, but not what was planned.
+
+Code: `backend/app/services/effects/dimmer_curve_fit.py`, and `fits`, `reset_fits` and `fit_multiplier`
+in `dimmer_wave.py` and `dimmer_chase.py` (each now takes `curves`).
+
+- **Where the curves come from.** The engine builds them where it patches the stage
+  (`EffectsEngine._stage_curve_map`, from `fixture_dimmer_curve`), so the fits read exactly the fixtures
+  the stage curves, and a profile edit reaches both on the same frame. The map is passed as
+  `BeatInput.curves`, which holds only non-linear fixtures. A rig held off the wire, or an engine with no
+  stage, has no curves, because nothing on the wire is curved.
+  - The map is also read on the very first frame, before the stage has been patched. Otherwise the
+    first fit would be linear, and a correction to a longer step would wait for a boundary on its own grid.
+- **What the fits judge.** Each fixture's level goes through its own curve, `curve(level)`, before the
+  stage's rule is applied.
+  - **Waves:** each distinct curve in the group is played through the rule (`stage_passes`) on its own,
+    and the rig limit is played on the group's sum, each fixture on its own curve.
+  - **Chases:** a snap step is the whole curved swing, `curve(high) - curve(low)`, under the D3 count
+    rule. With `low` 0 and `high` full that is unchanged, because 0 and full are fixed points. A **faded**
+    chase is also played frame by frame, for each fixture's lap and for the group's sum. A bent ramp can
+    stay over the stage's line for longer than one granted attack, which a count cannot see. A curved
+    crossfade also no longer sums flat (x² + (1-x)² dips to a half), so the rig's mean light can swing
+    on every step.
+  - **Bump and odd/even:** the snap is one frame and the decay only falls, so a hit is one flash on
+    every curve. Their stride and runtime guard are unchanged. The tests show them unslowed on every curve.
+- **Mixed groups** fit to the strictest fixture: each curve in the group has to pass, and the rig check
+  sums every fixture on its own curve. Linear fixtures in a mixed group count too.
+- **Master scales.** A lower master only makes a linear or square-law rise smaller (`(m·x)² = m²x²`).
+  The S-curve and inverse square are steepest *inside* their range, so a master below full can move a
+  raised `low` onto the steep part. Fixtures on those two curves are therefore also checked at 0.75 and
+  0.5 of full.
+- **Lamp response** (`rise_ms`, `fall_ms`) is not read: nothing on the wire applies it (D9), so the stage
+  never sees it.
+- **Hard rules kept:**
+  - The G2 flash limit is untouched.
+  - The fits only slow down by doubling on the beat grid, as before.
+  - Off is exactly 0.0 and byte 0.
+  - Selection order and phase continuity are unchanged: the curves change only *which* multiplier is
+    chosen, and the clock takes it on a boundary as it always did.
+  - **Linear and raw fixtures take the old code path**, so their output is identical to before, byte
+    for byte (tested on a deterministic clock across tempo changes, with linear, raw and no curves).
+- **What it changes, at the default fit limit (2 a second), 1 beat per cycle or step, full depth:**
+
+  | Effect | 128 BPM linear | square law | S-curve | inverse square |
+  |---|---|---|---|---|
+  | saw wave | 4 beats | 8 | 8 | 8 |
+  | ramp wave | 2 beats | 4 | 4 | 4 |
+  | sine wave | 8 beats | 8 | 8 | 8 |
+  | snap chase | as linear | as linear | as linear | as linear |
+  | chase, fade 1, 1/2 beat a step | 1/2 beat | 4 beats | 4 beats | 4 beats |
+
+  The stage's own limit at boot is 3 a second, and the fits use the stricter 2 a second. So without
+  D9b, a ramp or faded chase was the case that really reached the limiter on a curve. The tests show
+  each such case cut without D9b (`limited_frames > 0`) and passing with it.
+- **UI (read only):** when a curve is what forced the fit, the Group Dimmer card's note names it:
+  "cycles every 8 beats (flash limit: Square law dimmer)", or "held dark: no step fits the flash limit:
+  S-curve dimmer". The status gives `flash_limit_curves`, a list of curve labels, which is empty when the
+  effect would be slowed as much on linear fixtures. That comparison runs only when the status is read,
+  never on the frame that refits. Linked (D10) runs report it too. There are no new controls.
+- **How to try it:**
+  1. Give a profile a curve through the API (the rig editor shows it, read only), for example `POST /api/fixtures/{id}/realism
+     {"dimmer_curve": "square"}`. Running fixtures take it at once.
+  2. Start a 1-beat ramp wave on those fixtures at about 128 BPM:
+     `POST /api/effects/group-dimmer/start {"group": "pars", "effect": "wave", "shape": "ramp",
+     "cycle_beats": 1}`.
+  3. The card reads "cycles every 4 beats (flash limit: Square law dimmer)". On linear fixtures the
+     same wave runs every 2 beats with a plain "(flash limit)". The output stage status shows
+     `limited_frames` unchanged while it runs.
+  4. Set the profile back with `{"dimmer_curve": null}`. The next fit is the linear one again, taken on
+     a step boundary.
+- **Known limits:**
+  - **Faded chases on linear fixtures can already reach the stage limiter (from D3, unchanged here).**
+    D3's count rule treats a faded rise as one flash. A fade longer than the stage's 75 ms attack that
+    still climbs more than 0.18 of full in 100 ms needs several grants. Through the real stage, a fade-1
+    chase at 1 beat a step on four linear fixtures is limited at 96-174 BPM, and so is fade 0.5 at 1/2
+    beat at 128 and 174 BPM. D9b uses the frame-by-frame rule only for curved fixtures, because changing
+    linear output was out of scope. A curved group's note never blames the curve for this: it is compared
+    with the same rule on linear.
+  - A curve changed while an effect runs, like a tempo jump, waits for a boundary on the new length's
+    grid. A step or two can still run at the old rate.
+  - The master check uses three scales (1, 0.75, 0.5), not every master. The fits' 5% tempo headroom and
+    the stricter 2-a-second fit limit cover the gaps in between. A master *above* the fit's level never
+    happens: the master only scales down.
+  - A fit for a long, faded, curved chase on a big rig is slower to work out than the linear one. It
+    runs once per tempo or configuration, and a 200-fixture refit is tested under 50 ms.
+- **Tests:**
+  - `backend/tests/unit/test_dimmer_curve_fits.py`: waves (saw, ramp, sine), faded chases, snap chases,
+    the bump and odd/even, on square law, S-curve and inverse square. All run through the engine and the
+    real `OutputStage` with the curves patched (`dimmer_curved_slots` checked). The test asserts no limited
+    frame and that every staged byte is exactly `curve_lut[byte sent]`, with dark fixtures at byte 0.
+  - Controls: the pre-D9b fit on the same fixtures is cut by the stage.
+  - Also: mixed groups, linear frames unchanged, the note's curves, a D10 linked wave, master 0.75 and
+    0.5, and a 200-fixture refit under 50 ms.
+  - `frontend/src/__tests__/GroupDimmerPanel.test.tsx`: the note's wording and no new buttons.
 
 ## What changed (D10: dimmer plus movement)
 
