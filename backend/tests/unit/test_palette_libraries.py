@@ -133,6 +133,35 @@ def test_colour_library_the_rig_shows_the_scheme_beams_first_colour_bed_second()
     assert {live_roles.BED, live_roles.BEAM} <= checked, checked
 
 
+def test_colour_library_a_head_held_in_black_keeps_the_bed_that_went_with_its_colour():
+    from app.services.effects.move_in_black import HeldLook
+
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    engine = show.engine
+    engine.set_palettes(colour="library")
+    _play(show, [("verse", 0.45)], bars=2)
+    beams, bed, bars = engine._scheme_roles
+    fixture = next(iter(engine.fixtures.fixtures.values()))
+    fid = str(fixture.id)
+    # A colour off the scheme by a rounding error still finds its bed.
+    held_colour = (beams[0] + 1e-9, beams[1], beams[2])
+    engine.move_in_black.held[fid] = HeldLook(pattern=None, colour=held_colour, section="verse")
+    try:
+        engine._mib_colour(fixture, 0, live_roles.WASH, 0.0)
+        assert (fixture.red, fixture.green, fixture.blue) == pytest.approx(bed, abs=1e-6)
+        engine._mib_colour(fixture, 0, live_roles.BAR, 0.0)
+        assert (fixture.red, fixture.green, fixture.blue) == pytest.approx(bars, abs=1e-6)
+        # A designed colour (no scheme) keeps the derived bed, as before.
+        engine.move_in_black.held[fid] = HeldLook(pattern=None, colour=(0.2, 0.4, 0.9), section="verse")
+        engine._mib_colour(fixture, 0, live_roles.WASH, 0.0)
+        derived = live_roles.secondary_colour(0.2, 0.4, 0.9, "verse")
+        assert (fixture.red, fixture.green, fixture.blue) != pytest.approx(bed, abs=1e-3)
+        assert engine._scheme_partner_of((0.2, 0.4, 0.9)) is None and derived is not None
+    finally:
+        engine.move_in_black.held.pop(fid, None)
+
+
 def _dims(engine):
     roles = engine._scheme_roles
     return (engine._rebuild_active_pattern, engine._rebuild_look_movement,
@@ -302,6 +331,30 @@ def test_gobo_changes_on_the_wire_only_at_intensity_0_or_on_a_phrase_start(locke
     assert engine.busk_governor.kinds == B.PRIMARY_CHANGES + (B.BEAM,)
 
 
+def test_gobo_a_clock_that_locks_mid_phrase_is_not_a_phrase_start():
+    """A lock picks its own origin; that first frame is no phrase line, so lit wheels keep waiting.
+    Judged on the wire, not on the engine's own flag."""
+    manager, _ = create_venue_rig("club_night")
+    show = Show(manager)
+    engine = show.engine
+    engine.set_palettes(gobo="auto")
+    show.locked = False
+    _play(show, [("chorus", 0.7)], bars=6)
+    assert engine.gobo_gate.waiting(), "lit wheels are waiting when the clock locks"
+    slots = _gobo_slots(engine)
+    show.locked = True
+    prev = bytes(show.wire)
+    lit_changes = []
+    for _ in range(int(1 * BAR_S * FPS)):          # the first bar of the lock: no phrase line in it
+        show.step("chorus", energy=0.7)
+        wire = bytes(show.wire)
+        for fid, dim_slot, gobo_slot in slots:
+            if wire[gobo_slot] != prev[gobo_slot] and wire[dim_slot] != 0:
+                lit_changes.append((fid, show.bar()))
+        prev = wire
+    assert lit_changes == []
+
+
 def test_gobo_palettes_a_returning_section_recalls_its_beam_palette():
     manager, _ = create_venue_rig("club_night")
     show = Show(manager)
@@ -382,8 +435,20 @@ def test_position_palettes_aim_at_the_rooms_focus_targets_when_the_rig_has_a_roo
     assert set(anchors) == {"dj_booth", "floor", "audience"}
     assert anchors["floor"] == (1.0, 0.0, 3.0)
     L, rig = _club_rig(anchors)
+    landed = 0
     for head in rig.heads:
         assert L.head_target("pal_floor_hold", head, rig, 0.0) == L._keep_in_front(head, (1.0, 0.0, 3.0))
+        # Where the beam really lands, through pan and tilt: on the room's dance-floor
+        # point, wherever the point is in front of the truss and inside the lean limit.
+        dx, dz = 1.0 - head.x, 3.0 - head.z
+        lean = math.degrees(math.atan2(math.hypot(dx, dz), head.y))
+        if L._keep_in_front(head, (1.0, 0.0, 3.0)) != (1.0, 0.0, 3.0) or lean > L.LEAN_MAX_DEG:
+            continue
+        pan, tilt = L.head_pan_tilt("pal_floor_hold", head, rig, 0.0)
+        x, _y, z = L.landing(head, pan, tilt)
+        assert (x, z) == (pytest.approx(1.0, abs=0.01), pytest.approx(3.0, abs=0.01)), head.fid
+        landed += 1
+    assert landed >= 4
     # The audience line: heads spread along it by their place on the truss, mirrored.
     (ax, ay, az), (bx, _by, _bz) = anchors["audience"]
     for head in rig.heads:

@@ -1492,6 +1492,9 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
     - It runs last on the frame, after the mix, the stage style and move in black.
     - A fixture's wheel takes its new gobo and prism only on a frame where its final intensity is 0 (or
       the master is 0), or on the first frame of a phrase of the locked clock.
+    - A phrase start needs the clock locked on the frame before as well. A lock that arrives, or comes
+      back, mid-phrase picks its own origin, which is not a phrase line, so it never counts. Tested: before
+      this rule, 12 lit wheels changed on the frame the clock locked.
     - Otherwise it waits, however long: there is no timeout, unlike D10's glide. A lit gobo never changes
       mid-phrase.
     - Every wheel starts at its home (open).
@@ -1503,9 +1506,11 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
   - **Audience:** the heads spread along the audience line at 1.7 m, by their place on the truss, so the
     spread is mirrored.
   - **Ceiling sweep:** beams thrown high and far, at 64° from vertical, sweeping.
-  - **Where the points come from.** When a rig from the database is activated or re-patched, its room's
-    focus targets (`focus_presets.targets`: the booth, the dance floor, the audience line) are handed to
-    the engine. A rig swap drops them. Without a room, the same palettes are placed from the rig's own
+  - **Where the points come from.** When a rig from the database is activated, re-patched or loaded at
+    start-up, its room's focus targets (`focus_presets.targets`: the booth, the dance floor, the audience
+    line) are handed to the engine. A rig swap drops them. The engine's fixtures and the room share one
+    frame (`position_x/y/z`, as the focus table reads them). A test sends a head's beam through pan and
+    tilt and finds it within 1 cm of the room's dance-floor point. Without a room, the same palettes are placed from the rig's own
     geometry.
   - **A position change point moves the heads to the next focus point under the running look.** The look's
     motion and phase carry on, and its dimmer shape and strobe mode stay, so it is one change. Lit heads
@@ -1542,7 +1547,15 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
   - **Gobo slot values are a typical wheel's, not the fixture's.** The engine has no per-profile gobo slot
     table, so "dots" is 0.12 of the channel (byte 30) on every fixture. The same goes for "prism in" (0.5).
     On a real head the gobo shown may not be the one named. Per-profile slots are the next step.
+  - **The top of a gobo channel** is, on many real wheels, wheel shake or continuous scroll, not a fixed
+    gobo. The sharp-beam palette's 0.82 and 0.92 could then shake or scroll the beam. D8 does not see
+    that, because a gobo is not light. Per-profile slots would fix this as well.
   - Gobo rotation, zoom, iris and frost are not driven: they stay at their homes.
+  - **Switched on mid-song**, a library applies from the next change point, but sections already heard
+    in that song keep their remembered look without a palette (an identity is kept from a section's first
+    hearing). They take a palette, rather than recall one, until the next song.
+  - **Room targets are handed over** when a rig is activated or re-patched and at start-up. Editing the
+    room or its focus targets afterwards reaches the palettes at the next activation, re-patch or restart.
   - **Without a locked clock there are no phrase starts**, so a wheel changes only in the dark. On a rig
     whose gobo heads are never fully dark (measured on `club_night` with an unlocked clock), the wheels
     keep their gobo until the music stops or the clock locks.
@@ -1568,6 +1581,8 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
     - the texture role and A/B split follow selection order;
     - **on the wire, with and without a locked clock, a gobo byte changes only where that fixture's dimmer
       byte is 0 or on a phrase start.** A mutant that lets lit wheels change was caught;
+    - a clock that locks mid-phrase is not a phrase start, judged on the wire;
+    - a head held in black keeps the bed and bars that went with its scheme colour;
     - a rig without gobo wheels changes nothing, and switched off the wheels go home;
     - palette looks are reachable by name and leave the library alone;
     - the palettes aim at the room's targets, and the ceiling sweep stays inside the lean limit;

@@ -163,6 +163,12 @@ async def _boot_rig(app: FastAPI):
         return
 
     _install_fixture_manager(app, manager)
+    # D12b: the rig's room focus targets for the position palettes, as Activate hands them over.
+    from app.services.rig.live_rig import rig_focus_targets
+
+    set_targets = getattr(app.state.effects_engine, "set_focus_targets", None)
+    if callable(set_targets):
+        set_targets(rig_focus_targets(rig))
     universes = fixture_universes(manager)
     rig_name = getattr(rig, 'name', None) or 'active rig'
     app.state.live_rig = {

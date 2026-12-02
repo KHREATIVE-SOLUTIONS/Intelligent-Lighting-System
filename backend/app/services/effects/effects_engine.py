@@ -1437,9 +1437,19 @@ class EffectsEngine:
                               playing=energy > float(self.config.silence_threshold))
         fast_ok = self.restraint.allows(busking.FAST_CHASE)
         # D12b: the first frame of a phrase of the locked clock (a section
-        # change starts phrase 0), the one lit moment a gobo may change.
+        # change starts phrase 0), the one lit moment a gobo may change. The
+        # clock must have been locked on the frame before: a lock that arrives
+        # (or comes back) mid-phrase picks its own origin, which is no phrase
+        # line. And the bar must be the phrase's first.
         phrase_key = (self._phrase_origin_bar, phrase) if phrase is not None else None
-        self._palette_phrase_start = phrase_key is not None and phrase_key != self._palette_phrase_key
+        prev_key = self._palette_phrase_key
+        on_line = False
+        if phrase_key is not None and self._phrase_origin_bar is not None:
+            pbar = self._phrase_bar()
+            offset = None if pbar is None else pbar - self._phrase_origin_bar
+            on_line = offset is not None and (offset <= 0 or offset % _PHRASE_BARS == 0)
+        self._palette_phrase_start = (phrase_key is not None and prev_key is not None
+                                      and phrase_key != prev_key and on_line)
         self._palette_phrase_key = phrase_key
         # D12b: the texture role (fixtures with a gobo wheel, in selection
         # order), and the gobo/beam palette as a primary change of its own.
@@ -3229,7 +3239,7 @@ class EffectsEngine:
             r, g, b = held.colour
             held_section = held.section or self._rebuild_section_used or "verse"
             # D12b: a colour held from a scheme keeps the bed and bars that went with it.
-            partner = self._scheme_partner.get((r, g, b))
+            partner = self._scheme_partner_of((r, g, b))
             if role in (live_roles.WASH, live_roles.BED):
                 r, g, b = partner[0] if partner else live_roles.secondary_colour(r, g, b, held_section)
             elif role == live_roles.BAR and partner:
@@ -3669,6 +3679,17 @@ class EffectsEngine:
             fixture.prism = prism
         if not self.palette_settings.gobo_auto and gate.at_home:
             gate.reset()      # home again: the engine stops commanding the wheels
+
+    def _scheme_partner_of(self, colour: Tuple[float, float, float]):
+        """The (bed, bars) that went with a scheme's beam colour, or None (a designed colour).
+        Matched within a hair, not on exact floats, so a held colour always finds its bed."""
+        partner = self._scheme_partner.get(colour)
+        if partner is not None or not self._scheme_partner:
+            return partner
+        for key, value in self._scheme_partner.items():
+            if max(abs(a - b) for a, b in zip(key, colour)) < 1e-6:
+                return value
+        return None
 
     def palettes_status(self) -> Dict:
         """D12b, read only: which palette libraries run and what each shows now."""
@@ -4745,6 +4766,8 @@ class EffectsEngine:
                 # With no audio arriving the section would be decided on stale
                 # analysis; it holds where it was instead.
                 self._rebuild_update_intent(delta_time)
+            # D12b: set by this frame's render only; an early return leaves no stale phrase start.
+            self._palette_phrase_start = False
             self._update_fixtures_rebuild(delta_time)
             self._apply_ambient_hold(delta_time)
             self._apply_idle_look(delta_time)
