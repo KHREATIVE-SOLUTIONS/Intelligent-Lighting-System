@@ -56,8 +56,14 @@ dense, tempo-change and drop tracks) this lands within 3% of the counted tempo
 on all 132, and on 64 of 64 held-out tracks played through it as a stream.
 Pad-only and noise-only input publish no tempo at all.
 
-Published tempo changes only when a new estimate wins `SWITCH_UPDATES` updates
-in a row, so a fill or a break cannot flip the show into double time.
+The published tempo is held (task #59; see `_update`). It is first published
+when two estimates agree on it, at about 4 s. It changes to an unrelated tempo
+(128 to 174) when the last `RECENT_S` alone names it for a second, with no hole
+in that window and the old pulse gone from it: about 3 s after the change, and
+the history before is dropped so no blend of the two is ever scored. Its 3:2
+and 4:3 relatives take the long window's sustained preference, and its double
+or half eight unbroken, confident seconds of it. A fill, a break, a dropped
+bar or a little noise only lowers the confidence.
 """
 
 import math

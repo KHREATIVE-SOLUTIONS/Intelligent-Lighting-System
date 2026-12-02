@@ -190,7 +190,8 @@ It slows a rise over budget into a fade.
   lets the stage smear it. As D1 does, it doubles the step (x2, x4...) until no fixture has more
   rises in any window than the stage allows, with 5% tempo headroom, and it stays on the beat grid.
   A shorter step is only taken back once it fits a 3% faster tempo, so a BPM on the line does not
-  flip the step length back and forth. One exception: when the tempo jumps up past a limit, the
+  flip the step length back and forth. One exception: when the tempo really changes (a new record)
+  up past a limit, the
   longer step waits for a boundary on its own beat grid. A step or two can therefore still run at
   the old rate, and the stage may soften those few into a fade.
 - **What that means at the default limit (2 a second):**
@@ -1026,10 +1027,11 @@ in `dimmer_wave.py` and `dimmer_chase.py` (each now takes `curves`).
     D3's count rule treats a faded rise as one flash. A fade longer than the stage's 75 ms attack that
     still climbs more than 0.18 of full in 100 ms needs several grants. Through the real stage, a fade-1
     chase at 1 beat a step on four linear fixtures is limited at 96-174 BPM, and so is fade 0.5 at 1/2
-    beat at 128 and 174 BPM. D9b uses the frame-by-frame rule only for curved fixtures, because changing
+    beat at 128 BPM. (At 174 BPM that one measured limited only because the beat clock fell to 124.9
+    mid-run; since task #59 it holds 174 and passes.) D9b uses the frame-by-frame rule only for curved fixtures, because changing
     linear output was out of scope. A curved group's note never blames the curve for this: it is compared
     with the same rule on linear.
-  - A curve changed while an effect runs, like a tempo jump, waits for a boundary on the new length's
+  - A curve changed while an effect runs, like a real tempo change, waits for a boundary on the new length's
     grid. A step or two can still run at the old rate.
   - The master check uses three scales (1, 0.75, 0.5), not every master. The fits' 5% tempo headroom and
     the stricter 2-a-second fit limit cover the gaps in between. A master *above* the fit's level never
@@ -1802,6 +1804,84 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
   - `tests/integration/test_api_palettes.py`: the round trip, validation, and nothing changing on a bad
     request.
   - `frontend/src/__tests__/PaletteStatus.test.tsx`: the wording, and that the view is read only.
+
+## Tempo stability (task #59: one steady tempo at 60-200 BPM)
+
+Beat-division dimmer effects take their step from the engine's beat clock (`bpm = 60 / _clock_period`),
+so a tempo that moves changes every step length and refits the flash limit (D3, D9b) mid-run.
+
+- **Why a steady 174 BPM fell to about 124.** Three separate causes, all measured:
+  - **The beat clock took a tempo from nothing.** Its comb scores every tempo by the onsets it has
+    heard, times a tempo prior that peaks at 124 BPM. With no onsets (a flat level, a pad, a held
+    chord) every bin scores the same, so the prior alone picked the tempo: 124.9, two seconds in,
+    when the clock's evidence timer ran out. A flat feed is exactly what the D3-D9b engine tests give
+    it, which is where "174 jumps to 124" was seen. With the analyser's confidence it took 161.
+  - **The analyser fell back to its beat-interval tempo** whenever the drum-aware tracker's
+    confidence dipped (a breakdown, a fill). That estimate reads drum and bass at 3/4 of its tempo,
+    about 130, for as long as the dip lasted.
+  - **The tracker followed changes slowly and could score blends.** Its 8 s window held the old
+    tempo for 4.4-6 s after a change, and while it held both it could publish 2/3 of 174 (116) for a
+    couple of seconds, or flip a bare click's level after a change.
+  - Also, the clock's range stopped at 190 BPM, so 200 BPM wandered 98-103 and stepped to 190.
+- **What changed:**
+  - *Beat clock* (`effects_engine.py`): it takes a tempo (on acquiring or on a challenge) only from a
+    real comb peak: the best score stands 10% over the median, and is a local peak standing 25% over
+    its surroundings within 15% of its tempo (kicks measure 0.47-0.9; flat and swelling input under
+    0.02). A drum-aware analyser still naming the tempo the clock holds (within 2%) stops the comb's
+    challengers: after a long breakdown the first kicks once pulled the clock to 130 and 116. The
+    range now runs to 210 BPM.
+  - *Analyser* (`audio_analyzer.py`): once the tracker has published a tempo, it stays the published
+    tempo through low confidence; `tempo_confidence` still reads 0 then.
+  - *Tracker* (`tempo_tracker.py`): the first tempo is published when two estimates agree on its
+    pulse (about 4 s). A change to an unrelated tempo is heard on the last 4 s alone, for 1 s, and
+    taken only if that window has no hole in it (no onset for over two beats: a dropped bar, a pad)
+    and no longer hears the old tempo; the older history is then dropped, so no blend is ever scored.
+    3:2 and 4:3 relatives move only on the long window's sustained preference; double and half only
+    after 8 s of it at confidence 0.6, so an ambiguous level is kept, not flipped. An estimate on the
+    edge of the tempo grid is no estimate. Nothing is buffered: an update costs about 1 ms, every
+    0.5 s, and the tracker is not on the beat path.
+  - Tap tempo, MIDI clock and Pro DJ Link are untouched; none of them share this code.
+- **Measured** on numpy-made audio (bare clicks, kick/snare/hat, drum and bass, half-time):
+  - steady 70-200 BPM: published by the first update after 4.5 s (drum patterns usually at 4.1 s),
+    then within 1.5 BPM of one level, no jump;
+  - 128 to 174 and back on drum patterns: followed in 3.4-3.9 s, nothing in between, no flip after
+    (a bare click: 3.4-4.4 s, 128 to 174 read at its half, 87);
+  - other unrelated changes on drum patterns (100 to 128, 160 to 128, 140 to 174, 174 to 100):
+    2.4-3.9 s; 3:2 and 4:3 changes (90 to 120, 100 to 150): 3.4-7.5 s;
+  - the engine's clock fed by the real analyser holds 128, 140 half-time, 160, 174 and 200 BPM, and
+    rides an 8 s breakdown at 174;
+  - D9b's S-curve chase, fade 0.5, 1/2 beat at 174 BPM: unslowed, no frame limited (33 before).
+- **How to try it:**
+  1. `cd backend` and `venv\Scripts\python.exe -m pytest tests/unit/test_tempo_stability.py -q`.
+  2. Live: play a steady drum and bass record (about 174 BPM). The beat payload's `bpm` settles about
+     4 s in and stays there, `tempo_confidence` above 0.35; a Group Dimmer chase at 1/2 beat keeps its
+     step. Cut to a 128 BPM record: `bpm` follows within about 4 s, with no value in between.
+  3. Play a breakdown (pads only) inside a steady record: `bpm` holds, `tempo_confidence` falls, and
+     the chase keeps its step.
+- **Known limits:**
+  - A bare click (no drums) under noise starts publishing late, up to about 12 s at 70 BPM, though it
+    never jumps. With a whole bar dropped as well it can be misread once: 150 BPM read as 60 (one of
+    72 noisy steady runs in the sweep). Drum patterns under the same noise hold. After a change a
+    bare click can land on the new tempo's half and correct it a second later (160 to 128 read 64,
+    then 128).
+  - Genuinely ambiguous half-time material keeps the level it first published. Under noise one
+    half-time 70 BPM run started at 70 and moved once to 140 after 8 s of confident evidence.
+  - A real change between 3:2 or 4:3 relatives (90 to 120) waits for the long window: 3.4-7.5 s.
+  - The beat clock pulls in over its first few seconds of beats (within 1.5 BPM by 8 s). A flat feed,
+    with no onsets at all, never locks it now, so it keeps the tempo it was given; tests that need a
+    bar grid on a flat feed start the clock locked (`_run(..., locked=True)` in the live library tests).
+- **Tests:**
+  - `backend/tests/unit/test_tempo_stability.py`: the steady tempos, dubstep 140, drum and bass 174
+    never near 124, noise and dropped beats, 128 to 174 and back within 4 s, the latency of an update,
+    the clock end to end through the real analyser (128, 140, 160, 174, 200), a comb with no peak, and
+    a breakdown.
+  - `backend/tests/unit/test_dimmer_curve_fits.py`: the 1/2-beat fade-0.5 chase at 174 BPM on S-curve,
+    square law and linear.
+  - Three engine tests that leaned on the old flat-feed "lock" were corrected, each with a comment:
+    `test_dimmer_phase_lock.py` runs its refused-reset case at 140 BPM (its 0.2 s step; at a true
+    75 BPM no reset is risky), and `test_live_library.py` starts the recall test's clock locked and
+    holds the 320 BPM control to 2.5 x 1.05 (2.77 measured with the clock really at 320; the old 3.4
+    came from the clock snapping to 124 and back).
 
 ## How to try it
 
