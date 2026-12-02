@@ -1958,6 +1958,105 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What slice 48 built
+
+**The last placement paths keep out of pillars** (backlog #58). After slice
+47, flash-and-tap's row fit and mirror, a room scan's undo, a position typed
+in the properties panel and a fixture added through the plain fixture route
+could still leave a fixture standing inside a column. Each now follows slice
+47's rule: a place inside a pillar's footprint grown by 0.15 m, at a height
+between its base and top, is slid to the nearest clear place inside the walls
+(`place_clear_of_pillars`), and a place already clear is stored exactly as it
+was.
+
+- **Flash-and-tap** (`rig_identify.py`, `_PillarSlides`):
+  - **Fit row**: a light the line between the two tapped ends puts inside a
+    pillar is put beside it, along X at the row's own depth, inside the walls
+    and the same limits a tap is held to. It is still a fit, unconfirmed, for
+    the row check to agree to.
+  - **Mirror**: a template guess mirrored into a pillar is put beside it. A
+    guess already clear is negated and nothing more, as before.
+  - **Row height** (the trim): a new height can bring a row into a short
+    pillar, or one that starts above the floor. A light that would then stand
+    inside one is put beside it.
+  - Each says so in the state's `pillar_note`: "Pillar 1: 1 fixture that
+    would have stood inside it was slid clear of it: Spot 3.", which the
+    walkthrough already shows under the plan (slice 47). One that slid
+    nothing leaves the note as it was, so a tap's note is not wiped by the
+    fit that follows it.
+  - **Two lights slid off one pillar do not stack**: a place one of them was
+    slid to is held, and the next goes the other way. Only when that leaves
+    nowhere do they share it (rather than being called stuck).
+- **A room scan's undo** (`undo.py`, `plan_undo` with the shell;
+  `room_scan.py`, `_undo_moves`): a place to go back to that now stands
+  inside a pillar (one added since, or read by the very scan being undone,
+  whose suggestion slid the guess out of it) is slid clear of it. The restore
+  carries `clear_of` (or `inside_pillar`), the message names it in slice 47's
+  words, and the GET preview says the same before anything is written.
+  **Taking the room off** with `restore_fixtures` puts every place back
+  exactly: the pillars go with the room.
+- **The plain fixture routes** (`rigs.py`, `_keep_clear_of_pillars`):
+  `PUT .../fixtures/{id}` asks the pillars whenever a position field is sent
+  (a name or an address alone does not), and `POST .../fixtures` asks for a
+  new fixture. **Batch-update is left exact on purpose**: the editor's undo
+  and redo write through it and must put back exactly what was.
+- **The properties panel** (`FixtureProperties.tsx`, `onPositionSettled`;
+  `RigBuilder.tsx`; `pillarPlace2d.ts`, `typedPlaceClearOfPillars`): typing
+  saves each keystroke as before, and nothing is moved while a number is being
+  written. When X, Y or Z is left, the place is settled by the 2D plan's own
+  rule (`planAllows`); one inside a pillar is slid beside it, saved, and the
+  notice says "Moved clear of Pillar 1.". The server slides the same place
+  on its own, so what is shown and what is stored agree.
+- **Nothing loads onto a rig that already has a room.** Templates, venue
+  import (CSV, MVR, MA2), the MVR import route, the wizard, the patch sheet's
+  layout and the demo rig each make a new rig, which has no room and so no
+  pillars. The venue file (not in this checkout) brings its own room back with
+  its fixtures as they were saved. What is left no longer lists them.
+- **A room with no pillars, or none in the way, is untouched**: a fit, a
+  mirror, a trim, an undo and a typed place store exactly what they stored
+  before this slice, byte for byte (tested with unrounded places).
+- **No DMX or output stage change, no new dependency, no migration.**
+
+**How to try it.** Start the backend and frontend as usual, open a rig with a
+scanned room and add a round pillar 0.4 m across on centre stage in **Edit
+Room**. In **flash-and-tap**, tap the two ends of a row whose line runs
+through the pillar and accept **Fit row**: the light that would stand in the
+column is beside it, and the note under the plan says so. For the mirror, tap
+a row's ends the opposite way to its drawing and accept the mirror offer with
+a pillar where a guess would land. For the trim, put a short pillar (height
+1.5 m) under a row and set the row's height to 1 m. In the **2D layout view**,
+select a fixture and type the pillar's X and Z into the properties panel,
+then click away: it jumps beside the pillar and the notice says "Moved clear
+of Pillar 1.". For the undo, apply a scan, add a pillar where a moved guess
+stood before, and press Undo in the Room Scan dialog: the preview and the
+message name the pillar.
+
+- **Tests.** Backend: `tests/integration/test_api_walkthrough_pillars.py` (15:
+  a fit slid and named, the session agreeing with what is stored, order and
+  tags unchanged; a fit with no room, a room with no pillars key, an empty
+  list and a pillar elsewhere byte-identical to before; a mirror sliding two
+  towers each the nearer way, the second past a held place; a mirror with
+  unrounded places negating X exactly and leaving Z; a trim over and into a
+  short pillar; `_PillarSlides` holding a place, sharing when hemmed in, a
+  clear place saying nothing; a typed place, a name, batch-update staying
+  exact; a fixture added into a pillar),
+  `tests/unit/test_room_scan_undo_pillars.py` (7: a place slid and named, four
+  rooms with nothing in the way exactly as before, over a short pillar,
+  nowhere clear) and `tests/integration/test_api_room_scan_undo_pillars.py`
+  (2: the preview and the undo agree, taking the room off is exact).
+  Frontend: `pillarPlace2d.test.ts` (16, two new: a typed place slid and a
+  second settle moving nothing; a clear place, a short pillar, no room and a
+  half-typed number left alone) and `FixturePropertiesSettle.test.tsx` (2:
+  leaving X, Y or Z settles, typing and the name field do not).
+- **What was run** (Dec 2 2026, backlog #58). In `backend/`, `pytest -q -k
+  "pillar or room or scan or venue or shell or place or identify or patch or
+  truss"`: **2238 passed, 14 skipped** (before the frontend change; the
+  backend did not change after it but for a docstring). In `frontend/`, `npx
+  tsc --noEmit -p .` showed exactly the 13 older errors (the same seven
+  files), and the whole `npx vitest run` passed (**94 files, 1562 tests**),
+  slice 47's `pillarPlace2d.test.ts` among them, run for the first time.
+  `npx vite build` was not run. **Not seen in a browser.**
+
 ## What slice 47 built
 
 **No placement path leaves a fixture inside a pillar** (backlog #57). Slice
@@ -6668,21 +6767,30 @@ Pixar's USD library from the same rooms (slice 24).
   click **keep a fixture out of one** (slice 46). Still left of pillars: a
   pillar does not stop a camera's **sightline** (a camera can stand behind
   one, and nothing says what the audience cannot see); only a beam's centre
-  line is asked, so a wide wash is cut whole at a thin column. Since slice
-  47 a drag or nudge in either view, Lay on truss, Mirror, Space evenly, a
-  palette drop, a flash-and-tap tap, fixtures carried by a moved truss or
-  raised area, a library patch and a duplicate keep a fixture out of a
-  pillar too. Still able to leave one inside: **flash-and-tap's row fit**
-  (the lights spaced between two taps) and its mirror of what is left; a
-  **scan's undo**; a **venue file, import or template** loaded onto a rig
-  that already has a room; a position typed in the **properties panel**;
-  and any client that writes through **batch-update** (undo and redo do, and
-  must put back exactly what was). Walls, the floor and the ceiling already
-  end a beam (`beamLanding`); raised areas, truss and the booth do not.
-- **Slice 47's frontend tests have not been run.** `pillarPlace2d.test.ts`
-  type-checks, but `npx vitest run` and `npx vite build` were refused by the
-  sandbox in that session. Run them, and the `RigBuilder*`, `previs` and
-  `roomPlan*` files, before a venue.
+  line is asked, so a wide wash is cut whole at a thin column. Since slices
+  47 and 48 every way of placing a fixture keeps it out of a pillar: a drag
+  or nudge in either view, Lay on truss, Mirror, Space evenly, a palette
+  drop, flash-and-tap's tap, row fit, mirror and trim, fixtures carried by a
+  moved truss or raised area, a library patch, a duplicate, a scan's undo, a
+  place typed in the properties panel and a fixture added through the
+  fixture route. Templates and imports make a new rig, which has no room.
+  **Batch-update alone writes a place as given**, on purpose: the editor's
+  undo and redo write through it and must put back exactly what was, so
+  another client writing through it can still put a fixture in a pillar.
+  **Editing or adding a pillar still moves no fixture**: one standing where
+  a pillar is added stays inside it until it is next placed. Walls, the
+  floor and the ceiling already end a beam (`beamLanding`); raised areas,
+  truss and the booth do not.
+- **Slice 48's walkthrough limits**: two fitted or mirrored lights that
+  would both stand on the one free side of a pillar share it rather than be
+  called stuck, and a light slid off a pillar is not then checked against
+  the other lights in the rig, only the others moved in the same action. The
+  properties panel settles a place when its field is left. Where the field
+  never loses focus (the panel closed by a key while still typing in it),
+  the server's slide is stored but the plan shows the typed place until the
+  rig is read again.
+- *Closed by slice 48:* slice 47's frontend tests have been run:
+  `pillarPlace2d.test.ts` passed (14, now 16).
 - **The drag has not been tried in a browser.** `FixtureDragLayer.tsx` (pointer
   events, the camera held still, the marker and readout) and its wiring in
   `RigVisualizer.tsx` type-check and build, and the geometry under them is

@@ -35,6 +35,9 @@ pillar never moves a fixture**. Since slice 46 a scan's suggested moves
 Since slice 47 every other way the server places a fixture (a drag saved
 through the position route, a flash-and-tap tap, a truss carrying its
 fixtures, a library patch, a duplicate) asks `place_clear_of_pillars`.
+Since slice 48 so do flash-and-tap's row fit, mirror and trim height, a room
+scan's undo, and a fixture added or typed through the generic fixture routes.
+Batch-update does not: the editor's undo and redo must put back exactly what was.
 """
 
 import copy
