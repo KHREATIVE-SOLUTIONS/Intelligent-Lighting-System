@@ -282,6 +282,8 @@ async def lifespan(app: FastAPI):
         # D12: club (the default) or stage/camera, remembered the same way.
         app.state.effects_engine.venue_style.load(settings.data_dir)
         app.state.effects_engine.config.venue_style = app.state.effects_engine.venue_style.style
+        # D12b: the palette libraries (all off by default), remembered the same way.
+        app.state.effects_engine.palette_settings.load(settings.data_dir)
 
         # Connect effects engine to DMX controller
         if app.state.dmx_controller:

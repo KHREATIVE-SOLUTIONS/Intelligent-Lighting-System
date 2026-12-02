@@ -40,7 +40,8 @@ class TestBuskingParityApi:
     async def test_parity_status_is_read_only_and_rides_on_the_group_dimmer_status(self, client: AsyncClient,
                                                                                   parity_engine):
         body = (await client.get("/api/effects/group-dimmer/busking")).json()
-        assert set(body) == {"governor", "venue", "restraint"}
+        # D12b added the palette libraries' read-only block.
+        assert set(body) == {"governor", "venue", "restraint", "palettes"}
         assert body["venue"]["style"] == "club"
         assert body["governor"]["min_hold_bars"] == 2
         assert set(body["restraint"]["reserved"]) | set(body["restraint"]["open"]) == {

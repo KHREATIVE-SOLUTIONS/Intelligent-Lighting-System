@@ -14,7 +14,7 @@ import copy
 import logging
 import math
 import time
-from typing import Dict, Iterable, List, Optional, Callable, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Callable, Set, Tuple
 from dataclasses import dataclass
 
 import numpy as np
@@ -39,7 +39,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer
+from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palettes
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import strobe_drive_channel
@@ -693,6 +693,23 @@ class EffectsEngine:
         self._rebuild_colour_target: Optional[RGB] = None
         self._stage_prev: Dict[str, float] = {}
         self._stage_t: Optional[float] = None
+        # D12b: the palette libraries the show recalls (all off by default: the
+        # designed bed colour, wheels at home, the looks' own positions).
+        self.palette_settings = palettes.PaletteSettings()
+        self._scheme: Optional[str] = None              # the colour scheme on stage
+        self._scheme_turn = 0
+        # (beams, bed, bars) while a scheme is shown, else None (the designed pair).
+        self._scheme_roles: Optional[Tuple[Tuple[float, float, float], ...]] = None
+        # A scheme's beam colour -> its (bed, bars), so a head held in move in
+        # black shows the bed that went with the colour it holds.
+        self._scheme_partner: Dict[Tuple[float, float, float], Tuple[Tuple[float, float, float], ...]] = {}
+        self._beam_palette: Optional[str] = None
+        self.gobo_gate = palettes.GoboGate()
+        self._gobo_order: List[str] = []
+        self._palette_phrase_key: Optional[Tuple] = None
+        self._palette_phrase_start = False
+        self._position_palette: Optional[str] = None
+        self._focus_anchors: Optional[Dict[str, Any]] = None
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -1723,11 +1740,19 @@ class EffectsEngine:
                     if head.fid in self._rebuild_head_pos:
                         mib.hold_colour(head.fid, held, held_section, beats, float(self.time))
             self._rebuild_color_key = (section, phrase)
-            if recall is not None:
+            if self.palette_settings.colour_library:
+                # D12b: a designed scheme (a pair or a triad) from the library.
+                # A section change takes the section's scheme (recalled with the
+                # turn it opened on, or chosen); a colour change point turns it.
+                held_colour = RGB(*self._scheme_colours(change_kind, section, tier, recall))
+                self._rebuild_base_color = held_colour
+            elif recall is not None:
                 # D12: a returning section opens in the colour it opened with.
+                self._scheme_roles = None
                 held_colour = RGB(*recall.colour)
                 self._rebuild_base_color = held_colour
             else:
+                self._scheme_roles = None
                 palette_color = self.color.get_color(self.audio_features, 0, 0.0)
                 held_colour = self._rebuild_get_emotional_color(section)
                 section_emotion_mix = {
@@ -1748,13 +1773,24 @@ class EffectsEngine:
                 look=self._look_library.current.name if self._look_library.current is not None else None,
                 colour=(target.r, target.g, target.b),
                 density=change.density,
+                scheme=self._scheme if self._scheme_roles is not None else None,
+                scheme_turn=self._scheme_turn,
+                beam=self._beam_palette if self.palette_settings.gobo_auto else None,
+                position=self._position_palette if self.palette_settings.position_focus else None,
             ))
 
         # A gentle settle onto the held colour avoids an abrupt jump.
         if self._rebuild_colour_target is not None:
             self._rebuild_base_color = self._rebuild_base_color.blend(self._rebuild_colour_target, 0.018)
         base_color = self._rebuild_base_color
-        bed_color = live_roles.secondary_colour(base_color.r, base_color.g, base_color.b, section)
+        scheme_roles = self._scheme_roles
+        if scheme_roles is not None:
+            # D12b: the scheme's second colour on the bed, its third on the bars.
+            bed_color = scheme_roles[1]
+            bar_color = scheme_roles[2]
+        else:
+            bed_color = live_roles.secondary_colour(base_color.r, base_color.g, base_color.b, section)
+            bar_color = None
         white_accent = 0.0
         if not strobe_on:
             # Decay persistent accent envelope (lets bass hits "hang" briefly).
@@ -1980,13 +2016,20 @@ class EffectsEngine:
                 fixture.blue = 1.0
             else:
                 # The bed takes the second colour; beams and bars take the first.
-                cr, cg, cb = bed_color if role in (live_roles.WASH, live_roles.BED) else (
-                    base_color.r, base_color.g, base_color.b)
+                if role in (live_roles.WASH, live_roles.BED):
+                    cr, cg, cb = bed_color
+                elif role == live_roles.BAR and bar_color is not None:
+                    cr, cg, cb = bar_color
+                else:
+                    cr, cg, cb = base_color.r, base_color.g, base_color.b
                 fixture.red = max(0.0, min(1.0, cr * (1.0 - white_accent) + white_accent))
                 fixture.green = max(0.0, min(1.0, cg * (1.0 - white_accent) + white_accent))
                 fixture.blue = max(0.0, min(1.0, cb * (1.0 - white_accent) + white_accent))
                 # Apply section narrative shaping (saturation/whiteness/accent behavior).
-                self._apply_palette_narrative_to_fixture(fixture, i, section)
+                # D12b: a designed scheme is shown as designed; the narrative's
+                # desaturation and red/blue swaps would undo the pair.
+                if scheme_roles is None:
+                    self._apply_palette_narrative_to_fixture(fixture, i, section)
                 if head is not None and (mib.held or mib.fades):
                     self._mib_colour(fixture, i, role, white_accent)
 
@@ -3158,12 +3201,17 @@ class EffectsEngine:
         if held is not None and held.colour is not None:
             r, g, b = held.colour
             held_section = held.section or self._rebuild_section_used or "verse"
+            # D12b: a colour held from a scheme keeps the bed and bars that went with it.
+            partner = self._scheme_partner.get((r, g, b))
             if role in (live_roles.WASH, live_roles.BED):
-                r, g, b = live_roles.secondary_colour(r, g, b, held_section)
+                r, g, b = partner[0] if partner else live_roles.secondary_colour(r, g, b, held_section)
+            elif role == live_roles.BAR and partner:
+                r, g, b = partner[1]
             fixture.red = max(0.0, min(1.0, r * (1.0 - white_accent) + white_accent))
             fixture.green = max(0.0, min(1.0, g * (1.0 - white_accent) + white_accent))
             fixture.blue = max(0.0, min(1.0, b * (1.0 - white_accent) + white_accent))
-            self._apply_palette_narrative_to_fixture(fixture, index, held_section)
+            if partner is None:
+                self._apply_palette_narrative_to_fixture(fixture, index, held_section)
             mib.frame_colour[fid] = new_rgb
             mib.shown_colour[fid] = (fixture.red, fixture.green, fixture.blue)
             return
@@ -3483,6 +3531,84 @@ class EffectsEngine:
         except Exception:
             logger.exception("Could not apply the stage style on this frame")
 
+    # --- D12b: palette libraries -------------------------------------------------------
+
+    def _scheme_colours(self, change_kind: Optional[str], section: str, tier: int,
+                        recall: Optional[busking.LookIdentity]) -> Tuple[float, float, float]:
+        """The beams' colour from the scheme library, setting the bed and bars beside it.
+
+        A section change lands the section's scheme: the one it opened with if
+        it has been heard in this song, else one made for it and its tier that
+        no other section of the song is using. A colour change point turns the
+        scheme on stage. Anything else that recolours (the first frame, a new
+        song) takes the section's scheme too."""
+        scheme = palettes.SCHEMES_BY_NAME.get(self._scheme or "")
+        if change_kind == busking.COLOUR and scheme is not None and self._scheme_roles is not None:
+            self._scheme_turn += 1
+        elif recall is not None and recall.scheme in palettes.SCHEMES_BY_NAME:
+            scheme = palettes.SCHEMES_BY_NAME[recall.scheme]
+            self._scheme_turn = int(recall.scheme_turn)
+        else:
+            in_use = {ident.scheme for ident in self.busk_governor.identities.values() if ident.scheme}
+            if self._scheme:
+                in_use.add(self._scheme)
+            scheme = palettes.choose_scheme(section, tier, avoid=in_use)
+            self._scheme_turn = 0
+        self._scheme = scheme.name
+        roles = scheme.roles(self._scheme_turn)
+        self._scheme_roles = roles
+        self._scheme_partner[roles[0]] = (roles[1], roles[2])
+        if len(self._scheme_partner) > 32:
+            self._scheme_partner.pop(next(iter(self._scheme_partner)))
+        return roles[0]
+
+    def palettes_status(self) -> Dict:
+        """D12b, read only: which palette libraries run and what each shows now."""
+        settings = self.palette_settings
+        scheme = palettes.SCHEMES_BY_NAME.get(self._scheme or "") if self._scheme_roles is not None else None
+        beam = palettes.BEAMS_BY_NAME.get(self._beam_palette or "")
+        position = palettes.POSITIONS_BY_NAME.get(self._position_palette or "")
+        gate = self.gobo_gate
+        return {
+            "settings": settings.as_dict(),
+            "defaults": dict(palettes.DEFAULTS),
+            "colour": {
+                "mode": settings.colour,
+                "scheme": scheme.name if scheme else None,
+                "label": scheme.label if scheme else None,
+                "kind": scheme.kind if scheme else None,
+                "turn": self._scheme_turn if scheme else None,
+                "colours": [list(c) for c in self._scheme_roles] if scheme else None,
+            },
+            "gobo": {
+                "mode": settings.gobo,
+                "palette": beam.name if (beam and settings.gobo_auto) else None,
+                "label": beam.label if (beam and settings.gobo_auto) else None,
+                "fixtures": len(self._gobo_order),
+                "waiting": len(gate.waiting()),
+                "changes_dark": gate.changes_dark,
+                "changes_phrase": gate.changes_phrase,
+            },
+            "position": {
+                "mode": settings.position,
+                "palette": position.name if (position and settings.position_focus) else None,
+                "label": position.label if (position and settings.position_focus) else None,
+                "room_targets": sorted(self._focus_anchors or {}),
+            },
+        }
+
+    def set_palettes(self, **changes: Any) -> Dict:
+        """D12b: choose the palette libraries. Raises ValueError and changes nothing
+        on a bad value. Nothing fires: the choice lands at the next change point."""
+        self.palette_settings.set(**changes)
+        return self.palettes_status()
+
+    def set_focus_targets(self, targets: Optional[Iterable[Any]]) -> None:
+        """D12b: the room's focus targets (focus_presets.targets) for the position
+        palettes. None, or a room with none placed: the rig's own geometry."""
+        anchors = palettes.anchors_from_targets(targets or ())
+        self._focus_anchors = anchors or None
+
     def busking_status(self) -> Dict:
         """D12, read only: the change governor, the venue style and the restraint budget."""
         bar = self._phrase_bar() if self._clock_locked else None
@@ -3500,6 +3626,7 @@ class EffectsEngine:
             "governor": governor,
             "venue": self.venue_style.status(),
             "restraint": self.restraint.status(),
+            "palettes": self.palettes_status(),
         }
 
     def set_venue_style(self, style: str) -> Dict:
@@ -4129,6 +4256,11 @@ class EffectsEngine:
         self.busk_governor.forget()
         self.restraint.forget()
         self._rebuild_colour_target = None
+        # D12b: the new song's sections take palettes of their own.
+        self._scheme = None
+        self._scheme_turn = 0
+        self._beam_palette = None
+        self._position_palette = None
 
         print(f"[Effects] Song changed! New palette: {self._current_song_palette.value}")
 

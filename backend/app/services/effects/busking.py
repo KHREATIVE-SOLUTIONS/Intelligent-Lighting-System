@@ -75,6 +75,10 @@ logger = logging.getLogger(__name__)
 SECTION = "section"
 POSITION, COLOUR, DENSITY = "position", "colour", "density"
 PRIMARY_CHANGES = (POSITION, COLOUR, DENSITY)
+# D12b: the gobo/beam palette, a primary change of its own. It joins the turns
+# only on a rig with gobo wheels and with gobo palettes switched on
+# (`ChangeGovernor.kinds`), so the default rotation is the three above.
+BEAM = "beam"
 MIN_HOLD_BARS = 2
 
 # Movement density: the look's speed, as a multiple, in beat divisions.
@@ -92,6 +96,12 @@ class LookIdentity:
     look: Optional[str]
     colour: Tuple[float, float, float]
     density: int = DEFAULT_DENSITY
+    # D12b palettes (None while that palette library is off): the colour scheme
+    # and the turn it opened on, the gobo/beam palette and the position palette.
+    scheme: Optional[str] = None
+    scheme_turn: int = 0
+    beam: Optional[str] = None
+    position: Optional[str] = None
 
 
 @dataclass
@@ -162,6 +172,9 @@ class ChangeGovernor:
 
     def __init__(self, min_hold_bars: int = MIN_HOLD_BARS) -> None:
         self.min_hold_bars = max(1, int(min_hold_bars))
+        # The primary changes that take turns. D12b adds BEAM while gobo
+        # palettes run on a rig that has gobo wheels.
+        self.kinds: Tuple[str, ...] = PRIMARY_CHANGES
         self.identities: Dict[str, LookIdentity] = {}
         self.history: Deque[Change] = deque(maxlen=self.HISTORY_KEEP)
         self.deferred = 0
@@ -239,7 +252,8 @@ class ChangeGovernor:
         """Energy moved since the last change: the density answers it. Otherwise, take turns."""
         if self._tier_at_change is not None and tier != self._tier_at_change:
             return DENSITY
-        kind = PRIMARY_CHANGES[self._rotation % len(PRIMARY_CHANGES)]
+        kinds = self.kinds or PRIMARY_CHANGES
+        kind = kinds[self._rotation % len(kinds)]
         self._rotation += 1
         return kind
 

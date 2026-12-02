@@ -766,6 +766,35 @@ async def venue_style_set(body: VenueStyleSettings, request: Request):
     return {"status": "ok", **status["venue"], "busking": status}
 
 
+class PaletteSettingsBody(BaseModel):
+    """D12b: which palette libraries the automatic show recalls. Each is optional;
+    one bad value and nothing changes."""
+    model_config = ConfigDict(extra="forbid")
+    colour: Optional[str] = Field(None, description="designed (default) | library")
+    gobo: Optional[str] = Field(None, description="off (default) | auto")
+    position: Optional[str] = Field(None, description="looks (default) | focus")
+
+
+@router.get("/palettes")
+async def palettes_status(request: Request):
+    """D12b, read only: the palette settings and what each library shows now
+    (the colour scheme and its turn, the gobo/beam palette and the heads waiting
+    for black to change gobo, the position palette)."""
+    return _engine_for(request).palettes_status()
+
+
+@router.post("/palettes")
+async def palettes_set(body: PaletteSettingsBody, request: Request):
+    """D12b: choose the palette libraries. Remembered across restarts. A setting
+    only: nothing fires, and the choice lands at the next change point."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
+
+
 @router.post("/group-dimmer/tap")
 async def group_dimmer_tap(request: Request):
     """One tap of tap tempo. Used by the bump when no audio is arriving."""
