@@ -17,7 +17,7 @@ import numpy as np
 
 from ...core.config import settings
 from ...core.security import verify_token
-from ...schemas.audio import engine_energy, programme_level
+from ...schemas.audio import engine_energy, programme_level, tier_energy
 from ...services.effects.fixture_groups import profile_range_values
 from ...services.ml.training_recorder import get_recorder
 
@@ -529,6 +529,9 @@ def update_effects_engine_audio(effects_engine, analysis: dict) -> dict:
         tempo_confidence=beat.get('tempo_confidence'),
         track_id=(analysis.get('track') or {}).get('id'),
         track_transition=(analysis.get('track') or {}).get('transition'),
+        tier_energy=tier_energy(freq.get('tier_energy')),
+        energy_relative=freq.get('energy_relative'),
+        energy_reference_db=freq.get('energy_reference_db'),
         ml_data=ml_data,
     )
 

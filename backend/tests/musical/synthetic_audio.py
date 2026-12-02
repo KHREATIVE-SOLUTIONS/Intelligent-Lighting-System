@@ -422,6 +422,109 @@ def intro_build_drop_track(
     )
 
 
+# A released club master: peaks just under full scale, loud RMS.
+CLUB_MASTER_PEAK = 0.95
+CLUB_MASTER_DRIVE = 4.0
+
+
+def club_arc_track(
+    bpm: float = 128.0,
+    intro_bars: int = 8,
+    build_bars: int = 8,
+    drop_bars: int = 16,
+    breakdown_bars: int = 8,
+    sample_rate: int = SAMPLE_RATE,
+    lead_in_s: float = LEAD_IN_S,
+    name: str = "club_arc",
+    peak: float = CLUB_MASTER_PEAK,
+    drive: float = CLUB_MASTER_DRIVE,
+) -> SyntheticTrack:
+    """A whole club arc: calm intro, build (riser and snare roll), drop, breakdown.
+
+    Mastered like a released club record (CLUB_MASTER_PEAK and a harder drive
+    than the reference renders), so 0 dB here is a full-level booth feed: the
+    drop sits near -11 dBFS RMS and the intro about 14 dB under it. The sweep
+    this track is for only goes down (0 to -18 dB), so it needs no headroom.
+
+    The intro and the breakdown are the same kind of quiet (a pad, a soft kick
+    or none), the build climbs with a high-passed riser and a snare roll that
+    subdivides, and the drop is four on the floor with bass, snare and open
+    hats. Every boundary is a bar line. `tempo_change_sample` is reused as the
+    breakdown's first sample, so a test can score all three boundaries (backlog
+    #61, the gain sweep across a whole arc).
+    """
+    rng = _rng(61)
+    period = 60.0 / bpm
+    lead = int(round(lead_in_s * sample_rate))
+    total_bars = intro_bars + build_bars + drop_bars + breakdown_bars
+
+    def at_beat(index: float) -> int:
+        return lead + int(round(index * period * sample_rate))
+
+    n = at_beat(total_bars * 4) + int(1.0 * sample_rate)
+    buf = np.zeros(n, dtype=np.float32)
+    pad = _pad(n, sample_rate, rng, freqs=(82.0, 123.0, 165.0))
+    kick, snare = _kick(sample_rate, rng), _snare(sample_rate, rng)
+    hat, open_hat = _hat(sample_rate, rng), _hat(sample_rate, rng, open_hat=True)
+
+    build_start = at_beat(intro_bars * 4)
+    drop_start = at_beat((intro_bars + build_bars) * 4)
+    breakdown_start = at_beat((intro_bars + build_bars + drop_bars) * 4)
+
+    buf[:build_start] += pad[:build_start] * 0.10
+    build_len = drop_start - build_start
+    ramp = np.linspace(0.0, 1.0, max(1, build_len), dtype=np.float32)
+    # The build climbs to a few dB under the drop, as a released record's does
+    # (D11 confirms a drop as louder than the build's peak).
+    buf[build_start:drop_start] += pad[build_start:drop_start] * (0.12 + 0.30 * ramp)
+    riser = _highpass(rng.standard_normal(build_len).astype(np.float32), 900.0, sample_rate) * (ramp ** 2)
+    buf[build_start:drop_start] += riser * 0.16
+    buf[drop_start:breakdown_start] += pad[drop_start:breakdown_start] * 0.45
+    buf[breakdown_start:] += pad[breakdown_start:] * 0.12
+
+    beats, downbeats = [], []
+    intro_b, build_b, drop_b = intro_bars * 4, build_bars * 4, drop_bars * 4
+    for index in range(total_bars * 4):
+        pos = at_beat(index)
+        beats.append(pos)
+        in_bar = index % 4
+        if in_bar == 0:
+            downbeats.append(pos)
+        if index < intro_b:
+            if in_bar == 0:
+                _place(buf, pos, kick, 0.28)
+            _place(buf, pos, hat, 0.05)
+        elif index < intro_b + build_b:
+            progress = (index - intro_b) / max(1, build_b)
+            _place(buf, pos, kick, 0.30 + 0.25 * progress)
+            divisions = 2 if progress < 0.5 else (4 if progress < 0.85 else 8)
+            for d in range(divisions):
+                _place(buf, pos + int(round(d * period * sample_rate / divisions)), snare, 0.12 + 0.18 * progress)
+            _place(buf, pos, hat, 0.10)
+        elif index < intro_b + build_b + drop_b:
+            _place(buf, pos, kick, 1.00 if in_bar == 0 else 0.92)
+            if in_bar in (1, 3):
+                _place(buf, pos, snare, 0.72)
+            _place(buf, pos, hat, 0.22)
+            _place(buf, pos + int(0.5 * period * sample_rate), open_hat, 0.20)
+            _place(buf, pos, _bass_note(sample_rate, 55.0, period * 0.95), 0.55)
+        else:
+            # Breakdown: the drums are gone, a chord on each bar over the pad.
+            if in_bar == 0:
+                _place(buf, pos, _chord(sample_rate, (164.8, 207.7, 246.9), dur=period * 3.5), 0.30)
+
+    return SyntheticTrack(
+        name=name,
+        samples=_master(buf, peak=peak, drive=drive),
+        sample_rate=sample_rate,
+        bpm=bpm,
+        beat_samples=tuple(beats),
+        downbeat_samples=tuple(downbeats),
+        drop_sample=drop_start,
+        tempo_change_sample=breakdown_start,
+    )
+
+
 def sparse_quiet_track(
     bpm: float = 96.0,
     duration_s: float = 24.0,

@@ -19,6 +19,7 @@ import scipy.signal as signal
 from app.core.config import settings
 from app.services.audio.tempo_tracker import TempoTracker
 from app.services.audio.track_change import TrackChangeDetector
+from app.services.audio.energy_reference import GainFreeEnergy
 from app.schemas.audio import (
     AudioStreamConfig, AudioAnalysisResponse,
     BeatResponse, MoodResponse, FrequencyResponse, FrequencyBand
@@ -144,6 +145,8 @@ class AudioAnalyzer:
         self.loudness_rel_db = -self.LOUDNESS_RANGE_DB
         self._loudness_ref_db = None
         self._loudness_active_s = 0.0
+        # Backlog #61: the show's tier energy, against the track, not the fader.
+        self.show_energy = GainFreeEnergy()
 
         # Latency tracking
         self.latency_ms = 0.0
@@ -299,6 +302,9 @@ class AudioAnalyzer:
             "frequency": frequency_result,
             "track": self._analyze_track(audio_data),
         }
+        # Backlog #61: the tiers' energy against the track, not the fader. After
+        # the beat analysis, from values already computed: nothing waits on it.
+        self._update_show_energy(audio_data, frequency_result, bool(result["track"]["changed"]))
 
         # Run ML pipeline models (MERT, structure, genre)
         ml_result = await self._run_ml_pipeline(audio_data, beat_result, frequency_result)
@@ -399,6 +405,23 @@ class AudioAnalyzer:
         level = self.LOUDNESS_TARGET + rel_db / self.LOUDNESS_RANGE_DB
         self.normalized_energy = min(1.0, max(0.0, level)) * gate
         return self.normalized_energy
+
+    def _update_show_energy(self, audio_data: np.ndarray, frequency_result: Dict[str, Any],
+                            track_changed: bool) -> None:
+        """Advance the gain-free show energy and publish it with the frequency data."""
+        show = self.show_energy
+        try:
+            n = int(len(audio_data))
+            rate = float(self.sample_rate) if self.sample_rate else 44100.0
+            show.update(float(self.rms_energy), n / rate if n else 0.05,
+                        centroid=float(self.spectral_centroid), track_changed=track_changed)
+        except Exception:
+            pass
+        frequency_result["tier_energy"] = round(min(1.0, max(0.0, float(show.tier_energy))), 4)
+        frequency_result["energy_relative"] = round(float(show.relative), 4)
+        frequency_result["energy_reference_db"] = (
+            round(float(show.reference_db), 2) if show.reference_db is not None else None)
+        frequency_result["music_present"] = bool(show.music)
 
     async def _run_ml_pipeline(
         self, audio_data: np.ndarray, beat_result: Dict, frequency_result: Dict
@@ -1017,6 +1040,8 @@ class AudioAnalyzer:
                 rms_energy=self.rms_energy,
                 peak_amplitude=self.peak_amplitude,
                 normalized_energy=min(1.0, max(0.0, float(self.normalized_energy))),
+                tier_energy=min(1.0, max(0.0, float(self.show_energy.tier_energy))),
+                energy_reference_db=self.show_energy.reference_db,
             ),
         )
 
@@ -1070,6 +1095,8 @@ class AudioAnalyzer:
             rms_energy=self.rms_energy,
             peak_amplitude=self.peak_amplitude,
             normalized_energy=min(1.0, max(0.0, float(self.normalized_energy))),
+            tier_energy=min(1.0, max(0.0, float(self.show_energy.tier_energy))),
+            energy_reference_db=self.show_energy.reference_db,
         )
 
     def get_current_fingerprint(self) -> Optional[bytes]:

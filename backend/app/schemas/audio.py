@@ -119,6 +119,20 @@ class FrequencyResponse(BaseModel):
     # value rather than replacing it: the UI and the training recorder read
     # rms_energy and must keep seeing the raw number.
     normalized_energy: float = Field(0.0, ge=0, le=1)
+    # Backlog #61: the energy the show's tiers read, measured against the track
+    # itself (services/audio/energy_reference.py), and the reference it is
+    # measured against. Read only: for the meter.
+    tier_energy: float = Field(0.0, ge=0, le=1)
+    energy_reference_db: Optional[float] = None
+
+
+def tier_energy(value: Any) -> Optional[float]:
+    """The analyser's gain-free show energy (backlog #61), or None if absent.
+
+    None means "this source has no reference", and the engine then reads its
+    raw energy as before. Called on every audio chunk, so it never raises.
+    """
+    return programme_level(value)
 
 
 class AudioAnalysisResponse(BaseModel):

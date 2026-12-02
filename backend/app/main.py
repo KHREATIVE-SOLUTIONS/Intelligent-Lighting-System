@@ -39,7 +39,7 @@ from app.services.midi.midi_controller import MIDIController, set_midi_controlle
 from app.services.effects.lfo_engine import LFOEngine
 from app.api.endpoints.lfo import set_lfo_engine
 from app.services.audio.system_audio_capture import SystemAudioCapture
-from app.schemas.audio import engine_energy, programme_level
+from app.schemas.audio import engine_energy, programme_level, tier_energy
 
 logger = logging.getLogger(__name__)
 
@@ -597,6 +597,9 @@ async def lifespan(app: FastAPI):
                                     tempo_confidence=beat.get("tempo_confidence"),
                                     track_id=(result.get("track") or {}).get("id"),
                                     track_transition=(result.get("track") or {}).get("transition"),
+                                    tier_energy=tier_energy(freq.get("tier_energy")),
+                                    energy_relative=freq.get("energy_relative"),
+                                    energy_reference_db=freq.get("energy_reference_db"),
                                     ml_data=ml_data,
                                 )
                         except Exception as e:

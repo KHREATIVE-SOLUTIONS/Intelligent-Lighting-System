@@ -1452,9 +1452,16 @@ def _accent_inputs(engine) -> Tuple[float, float, float, str]:
         manager = getattr(engine, "section_manager", None)
         current = getattr(manager, "current_section", None)
         section = str(getattr(current, "value", current) or "")
+    # Backlog #61: the level as a full-scale feed would give it, so the floor
+    # (ACCENT_ENERGY_FLOOR) and the warm-up do not move with the input gain.
+    level = getattr(engine, "gain_free_level", None)
+    if callable(level):
+        energy = float(level())
+    else:
+        energy = float(getattr(features, "energy", 0.0) or 0.0)
     return (
         float(getattr(engine, "time", 0.0) or 0.0),
-        float(getattr(features, "energy", 0.0) or 0.0),
+        energy,
         float(getattr(features, "bass", 0.0) or 0.0),
         section,
     )

@@ -280,6 +280,22 @@ _CLOCK_LEVEL_MATCH = 0.06
 _CLOCK_LEVEL_MIN_SHARE = 0.25
 
 
+def _finite_or_none(value) -> Optional[float]:
+    """A finite, non-negative float, or None (backlog #61 inputs never raise)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, number) if math.isfinite(number) else None
+
+
+def _unit_or_none(value) -> Optional[float]:
+    number = _finite_or_none(value)
+    return None if number is None else min(1.0, number)
+
+
 def _clock_relative(a: float, b: float) -> bool:
     """Whether two tempi are metrical levels of one another."""
     return any(abs(math.log(a / (b * r))) < _CLOCK_TEMPO_WIDTH for r in _CLOCK_LEVEL_RATIOS)
@@ -691,6 +707,10 @@ class EffectsEngine:
         self._busker_low_energy_accum: float = 0.0
         self._rebuild_busker_enabled: bool = True
         self._programme_level: Optional[float] = None
+        # Backlog #61: the analyser's gain-free tier energy, None from a source without one.
+        self._tier_energy: Optional[float] = None
+        self._energy_relative: Optional[float] = None
+        self._energy_reference_db: Optional[float] = None
         self._rebuild_section: str = "verse"
         self._rebuild_section_changed_at: float = 0.0
         self._rebuild_drop_until: float = -999.0
@@ -1257,7 +1277,11 @@ class EffectsEngine:
             bar_s = 4.0 * 60.0 / 128.0
         now = float(self.time)
 
-        energy = max(0.0, min(1.0, float(self.audio_features.energy)))
+        # Backlog #61: "louder than this build" on the level against the track
+        # (unclipped), not the raw level. The reference forgets at an absolute
+        # rate, so on the raw level the gate moved with the fader, and a hot
+        # feed clipped the build and the drop to the same 1.0.
+        energy = self.gain_free_level(clip=self._energy_relative is None)
         bass = max(0.0, min(1.0, float(self.audio_features.bass)))
         self._drop_bass_ref = max(bass, self._drop_bass_ref - _DROP_BASS_REF_DECAY * dt)
         self._drop_energy_ref = max(energy, self._drop_energy_ref - _DROP_ENERGY_REF_DECAY * dt)
@@ -1395,7 +1419,11 @@ class EffectsEngine:
 
         section = (self._rebuild_section or "verse").lower()
         bpm = max(60.0, min(190.0, float(self._smoothed_movement_bpm)))
-        energy = max(0.0, min(1.0, float(self.audio_features.energy)))
+        # Backlog #61: the look's own levels read the energy as a full-scale feed
+        # would give it, so the rig looks the same at any input gain (and the
+        # flash ledger D11 shares sees the same frames). Under the analyser's
+        # noise floor this is exactly 0, as the raw level was.
+        energy = self.gain_free_level()
         bass = max(0.0, min(1.0, float(self.audio_features.bass)))
         high = max(0.0, min(1.0, float(self.audio_features.high)))
         flux = float(getattr(self.audio_state, "spectral_flux", 0.0) or 0.0)
@@ -1477,9 +1505,11 @@ class EffectsEngine:
         # (a new look), colour or movement density, and nothing changes again
         # for two bars. A section change lands the section's whole look - the
         # one it opened with last time, if it has been heard in this song.
-        tier = self.busk_energy.observe(bar_clock, energy)
+        # Backlog #61: the tier reads the energy against the track, not the fader.
+        show_energy = self.show_energy()
+        tier = self.busk_energy.observe(bar_clock, show_energy)
         self.restraint.update(float(delta_time or 0.0), tier=tier, section=section,
-                              playing=energy > float(self.config.silence_threshold))
+                              playing=not self._show_quiet())
         fast_ok = self.restraint.allows(busking.FAST_CHASE)
         # D12b: the first frame of a phrase of the locked clock (a section
         # change starts phrase 0), the one lit moment a gobo may change. The
@@ -3454,6 +3484,54 @@ class EffectsEngine:
             or 0.0 <= now - float(self._auto_drop_named_at) < self.AUTO_DIMMER_DROP_YIELD_S
         )
 
+    def show_energy(self) -> float:
+        """The 0..1 energy the tiers read (backlog #61).
+
+        The analyser's level against the track itself when it publishes one,
+        so the input gain moves no tier; otherwise the raw energy, as before.
+        """
+        value = self._tier_energy
+        if value is None:
+            value = self.audio_features.energy
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
+
+    # Backlog #61: the raw level a full-scale club master reads at its reference
+    # (its drop, rms x 2, measured at about 0.72). `gain_free_level` puts the
+    # level-ratio consumers on that scale at any input gain.
+    GAIN_FREE_LEVEL_AT_REFERENCE = 0.7
+
+    def gain_free_level(self, clip: bool = True) -> float:
+        """The raw-scale energy as the track's reference would give it at full scale.
+
+        For the consumers that compare levels with each other (D11's onsets and
+        drop confirmation, the drop anticipation, the accent governor): their
+        constants were tuned on a full-level feed, and this reproduces that feed
+        whatever the booth sends. Without a gain-free source it is the raw energy.
+        """
+        relative = self._energy_relative
+        if relative is None:
+            value = float(self.audio_features.energy or 0.0)
+        else:
+            value = self.GAIN_FREE_LEVEL_AT_REFERENCE * float(relative)
+        if not math.isfinite(value):
+            return 0.0
+        value = max(0.0, value)
+        return min(1.0, value) if clip else value
+
+    def _show_quiet(self, raw: Optional[float] = None) -> bool:
+        """No music: under the analyser's noise floor, or (no gain-free source) under the raw silence line."""
+        try:
+            line = float(self.config.silence_threshold)
+            if self._tier_energy is not None:
+                return self._tier_energy < line
+            return float(self.audio_features.energy if raw is None else raw) < line
+        except (TypeError, ValueError):
+            return False
+
     def _auto_dimmer_playing(self) -> bool:
         """Is this a frame the automatic dimmer layer (D5) may run on?
 
@@ -3465,10 +3543,7 @@ class EffectsEngine:
         """
         # Counted here, not read from the idle look's count, which stops when
         # the idle look is switched off.
-        try:
-            quiet = float(self.audio_features.energy) < float(self.config.silence_threshold)
-        except (TypeError, ValueError):
-            quiet = False
+        quiet = self._show_quiet()
         if not quiet:
             self._auto_quiet_since = None
         elif self._auto_quiet_since is None:
@@ -3538,7 +3613,7 @@ class EffectsEngine:
         if auto_allowed and self._auto_dimmer_playing():
             beat = beat or self.group_dimmer_beat()
             manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
-            energy = float(self.audio_features.energy)
+            energy = self.show_energy()  # backlog #61: against the track, not the fader
             if self._auto_quiet_since is not None:
                 energy = 0.0  # silence is dark at once
             # D12: the reserve tools the restraint budget has not opened yet.
@@ -3860,6 +3935,20 @@ class EffectsEngine:
             "venue": self.venue_style.status(),
             "restraint": self.restraint.status(),
             "palettes": self.palettes_status(),
+            "energy": self.show_energy_status(),
+        }
+
+    def show_energy_status(self) -> Dict:
+        """Backlog #61, read only: what the tiers read, and what it is measured against."""
+        raw = float(self.audio_features.energy or 0.0)
+        gain_free = self._tier_energy is not None
+        return {
+            "source": "track" if gain_free else "input level",
+            "tier_energy": round(self.show_energy(), 4),
+            "raw_energy": round(raw if math.isfinite(raw) else 0.0, 4),
+            "relative": round(self._energy_relative, 4) if self._energy_relative is not None else None,
+            "reference_db": self._energy_reference_db if gain_free else None,
+            "music": not self._show_quiet(),
         }
 
     def set_venue_style(self, style: str) -> Dict:
@@ -4130,9 +4219,20 @@ class EffectsEngine:
         tempo_confidence: Optional[float] = None,
         track_id: Optional[int] = None,
         track_transition: Optional[float] = None,
+        tier_energy: Optional[float] = None,
+        energy_relative: Optional[float] = None,
+        energy_reference_db: Optional[float] = None,
     ):
         """
         Update audio state from audio analyzer.
+
+        Backlog #61: `tier_energy` (0..1) and `energy_relative` (an amplitude
+        ratio, 1.0 = the reference) are the analyser's energy measured against
+        the track itself, not the input level (`energy_reference.GainFreeEnergy`).
+        When given, the tiers (D5, D12's energy tier and restraint), the
+        "is music playing" gates and D11's onsets read them, so the show makes
+        the same choices at any input gain. None (a source with no reference,
+        or a test driving levels by hand) keeps the raw `energy` everywhere.
 
         Args:
             programme_level: Loudness relative to this material's own running
@@ -4178,8 +4278,20 @@ class EffectsEngine:
         if self._audio_lost:
             self._audio_lost = False
             logger.info("Audio input is back; leaving the ambient hold")
+        self._tier_energy = _unit_or_none(tier_energy)
+        self._energy_relative = _finite_or_none(energy_relative)
+        if self._tier_energy is None:
+            self._energy_relative = None
         try:
-            loud = float(energy) >= float(self.config.silence_threshold)
+            ref_db = float(energy_reference_db) if energy_reference_db is not None else None
+        except (TypeError, ValueError):
+            ref_db = None
+        self._energy_reference_db = round(ref_db, 2) if ref_db is not None and math.isfinite(ref_db) else None
+        try:
+            if self._tier_energy is not None:
+                loud = self._tier_energy >= float(self.config.silence_threshold)
+            else:
+                loud = float(energy) >= float(self.config.silence_threshold)
         except (TypeError, ValueError):
             loud = False
         if loud:
@@ -4251,7 +4363,11 @@ class EffectsEngine:
         )
 
         # Update audio state for decision engine
-        self.audio_state.energy = energy
+        # Backlog #61: the decision engine's state machine (build on a rising
+        # trend, drop after a build) compares raw differences against absolute
+        # steps, so it reads the level as a full-scale feed would give it. Its
+        # forced drop hold otherwise came and went with the input gain.
+        self.audio_state.energy = self.gain_free_level() if self._energy_relative is not None else energy
         self.audio_state.bass = bass
         self.audio_state.mid = mid
         self.audio_state.high = high
@@ -4262,9 +4378,12 @@ class EffectsEngine:
         self._programme_level = programme_level
         # D11: the block is queued here (the audio callback) and read for onsets
         # on the next render frame, so the hit lands one frame after its onset.
+        # Backlog #61: D11 reads the level against the track (unclipped), so its
+        # quiet-material floor and "louder than the build" ignore the fader.
+        block_energy = self.gain_free_level(clip=False) if self._energy_relative is not None else energy
         try:
             self.smart_hits.feed(dimmer_hits.AudioBlock(
-                t=float(self.time), energy=float(energy), bass=float(bass), mid=float(mid),
+                t=float(self.time), energy=float(block_energy), bass=float(bass), mid=float(mid),
                 high=float(high), flux=float(spectral_flux), is_beat=bool(is_beat),
                 programme=float(programme_level) if programme_level is not None else None))
         except (TypeError, ValueError):
@@ -4363,7 +4482,9 @@ class EffectsEngine:
                 self._on_song_change()
                 return
 
-        if energy < self.config.silence_threshold:
+        # Backlog #61: silence is under the analyser's noise floor, not under a
+        # raw level a quiet booth send already sits below.
+        if self._show_quiet(energy):
             # Audio is silent
             if self._silence_start_time is None:
                 self._silence_start_time = current_time

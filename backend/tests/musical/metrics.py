@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from app.schemas.audio import engine_energy, programme_level
+from app.schemas.audio import engine_energy, programme_level, tier_energy
 from app.services.audio.audio_analyzer import AudioAnalyzer
 from app.services.effects.effects_engine import EffectsEngine, EffectsConfig
 
@@ -318,6 +318,9 @@ def analysis_to_engine_kwargs(analysis: dict) -> dict:
         "tempo_confidence": beat.get("tempo_confidence"),
         "track_id": (analysis.get("track") or {}).get("id"),
         "track_transition": (analysis.get("track") or {}).get("transition"),
+        "tier_energy": tier_energy(freq.get("tier_energy")),
+        "energy_relative": freq.get("energy_relative"),
+        "energy_reference_db": freq.get("energy_reference_db"),
         "ml_data": ml_data,
     }
 
