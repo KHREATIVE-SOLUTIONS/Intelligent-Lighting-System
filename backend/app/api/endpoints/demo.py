@@ -424,7 +424,8 @@ async def get_demo_rig(preset: Optional[str] = None, request: Request = None):
                 "has_color_wheel": f.fixture_type == "mover",
                 # D9: the demo rig's lamps, as the engine renders them (LED,
                 # linear, instant) unless the model names another lamp.
-                "realism": resolve_realism({"fixture_type": fixture_type, "model": f.name}),
+                "realism": resolve_realism({"fixture_type": fixture_type, "model": f.name,
+                                            "has_rgb": True}),
                 "modes": [{
                     "id": idx + 1,
                     "fixture_id": idx + 1,

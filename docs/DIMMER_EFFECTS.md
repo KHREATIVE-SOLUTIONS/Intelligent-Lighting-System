@@ -807,6 +807,9 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
 
   - Each value is optional on the profile. If it is unset, the profile takes the lamp's default.
   - If the profile does not name its lamp, the lamp is **inferred from evidence only**:
+    - an `led_par` or `led_bar` type, or a profile with RGB emitters (`has_rgb`), is always an LED, whatever
+      its name says. An "RGBW PAR 64" is an LED in a PAR 64 can, and an emitter is stronger evidence than
+      a housing's name;
     - a `dimmer` fixture type (a conventional dimmer channel) is tungsten;
     - words in the model name or categories: "halogen", "tungsten", "PAR64", "Fresnel", "Source Four" are
       tungsten; "MSD", "HMI", "Platinum", "discharge" are discharge; "LED" is LED (and wins, because an
@@ -895,8 +898,12 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
     limiter, which softens it into a fade. That is safe, never a flash, but it qualifies D7's note that
     the fits stay valid: they stay valid on linear fixtures. Snap steps are unaffected, because 0 and full
     are fixed points.
-  - **The defaults change real output for one kind of profile.** A profile of type `dimmer`, or one whose
-    name says tungsten, now goes out on a square law, so its mid levels are lower than before D9. Set
+  - **The previs draws RGB fixtures with no dimmer a little differently.** It now gives the beam a full
+    hue at a lower level, where it used to give a dim colour at full level. The beam's alpha and the
+    pool light are linear in level, so the overall brightness is about the same, but the dark-colour lift
+    in the haze (`luminance < 0.09`) now applies to every pure blue.
+  - **The defaults change real output for one kind of profile.** A profile with no RGB emitters whose type
+    is `dimmer`, or whose name says tungsten, now goes out on a square law, so its mid levels are lower than before D9. Set
     `{"dimmer_curve": "linear"}` on it to go back.
   - The curve is not applied to a frame rendered with **no output stage** attached. Only tests do that;
     the live app always has a stage.
@@ -917,6 +924,8 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
     - the virtual dimmer keeps the hue;
     - the limiter judges curved bytes;
     - a chase step off reads exactly DMX 0 through every curve, through the engine and the real stage;
+    - a chase on RGB pars with no dimmer: every off step is 0 on every colour byte, and the lit peak is
+      `curve(peak x master)`, so the curve is applied once, at full master and at half;
     - a profile edit re-patches the stage;
     - the response data is in the fixture payload;
     - a tungsten snap leaves on the same frame;

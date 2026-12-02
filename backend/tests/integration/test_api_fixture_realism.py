@@ -33,11 +33,17 @@ async def test_get_realism_defaults_for_an_led_profile(client: AsyncClient, samp
 
 @pytest.mark.asyncio
 async def test_a_dimmer_type_profile_is_tungsten_with_square_law(client: AsyncClient, sample_fixture_data):
-    data = dict(sample_fixture_data, fixture_type="dimmer", model="Dimmer pack")
+    data = dict(sample_fixture_data, fixture_type="dimmer", model="Dimmer pack", has_rgb=False,
+                modes=[{"name": "1ch", "channel_count": 1, "channels": [
+                    {"channel_number": 1, "channel_type": "dimmer", "name": "Dimmer"}]}])
     fixture_id = await _profile(client, data)
     realism = (await client.get(f"/api/fixtures/{fixture_id}/realism")).json()["realism"]
     assert realism["lamp_type"] == "tungsten" and realism["dimmer_curve"] == "square"
     assert realism["rise_ms"] == LAMP_DEFAULTS["tungsten"]["rise_ms"]
+
+    # RGB emitters are stronger evidence than the type: that profile is an LED.
+    rgb_id = await _profile(client, dict(sample_fixture_data, fixture_type="dimmer", has_rgb=True))
+    assert (await client.get(f"/api/fixtures/{rgb_id}/realism")).json()["realism"]["lamp_type"] == "led"
 
 
 @pytest.mark.asyncio

@@ -90,6 +90,14 @@ def test_lamp_is_inferred_from_evidence_only():
     assert infer_lamp("wash", model="Source Four Fresnel") == LAMP_TUNGSTEN
     assert infer_lamp("beam", model="Sharpy MSD Platinum") == LAMP_DISCHARGE
     assert infer_lamp("led_par", model="Par 64 LED") == LAMP_LED  # an LED in a PAR 64 can
+    # An LED type or RGB emitters veto a tungsten or discharge name.
+    assert infer_lamp("led_par", model="PAR 64 RGBW") == LAMP_LED
+    assert infer_lamp("led_bar", model="Fresnel batten") == LAMP_LED
+    assert infer_lamp("wash", model="PAR 64 RGBW", has_rgb=True) == LAMP_LED
+    assert infer_lamp("beam", model="MSD beam", has_rgb=True) == LAMP_LED
+    assert infer_lamp("wash", model="PAR 64", has_rgb=False) == LAMP_TUNGSTEN
+    assert resolve_realism({"fixture_type": "wash", "model": "PAR 64 RGBW",
+                            "has_rgb": True})["dimmer_curve"] == CURVE_LINEAR
     assert infer_lamp("moving_head", model="Rogue R2 Wash") == LAMP_LED  # no evidence: LED
     assert infer_lamp("beam", model="Pointe") == LAMP_LED
     assert lamp_from_text("Halogen") == LAMP_TUNGSTEN and lamp_from_text("LEDs") == LAMP_LED
@@ -129,9 +137,15 @@ def test_response_times_are_in_the_fixture_data_the_previs_receives():
 
 
 def test_demo_rig_payload_carries_realism():
+    import asyncio
     from app.api.endpoints import demo
-    source = open(demo.__file__, encoding="utf-8").read()
-    assert '"realism": resolve_realism(' in source
+    rig = asyncio.run(demo.get_demo_rig(preset=demo.DEFAULT_DEMO_PRESET, request=None))
+    assert rig["fixtures"]
+    for rig_fixture in rig["fixtures"]:
+        realism = rig_fixture["fixture"]["realism"]
+        # The demo rig's fixtures are RGB LEDs, as the engine renders them.
+        assert realism["lamp_type"] == LAMP_LED and realism["instant"] is True
+        assert realism["dimmer_curve"] == CURVE_LINEAR
 
 
 # --- through the output stage ------------------------------------------------
@@ -306,6 +320,44 @@ def test_a_chase_step_off_reads_exactly_dmx_zero_through_each_curve(curve):
                 assert out[slot] == 255  # full is full on every curve
             elif engine_frame[slot]:
                 assert out[slot] == lut[engine_frame[slot]]  # curved once, after the engine
+    assert off_seen > 0 and lit_seen > 0
+    assert stage.limited_frames == 0
+
+
+@pytest.mark.parametrize("curve", NON_LINEAR)
+@pytest.mark.parametrize("master", [1.0, 0.5])
+def test_virtual_dimmer_chase_through_the_engine_is_curved_once_and_off_is_zero(curve, master):
+    """RGB pars with no dimmer: the engine scales their colours (the virtual
+    dimmer), the stage takes the master and then the curve, once, on the
+    brightest colour. Off steps are 0 on every colour byte."""
+    stage = OutputStage()
+    rgb = {"red": 0, "green": 1, "blue": 2}
+    rig = _rig(curve, channels=rgb, fixture_type="led_par")
+    engine, sent = _engine(rig, stage)
+    engine.set_grand_master(master)
+    engine.group_dimmers.start("all", ["rf0", "rf1", "rf2", "rf3"],
+                               BumpSettings(effect="chase", speed_beats=1.0))
+    engine._clock_period = 60.0 / 120.0
+    lut = curve_lut(curve)
+    off_seen = lit_seen = 0
+    for i in range(int(8 * FPS)):
+        engine.update_audio(energy=0.6, bass=0.5, bpm=120.0)
+        engine.update(DT)
+        engine_frame = list(sent[0])
+        out = stage.process({0: engine_frame}, now=i * DT)[0]
+        for fixture in rig.fixtures.values():
+            base = fixture.dmx_address - 1
+            colours = [out[base + k] for k in rgb.values()]
+            if fixture.dimmer == 0.0:
+                off_seen += 1
+                assert colours == [0, 0, 0], (curve, fixture.id, colours)
+            elif fixture.dimmer == 1.0:
+                peak = max(engine_frame[base + k] for k in rgb.values())
+                if peak:
+                    lit_seen += 1
+                    # The master, then the curve, each once: not curved twice,
+                    # not curve(peak) x master.
+                    assert max(colours) == lut[int(np.floor(peak * master))], (curve, peak, colours)
     assert off_seen > 0 and lit_seen > 0
     assert stage.limited_frames == 0
 

@@ -204,15 +204,20 @@ def lamp_from_text(*texts: Any) -> Optional[str]:
 
 
 def infer_lamp(fixture_type: Any = None, manufacturer: Any = None, model: Any = None,
-               categories: Optional[Iterable[Any]] = None) -> str:
+               categories: Optional[Iterable[Any]] = None, has_rgb: Any = None) -> str:
     """The lamp a profile most likely has, from evidence only.
 
-    A conventional dimmer type is tungsten by definition. After that the
-    model name and categories are read for lamp words. Anything else is an
-    LED: a moving head's type alone does not say whether it has a lamp.
+    An LED type (`led_par`, `led_bar`) or RGB emitters are an LED whatever
+    the name says: an "RGBW PAR 64" is an LED in a PAR 64 can, and an RGB
+    emitter is stronger evidence than a housing's name. A conventional
+    dimmer type is tungsten by definition. After that the model name and
+    categories are read for lamp words. Anything else is an LED: a moving
+    head's type alone does not say whether it has a lamp.
     """
     type_key = getattr(fixture_type, "value", fixture_type)
     type_key = str(type_key or "").strip().lower()
+    if type_key in ("led_par", "led_bar") or has_rgb is True:
+        return LAMP_LED
     from_text = lamp_from_text(model, list(categories or []))
     if from_text is not None:
         return from_text
@@ -247,7 +252,7 @@ def resolve_realism(profile: Any) -> Dict[str, Any]:
 
     set_lamp = normalise_lamp(get("lamp_type"))
     lamp = set_lamp or infer_lamp(get("fixture_type"), get("manufacturer"), get("model"),
-                                  get("categories"))
+                                  get("categories"), get("has_rgb"))
     defaults = LAMP_DEFAULTS[lamp]
 
     set_curve = normalise_curve(get("dimmer_curve"))
