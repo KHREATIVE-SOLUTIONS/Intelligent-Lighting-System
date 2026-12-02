@@ -25,10 +25,11 @@ DT = 1.0 / FPS
 def test_layer_order_and_defaults_are_ltp_at_full():
     mixer = DimmerMixer()
     status = mixer.status()
-    assert [row["layer"] for row in status["layers"]] == ["base", "auto", "operator", "safety"]
+    # D11 adds the smart hits layer between the automatic layer and the operator's.
+    assert [row["layer"] for row in status["layers"]] == ["base", "auto", "hits", "operator", "safety"]
     assert mixer.mode(LAYER_AUTO) == LTP and mixer.mode(LAYER_OPERATOR) == LTP
     assert mixer.layer_level(LAYER_AUTO) == 1.0 and mixer.group_level("anything") == 1.0
-    assert [row["configurable"] for row in status["layers"]] == [False, True, True, False]
+    assert [row["configurable"] for row in status["layers"]] == [False, True, True, True, False]
     with pytest.raises(ValueError):
         mixer.set_mode("safety", HTP)
     with pytest.raises(ValueError):

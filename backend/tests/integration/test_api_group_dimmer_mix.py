@@ -43,8 +43,9 @@ class TestGroupDimmerMixApi:
         response = await client.get(BASE + "/mix")
         assert response.status_code == 200
         body = response.json()
-        assert [row["layer"] for row in body["layers"]] == ["base", "auto", "operator", "safety"]
-        assert [row["mode"] for row in body["layers"]] == ["base", "ltp", "ltp", "stop"]
+        # D11 adds the smart hits layer (always HTP) between auto and operator.
+        assert [row["layer"] for row in body["layers"]] == ["base", "auto", "hits", "operator", "safety"]
+        assert [row["mode"] for row in body["layers"]] == ["base", "ltp", "htp", "ltp", "stop"]
         assert body["grand_master"] == 0.5 and body["blackout"] is False
         # The group dimmer status carries it as well, for the Dashboard card.
         status = (await client.get(BASE)).json()
@@ -82,7 +83,7 @@ class TestGroupDimmerMixApi:
             mixer.advance(i / 60.0)
         assert mixer.group_level("Leds") == 0.5
         reset = (await client.post(BASE + "/mix", json={"reset": True})).json()
-        assert [row["mode"] for row in reset["layers"]] == ["base", "ltp", "ltp", "stop"]
+        assert [row["mode"] for row in reset["layers"]] == ["base", "ltp", "htp", "ltp", "stop"]
         assert reset["groups"]["Leds"] == {"level": 0.5, "target": 1.0, "running": True}
         assert "Idle" not in reset["groups"]  # not running: simply back to full
         operator = next(row for row in reset["layers"] if row["layer"] == "operator")
