@@ -54,6 +54,7 @@ import { boxHeading } from './previs/raisedArea';
 import { boxFloor, placeScanBooth, placeScanCrowd } from './previs/scanFloor';
 import { boothCameraPreset, boothFloorStand } from './previs/boothCamera';
 import { presetClearOfPillars } from './previs/cameraSightline';
+import { crowdSightline, crowdSightlineWords } from './previs/crowdSightline';
 import { isDjBooth } from './previs/boothPick';
 import type { FloorCamera } from './previs/scanFloor';
 import { RoomShellView } from './previs/RoomShellView';
@@ -1795,6 +1796,12 @@ export default function RigVisualizer() {
   );
   const canSnap = useMemo(() => snapLines(rig?.room_shell).length > 0, [rig?.room_shell]);
   const pillarCount = useMemo(() => scanPillars(rig?.room_shell).length, [rig?.room_shell]);
+  // Slice 49: the share of the crowd floor that cannot see the booth past the pillars, worked out
+  // once per stored room (crowdSightline.ts), never in the frame loop. Read only.
+  const crowdSightlineText = useMemo(() => {
+    const sightline = crowdSightline(rig?.room_shell);
+    return sightline ? crowdSightlineWords(sightline) : null;
+  }, [rig?.room_shell]);
 
   if (loading) {
     return <Typography>Loading visualizer...</Typography>;
@@ -1899,6 +1906,7 @@ export default function RigVisualizer() {
           on={pillarsBlock}
           onChange={setPillarsBlock}
           blocked={pillarBlocked}
+          sightline={crowdSightlineText}
         />
         {/* The rig on screen, written out for a desk or a visualiser. */}
         {isDemo ? (

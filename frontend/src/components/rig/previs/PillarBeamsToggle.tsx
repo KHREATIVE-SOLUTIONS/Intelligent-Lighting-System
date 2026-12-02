@@ -21,6 +21,11 @@ interface PillarBeamsToggleProps {
   onChange: (on: boolean) => void;
   /** Ids of fixtures whose drawn beam a pillar stops. */
   blocked: MutableRefObject<Set<number>>;
+  /**
+   * Slice 49: one plain line on what the crowd cannot see past the pillars
+   * (crowdSightline.ts), or null when there is nothing to say. Read only.
+   */
+  sightline?: string | null;
 }
 
 /** "3 beams blocked by pillars". */
@@ -28,7 +33,9 @@ export function blockedWords(count: number): string {
   return `${count} beam${count === 1 ? '' : 's'} blocked by pillars`;
 }
 
-export default function PillarBeamsToggle({ pillarCount, venueShown, on, onChange, blocked }: PillarBeamsToggleProps) {
+export default function PillarBeamsToggle({
+  pillarCount, venueShown, on, onChange, blocked, sightline = null,
+}: PillarBeamsToggleProps) {
   const counting = on && venueShown && pillarCount > 0;
   const [count, setCount] = useState(0);
   useEffect(() => {
@@ -60,6 +67,11 @@ export default function PillarBeamsToggle({ pillarCount, venueShown, on, onChang
       {counting && (
         <Typography variant="caption" color="text.secondary" data-testid="pillar-blocked-count">
           {blockedWords(count)}
+        </Typography>
+      )}
+      {sightline && (
+        <Typography variant="caption" color="text.secondary" data-testid="pillar-crowd-sightline">
+          {sightline}
         </Typography>
       )}
     </Box>
