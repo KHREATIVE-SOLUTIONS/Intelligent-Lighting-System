@@ -519,6 +519,16 @@ class GroupDimmerMix(BaseModel):
     reset: bool = False  # back to LTP and full levels first
 
 
+class SmartHitsSettings(BaseModel):
+    """D11: the smart automatic hits. Any field may be left out; none is a hit."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: Optional[bool] = None
+    sensitivity: Optional[float] = Field(None, ge=0.0, le=1.0)
+    # The accent fixtures in selection order; an empty list goes back to the
+    # rig's default (the room's washes and pars).
+    accent_fixture_ids: Optional[List[str]] = None
+
+
 def _engine_for(request: Request) -> EffectsEngine:
     return getattr(request.app.state, "effects_engine", None) or get_effects_engine()
 
@@ -551,7 +561,32 @@ async def group_dimmer_status(request: Request):
     status["auto"] = _auto_status(engine)
     status["mix"] = engine.dimmer_mix_status()
     status["move_link"] = engine.move_link_status()
+    status["hits"] = engine.smart_hits_status()
     return status
+
+
+@router.get("/group-dimmer/hits")
+async def group_dimmer_hits_status(request: Request):
+    """D11, read only: on, the sensitivity, the last hit (type, time), the next
+    anticipated drop, the build being watched, and what was debounced or skipped."""
+    return _engine_for(request).smart_hits_status()
+
+
+@router.post("/group-dimmer/hits")
+async def group_dimmer_hits_set(body: SmartHitsSettings, request: Request):
+    """D11: switch the smart hits on or off, set their sensitivity (0-1), and the
+    accent fixtures in selection order. Settings only: nothing here fires a hit."""
+    if body.enabled is None and body.sensitivity is None and body.accent_fixture_ids is None:
+        raise HTTPException(422, "Give enabled, sensitivity, accent_fixture_ids or any of them")
+    engine = _engine_for(request)
+    ids = body.accent_fixture_ids
+    try:
+        status = engine.set_smart_hits(
+            enabled=body.enabled, sensitivity=body.sensitivity,
+            accent_fixture_ids=ids if ids else None, clear_accents=ids is not None and not ids)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
 
 
 def _auto_status(engine: EffectsEngine) -> dict:
