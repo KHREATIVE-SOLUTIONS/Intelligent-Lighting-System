@@ -1135,22 +1135,38 @@ D11 block in `_apply_group_dimmers`.
      colour byte of a par with no dimmer.
   3. **Hit.** The hit is **confirmed by the audio**, by the engine's own drop confirmation restated: louder
      than the build's peak by 1.15x, the low end back by a real step, and the programme loud in its own
-     terms. The detector naming the drop also confirms it. A confirmation up to a quarter beat early fires
-     on the frame that crosses the downbeat, and a later one fires on its own frame. The analysis blocks come
-     about 21 times a second, so the hit lands within one block of the beat: under 50 ms (tested through
-     the engine and the real stage). The status gives each drop's `late_ms`.
+     terms. The detector naming the drop within half a beat of the target also confirms it.
+     - A confirmation up to a quarter beat early fires on the frame that crosses the downbeat, so it lands
+       within one frame (17 ms) of the beat. A later one fires on its own frame.
+     - The analysis blocks come about 21 times a second. When the drop's first block is a touch ahead of the
+       clock's beat, the hit is under 50 ms after the beat (tested through the engine and the real stage).
+     - When the drop's audio starts exactly on the beat, the hit waits for that block: at most one block and
+       a frame late, about 67 ms in the tests (also tested).
+     - On the musical harness's drop track, played through the real analyser and beat clock with nothing
+       forced, the drop was anticipated by the predictor and hit 35 ms after the 1. That was 0.7 s before the
+       detector named the drop.
+     - The status gives each drop's `late_ms` (`last_drop`).
+     - The hit is confirmed rather than purely quantized because of the anticipation contract: an
+       unconfirmed projection may only ever take light away. A purely quantized hit would put a full-rig
+       flash into every build that does not drop.
   4. **Not confirmed** within a quarter beat: no hit. The blackout glides back at 0.15 of full per 100 ms
      (under the flash line), so **a drop that never comes only ever took light away**. That is the
      anticipation contract D5 and the look already keep, and `test_drop_anticipation` now holds the hits to
      it too.
   - A drop the detector names **without warning** is hit on the next downbeat (or at once, within a tenth
     of a beat of one), with no blackout: the drop is already playing.
+  - **A projection that points past the real drop.** The detector lags the music, so a drop it names more
+    than half a beat *before* the projected downbeat came early: the projection was wrong. The drain or
+    blackout is let go on that frame (it glides back), and the drop is hit reactively on the next downbeat.
+    The musical contract's second drop, whose projection is known to point two bars late, is the test of
+    this.
   - One drop hit per 16 beats at most.
 - **The flash limit.** `FlashLedger` watches the **final** level of every fixture on every frame (after
   the look, D5, the operator's effects and the hits are mixed and capped), and counts flashes as the G2
   stage does: a rise of 0.18 of full above the lowest level of the last 100 ms, counted once per 75 ms
   attack, per fixture and on the rig's mean. The limit is the effects' own (`flash_policy`, at most
-  `live_dimmer.MAX_CYCLES_PER_S`).
+  `live_dimmer.MAX_CYCLES_PER_S`). Like the stage, it starts from dark, so the rig coming up at start-up
+  is counted as the flash the stage counts it as. No hit lands in the first flash window after start.
   - A hit is granted only if every fixture it would flash has a flash left in the window, and the rig too
     when the hit would flash the rig. A fixture already lit near the hit's level needs no budget.
   - **Accents and impacts leave one flash for the layer underneath**, so a D5 bump that follows is not
@@ -1190,6 +1206,7 @@ D11 block in `_apply_group_dimmers`.
     - `next_drop` (source, phase `watching`, `drain` or `black`, confidence, beat, bar and beat, `in_beats`,
       `in_s`);
     - `build` (watching, anchor bar, confidence, rise, riser, roll);
+    - `last_drop` (the same fields, for the last drop hit);
     - `counts`, `debounced`, `skipped_for_flash_limit`, `cancelled_drops`, `history`;
     - the accent order and slots, the pop fixtures, and the thresholds in force.
 
@@ -1214,18 +1231,22 @@ D11 block in `_apply_group_dimmers`.
   - Every byte goes through the G2 stage, and no hit makes the stage slow a rise.
   - D8 is untouched.
 - **Known limits:**
-  - **A drop hit is as early as the audio allows.** The hit waits for a confirming analysis block, so it
-    lands up to one block (about 47 ms) after the beat when the drop's first block arrives late. A
-    projection one or more bars wrong is a missed anticipation: the blackout lands on the wrong bar, glides
-    back, and the drop is then hit reactively on the next downbeat.
+  - **A drop hit is as early as the audio allows.** The hit waits for a confirming analysis block. When the
+    drop's first block arrives on or after the beat, the hit lands up to one block and a frame (about
+    65 ms) after it, which is over 50 ms. A projection that is late is let go when the detector names the
+    real drop, and that drop is hit on the next downbeat, up to a bar late. A projection that is early
+    drains the rig ahead of a drop that is not there yet; the blackout then glides back unconfirmed, and
+    the real drop is hit reactively.
   - **A drained, unconfirmed bar is dark.** A build that projects a drop that does not come loses its last
     beats of light. That is the speculation the anticipation contract allows (only ever less light), but
     it is visible.
   - **The ledger works on engine levels**, before the grand master and the D9 curve. A master below 1 only
     shrinks rises. A steep curve can make a rise the ledger missed into a flash; the stage then softens it.
-  - **Accents compete with D5 for the flash budget.** On a rig where D5 runs on every fixture, most accents
-    are skipped for the flash limit. The default accent fixtures (washes and pars) are the ones D5 leaves
-    alone on a rig with moving heads.
+  - **Accents compete with D5 for the flash budget.** On a rig with no moving heads, D5 runs on every
+    fixture and spends the budget, so accents there are skipped for the flash limit (the card counts them).
+    The default accent fixtures (washes and pars) are the ones D5 leaves alone on a rig with moving heads.
+  - **A metronome is accented.** A click is a broadband transient, and the snare detector hears it as one.
+    Each accent stays inside the per-bar cap.
   - **Pops need an audience-facing fixture.** A rig with no blinder, audience light or static wash has no
     pop.
   - **Onset detection is band-energy based.** A clap and a snare are not told apart, and a hi-hat
@@ -1238,14 +1259,21 @@ D11 block in `_apply_group_dimmers`.
     which run with the hits on.
 - **Tests:**
   - `tests/unit/test_dimmer_smart_hits.py`:
-    - through the engine and the real `OutputStage`, a synthetic build then drop fires one whole-rig hit,
-      under 50 ms after the downbeat. Every fixture is 0.0 and every light byte is DMX 0 for the beat
-      before it, and the stage slows nothing in the flash window around it;
+    - through the engine and the real `OutputStage`, a synthetic build then drop fires one whole-rig hit:
+      - under 50 ms after the downbeat with the drop's audio a touch ahead of the clock;
+      - within one block and a frame with it exactly on the beat.
+
+      Every fixture is 0.0 and every light byte is DMX 0 from the beat before it until the hit, and the stage
+      slows nothing in the flash window around it;
+    - a steady build and its drop need no limited frame at all;
+    - a projection two bars late, named mid-drain, lets the drain go and hits reactively;
     - a dense stream of transients is held to the cap per bar and the spacing;
-    - backbeat snares bump one slot at a time, in selection order 7, 2, 9, 4, and only that slot rises;
+    - backbeat snares bump one slot at a time, in selection order 7, 2, 9, 4, and only that slot rises. The
+      same is checked on the wire through the engine;
     - switched off, there is no hit of any kind;
     - an unconfirmed drop only takes light away and glides back;
     - with no flash budget there is no drain, blackout or hit;
+    - a drop named without warning is hit on the next downbeat with no blackout;
     - the drain never raises a fixture under a chase;
     - a night with hits has no limited frame near any hit, and no more limited frames than the same night
       without them;
