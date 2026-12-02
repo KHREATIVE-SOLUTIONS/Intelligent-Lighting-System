@@ -100,29 +100,48 @@ def test_a_fitted_wave_on_a_curve_passes_the_stage_unslowed(curve, shape, bpm):
     assert out["lit"] > 0
 
 
+LABEL = {"square": "Square law", "s_curve": "S-curve", "inverse_square": "Inverse square"}
+
+
+def _status(curve, settings, bpm=128.0, seconds=3.0):
+    """The run's status on a deterministic beat clock (exact numbers belong here, not on
+    an engine run, whose beat clock takes in real time and drifts under load)."""
+    curves = {} if curve in (None, "linear") else {fid: curve for fid in IDS}
+    fx = GroupDimmerEffects()
+    fx.start("g", IDS, settings)
+    beats = 0.3
+    for i in range(int(seconds * FPS)):
+        if i:
+            beats += DT * bpm / 60.0
+        fx.render(BeatInput(audio_beats=beats, bar_offset=1, bpm=bpm, flash_hz=3.0, rig_size=4, curves=curves),
+                  i * DT)
+    return fx.status()["effects"][0]
+
+
 @pytest.mark.parametrize("curve", CURVED)
 def test_the_curve_is_what_lengthens_the_cycle_and_the_card_says_so(curve):
-    linear = _run(["linear"] * 4, wave(shape="saw", cycle_beats=1.0), 128.0)
-    curved = _run([curve] * 4, wave(shape="saw", cycle_beats=1.0), 128.0)
-    assert linear["status"]["flash_limit_multiplier"] == 4
-    assert curved["status"]["flash_limit_multiplier"] == 8   # the curve is steeper than linear somewhere
-    assert linear["status"]["flash_limit_curves"] == []
-    assert curved["status"]["flash_limit_curves"] == [{"square": "Square law", "s_curve": "S-curve",
-                                                        "inverse_square": "Inverse square"}[curve]]
+    linear = _status("linear", wave(shape="saw", cycle_beats=1.0))
+    curved = _status(curve, wave(shape="saw", cycle_beats=1.0))
+    assert linear["flash_limit_multiplier"] == 4
+    assert curved["flash_limit_multiplier"] == 8   # the curve is steeper than linear somewhere
+    assert linear["flash_limit_curves"] == []
+    assert curved["flash_limit_curves"] == [LABEL[curve]]
+    ramp = _status(curve, wave(shape="ramp", cycle_beats=1.0))
+    assert _status("linear", wave(shape="ramp", cycle_beats=1.0))["flash_limit_multiplier"] == 2
+    assert ramp["flash_limit_multiplier"] == 4 and ramp["flash_limit_curves"] == [LABEL[curve]]
 
 
 @pytest.mark.parametrize("curve", CURVED)
 def test_without_the_curve_aware_fit_the_stage_cuts_the_wave(curve, monkeypatch):
-    # The control: the pre-D9b fit (linear: a 1-beat ramp runs every 2 beats at
-    # 128 BPM) on curved fixtures is limited by the stage...
+    # The control: the pre-D9b fit (linear) of a 1-beat ramp on curved fixtures
+    # is limited by the stage...
     blind = _run([curve] * 4, wave(shape="ramp", cycle_beats=1.0), 128.0,
                  fit_curves=False, monkeypatch=monkeypatch)
-    assert blind["status"]["flash_limit_multiplier"] == 2
     assert blind["limited"] > 0 and blind["mismatch"] > 0
-    # ...and the curve-aware fit takes the next length on the grid, which passes.
+    # ...and the curve-aware fit, which slows it further, passes.
     monkeypatch.undo()
     aware = _run([curve] * 4, wave(shape="ramp", cycle_beats=1.0), 128.0)
-    assert aware["status"]["flash_limit_multiplier"] == 4
+    assert aware["status"]["flash_limit_multiplier"] > blind["status"]["flash_limit_multiplier"]
     assert aware["limited"] == 0 and aware["mismatch"] == 0
 
 
@@ -150,36 +169,49 @@ def test_a_fitted_faded_chase_on_a_curve_passes_the_stage_unslowed(curve):
 def test_without_the_curve_aware_fit_the_stage_cuts_the_faded_chase(curve, monkeypatch):
     blind = _run([curve] * 4, chase(fade=1.0, speed_beats=0.5), 128.0,
                  fit_curves=False, monkeypatch=monkeypatch)
-    assert blind["status"]["flash_limit_multiplier"] == 1
     assert blind["limited"] > 0
     monkeypatch.undo()
     aware = _run([curve] * 4, chase(fade=1.0, speed_beats=0.5), 128.0)
-    assert aware["status"]["flash_limit_multiplier"] == 8
+    assert aware["status"]["flash_limit_multiplier"] > blind["status"]["flash_limit_multiplier"]
     assert aware["limited"] == 0 and aware["mismatch"] == 0 and aware["dark_lit"] == 0
+    assert _status(curve, chase(fade=1.0, speed_beats=0.5))["flash_limit_multiplier"] == 8
 
 
 def test_a_curved_faded_chase_names_the_curve_only_when_it_forced_the_fit():
-    curved = _run(["s_curve"] * 4, chase(fade=0.5, speed_beats=1.0), 128.0)
-    assert curved["limited"] == 0
-    assert curved["status"]["flash_limit_multiplier"] == 8
-    assert curved["status"]["flash_limit_curves"] == ["S-curve"]
+    curved = _status("s_curve", chase(fade=0.5, speed_beats=1.0))
+    assert curved["flash_limit_multiplier"] == 8
+    assert curved["flash_limit_curves"] == ["S-curve"]
     # Square law is gentle at the bottom, where this fade starts: no slowing, no note.
-    square = _run(["square"] * 4, chase(fade=0.5, speed_beats=1.0), 128.0)
-    assert square["status"]["flash_limit_multiplier"] == 1
-    assert square["status"]["flash_limit_curves"] == []
-    assert square["limited"] == 0
+    square = _status("square", chase(fade=0.5, speed_beats=1.0))
+    assert square["flash_limit_multiplier"] == 1
+    assert square["flash_limit_curves"] == []
+    assert _run(["s_curve"] * 4, chase(fade=0.5, speed_beats=1.0), 128.0)["limited"] == 0
+    assert _run(["square"] * 4, chase(fade=0.5, speed_beats=1.0), 128.0)["limited"] == 0
+
+
+@pytest.mark.parametrize("curve", ["square", "inverse_square"])
+@pytest.mark.parametrize("n, fade, bpm, speed", [(4, 0.5, 120.0, 0.5), (4, 0.5, 123.0, 0.25),
+                                                 (4, 0.5, 99.0, 0.25), (8, 1.0, 111.0, 0.25),
+                                                 (8, 1.0, 177.0, 0.25)])
+def test_a_curved_fade_fits_across_its_whole_tempo_headroom(curve, n, fade, bpm, speed):
+    # A bent fade is not monotonic in its length: these once passed at 95% of
+    # the step and failed a little slower. The fit now holds across the band.
+    order = [f"a{i}" for i in range(n)]
+    pattern = ChasePattern(order, fade=fade)
+    m = pattern.fit_multiplier(speed, bpm, 2, 1.1, 1.0, 0.0, n, curves={f: curve for f in order})
+    step = speed * m * 60.0 / bpm
+    for k in range(11):
+        assert pattern._fade_passes((curve,) * n, step, 2, 1.1, 1.0, 0.0, n, 0.95 + 0.005 * k)
 
 
 @pytest.mark.parametrize("curve", CURVED)
 def test_a_snap_chase_on_a_curve_fits_as_on_linear(curve):
     # 0 and full are fixed points of every curve: a snap step is the same flash.
-    # (128 BPM, well clear of the ~103 BPM line: the engine's beat clock takes
-    # in real time, so a tempo near a line can read either side under load.)
+    for bpm, multiplier in ((96.0, 1), (128.0, 2)):
+        assert _status(curve, chase(speed_beats=0.25), bpm)["flash_limit_multiplier"] == multiplier
+        assert _status("linear", chase(speed_beats=0.25), bpm)["flash_limit_multiplier"] == multiplier
+    assert _status(curve, chase(speed_beats=0.25))["flash_limit_curves"] == []
     out = _run([curve] * 4, chase(speed_beats=0.25), 128.0)
-    assert out["status"]["flash_limit_multiplier"] == 2
-    for curves in ({f: curve for f in "abcd"}, None):
-        assert ChasePattern(list("abcd")).fit_multiplier(0.25, 96.0, 2, 1.1, curves=curves) == 1
-    assert out["status"]["flash_limit_curves"] == []
     assert out["limited"] == 0 and out["mismatch"] == 0 and out["dark_lit"] == 0
 
 
@@ -190,10 +222,10 @@ def test_a_snap_chase_on_a_curve_fits_as_on_linear(curve):
 @pytest.mark.parametrize("effect", ["beat_bump", "odd_even"])
 def test_a_bump_on_a_curve_passes_the_stage_unslowed(curve, effect):
     # A bump is a one-frame snap and a decay: one flash on any curve.
-    linear = _run(["linear"] * 4, BumpSettings(effect=effect), 128.0)
+    assert _status(curve, BumpSettings(effect=effect))["stride_beats"] == \
+        _status("linear", BumpSettings(effect=effect))["stride_beats"] == 2
     out = _run([curve] * 4, BumpSettings(effect=effect), 128.0)
-    assert out["status"]["stride_beats"] == linear["status"]["stride_beats"] == 2
-    assert out["status"]["hits"] == linear["status"]["hits"] > 0
+    assert out["status"]["hits"] > 0
     assert out["limited"] == 0 and out["mismatch"] == 0
     assert out["dark"] > 0 and out["dark_lit"] == 0
     peaks = [frame[8 * 3] for frame in out["frames"]]
@@ -277,10 +309,15 @@ def test_linear_fixtures_send_exactly_the_frames_they_sent_before(settings):
 
 
 def test_a_linear_rig_gives_the_fit_no_curves():
-    out = _run(["linear", "none", "linear", "linear"], wave(shape="saw", cycle_beats=1.0), 128.0, seconds=2.0)
-    assert out["curved_slots"] == 0
-    assert out["status"]["flash_limit_multiplier"] == 4
-    assert out["status"]["flash_limit_curves"] == []
+    import app.services.effects.effects_engine as ee
+
+    engine = ee.EffectsEngine()
+    engine.set_fixture_manager(_rig(["linear", "none", "linear", "linear"]))
+    engine.attach_output_stage(OutputStage())
+    assert engine.group_dimmer_beat().curves == {}
+    engine.set_fixture_manager(_rig(["square", "linear", "s_curve", "none"]))
+    engine.attach_output_stage(OutputStage())
+    assert engine.group_dimmer_beat().curves == {"rf0": "square", "rf2": "s_curve"}
 
 
 def test_a_wave_linked_to_the_movement_fits_its_lap_to_the_curve_too():
@@ -335,6 +372,38 @@ def test_200_curved_fixtures_refit_in_well_under_50_ms():
             fx.render(beat, i * DT)
             worst = max(worst, time.perf_counter() - start)
         assert worst < 0.050, (settings.effect, worst)
+
+
+def test_the_fast_frame_rule_agrees_with_stage_passes_frame_for_frame():
+    import random
+
+    from app.services.effects.dimmer_curve_fit import frames_pass
+    from app.services.effects.dimmer_wave import stage_passes
+
+    rng = random.Random(7)
+    disagree = 0
+    for trial in range(400):
+        frames, level = [], 0.0
+        while len(frames) < 360:
+            kind = rng.random()
+            length = rng.randint(1, 30)
+            target = rng.random()
+            if kind < 0.3:                      # a snap
+                level = target
+                frames += [level] * length
+            elif kind < 0.8:                    # a ramp
+                start = level
+                frames += [start + (target - start) * (i + 1) / length for i in range(length)]
+                level = target
+            else:                               # a hold
+                frames += [level] * length
+        frames = frames[:360]
+        allowed = rng.choice([0, 1, 2, 3])
+        warm = rng.choice([0.0, 0.5, 1.35])
+        slow = stage_passes(lambda t: frames[min(len(frames) - 1, int(round(t * FPS)))],
+                            (len(frames) - 1) / FPS, allowed, 1.1, warm)
+        disagree += slow != frames_pass(frames, allowed, 1.1, warm)
+    assert disagree == 0
 
 
 def test_master_scales_are_checked_only_where_a_lower_master_can_be_steeper():

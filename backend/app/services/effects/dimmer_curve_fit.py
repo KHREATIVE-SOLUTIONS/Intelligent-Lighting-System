@@ -29,7 +29,7 @@ applies it (D9), so the stage never sees it.
 
 from __future__ import annotations
 
-import math
+from collections import deque
 from typing import Hashable, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -100,38 +100,60 @@ def light_array(curve: Optional[str], levels, scale: float = 1.0):
 
 
 def frames_pass(levels, allowed: int, window: float, warm_s: float, fps: float = 60.0) -> bool:
-    """The stage's flash rule (`dimmer_wave.stage_passes`) on a run of frames, cheaply.
+    """The stage's flash rule on fixed frames: `dimmer_wave.stage_passes`, frame for frame, fast.
 
-    * No frame rises the stage's line over its look-back: nothing is ever a
-      flash, so nothing can be refused. Answered without playing it.
-    * A level held steady for longer than the window plus the attack leaves
-      the rule in the same state however much longer it is held (every grant
-      expired, the floor is that level, no flash open), so such a stretch is
-      cut to that length. Exact, and a long mostly-dark chase lap plays in a
-      few hundred frames.
+    `stage_passes` never alters a frame (it stops at the first refusal that
+    counts), so everything but the grants can be worked out for every frame
+    at once: the floor (the lowest level from one frame before the 100 ms
+    window up to the last frame) and which frames rise over the line. Only
+    those frames, few in a chase or wave, then go through the grants one by
+    one. Tested against `stage_passes` on random runs.
     """
-    from .dimmer_wave import STAGE_FLASH_ATTACK_S, STAGE_FLASH_RISE, STAGE_FLASH_WINDOW_S, stage_passes
+    from .dimmer_wave import STAGE_FLASH_ATTACK_S, STAGE_FLASH_RISE, STAGE_FLASH_WINDOW_S
 
+    eps = 1e-9
     arr = np.asarray(levels, dtype=float)
-    if arr.size < 2:
+    n = int(arr.size)
+    if n < 2:
         return True
-    back = int(math.ceil(STAGE_FLASH_WINDOW_S * fps)) + 2
-    padded = np.concatenate((np.full(back, arr[0]), arr))
-    views = np.lib.stride_tricks.sliding_window_view(padded[:-1], back)  # the `back` frames before each
-    if not np.any(arr - views.min(axis=1) > STAGE_FLASH_RISE - 1e-9):
+    dt = 1.0 / fps
+    times = np.arange(n) * dt
+    # The oldest frame `stage_passes` still holds at frame j: the newest one
+    # before now - window (or the first frame), as its deque keeps it.
+    first_inside = np.searchsorted(times, times - STAGE_FLASH_WINDOW_S - eps, side="left")
+    oldest = np.maximum(0, first_inside - 1)
+    span = int((np.arange(n) - oldest).max())
+    floor = np.full(n, np.inf)
+    for k in range(1, span + 1):
+        idx = np.arange(n) - k
+        ok = idx >= oldest
+        floor = np.where(ok, np.minimum(floor, arr[np.maximum(idx, 0)]), floor)
+    previous = np.concatenate(([arr[0]], arr[:-1]))
+    ceiling = np.maximum(previous, floor + STAGE_FLASH_RISE)
+    want = np.zeros(n, dtype=bool)
+    want[1:] = arr[1:] > ceiling[1:] + eps
+    wanting = np.nonzero(want)[0]
+    if wanting.size == 0:
         return True
-    keep = int(math.ceil((window + STAGE_FLASH_WINDOW_S + STAGE_FLASH_ATTACK_S) * fps)) + 2
-    warm_frames = int(math.ceil(warm_s * fps))
-    out = list(arr[:warm_frames])
-    held = 0
-    for j in range(warm_frames, arr.size):
-        value = float(arr[j])
-        held = held + 1 if out and value == out[-1] else 0
-        if held < keep:
-            out.append(value)
-    frames = out
-    return stage_passes(lambda t: frames[min(len(frames) - 1, int(round(t * fps)))],
-                        (len(frames) - 1) / fps, allowed, window, warm_s, fps)
+    falls = np.concatenate(([0], np.cumsum(arr[1:] < previous[1:])))
+    grants: deque = deque()
+    granted_at: Optional[int] = None   # the frame of the grant still open, if rising has held
+    for j in wanting:
+        j = int(j)
+        now = j * dt
+        still = (granted_at is not None and now <= granted_at * dt + STAGE_FLASH_ATTACK_S + eps
+                 and falls[j] == falls[granted_at])
+        if still:
+            continue
+        granted_at = None
+        while grants and grants[0] <= now - window + eps:
+            grants.popleft()
+        if allowed > 0 and len(grants) < allowed:
+            grants.append(now)
+            granted_at = j
+        elif now >= warm_s:
+            return False
+    return True
 
 
 def swing(curve: Optional[str], high: float, low: float, scale: float = 1.0) -> float:

@@ -892,7 +892,6 @@ lamp. Code: `backend/app/services/dmx/fixture_realism.py`, the curve step in `ou
   - Selection order is untouched.
   - The D1-D8 tests pass unchanged, because the engine's default curve is linear.
 - **Known limits:**
-  - (Fixed in D9b: the D1-D6 flash fits now judge the light after each fixture's curve.)
   - **The previs draws RGB fixtures with no dimmer a little differently.** It now gives the beam a full
     hue at a lower level, where it used to give a dim colour at full level. The beam's alpha and the
     pool light are linear in level, so the overall brightness is about the same, but the dark-colour lift
@@ -964,6 +963,14 @@ in `dimmer_wave.py` and `dimmer_chase.py` (each now takes `curves`).
     stay over the stage's line for longer than one granted attack, which a count cannot see. A curved
     crossfade also no longer sums flat (x² + (1-x)² dips to a half), so the rig's mean light can swing
     on every step.
+  - **A curved fade is checked across the whole tempo headroom**, from 95% to 100% of the step in
+    0.5% steps, not only at its fast end. A bent fade is not monotonic in its length: a slightly
+    longer one can stay steep past the stage's 75 ms attack and need one more grant. A sweep of
+    8,418 fitted chases found none failing anywhere inside its band.
+  - The frame-by-frame rule used here (`frames_pass`) is the wave's `stage_passes`, worked out with
+    numpy except for the grants. It is tested to agree with `stage_passes` on 400 random runs. The
+    group's sum is skipped when the fixtures whose fade-up can overlap one look-back could not lift
+    the rig's mean light past the line even together. That is the case on any large rig.
   - **Bump and odd/even:** the snap is one frame and the decay only falls, so a hit is one flash on
     every curve. Their stride and runtime guard are unchanged. The tests show them unslowed on every curve.
 - **Mixed groups** fit to the strictest fixture: each curve in the group has to pass, and the rig check
@@ -982,15 +989,17 @@ in `dimmer_wave.py` and `dimmer_chase.py` (each now takes `curves`).
     chosen, and the clock takes it on a boundary as it always did.
   - **Linear and raw fixtures take the old code path**, so their output is identical to before, byte
     for byte (tested on a deterministic clock across tempo changes, with linear, raw and no curves).
-- **What it changes, at the default fit limit (2 a second), 1 beat per cycle or step, full depth:**
+- **What it changes, at 128 BPM, at the fits' limit (2 a second), full depth, four fixtures.** These
+  are the cycle or step lengths in use:
 
-  | Effect | 128 BPM linear | square law | S-curve | inverse square |
+  | Effect as set | linear | square law | S-curve | inverse square |
   |---|---|---|---|---|
-  | saw wave | 4 beats | 8 | 8 | 8 |
-  | ramp wave | 2 beats | 4 | 4 | 4 |
-  | sine wave | 8 beats | 8 | 8 | 8 |
-  | snap chase | as linear | as linear | as linear | as linear |
+  | saw wave, 1 beat a cycle | 4 beats | 8 | 8 | 8 |
+  | ramp wave, 1 beat a cycle | 2 beats | 4 | 4 | 4 |
+  | sine wave, 1 beat a cycle | 8 beats | 8 | 8 | 8 |
+  | snap chase, 1/4 beat a step | 1/2 beat | 1/2 beat | 1/2 beat | 1/2 beat |
   | chase, fade 1, 1/2 beat a step | 1/2 beat | 4 beats | 4 beats | 4 beats |
+  | chase, fade 0.5, 1 beat a step | 1 beat | 1 beat | 8 beats | 8 beats |
 
   The stage's own limit at boot is 3 a second, and the fits use the stricter 2 a second. So without
   D9b, a ramp or faded chase was the case that really reached the limiter on a curve. The tests show
@@ -1007,10 +1016,11 @@ in `dimmer_wave.py` and `dimmer_chase.py` (each now takes `curves`).
      `POST /api/effects/group-dimmer/start {"group": "pars", "effect": "wave", "shape": "ramp",
      "cycle_beats": 1}`.
   3. The card reads "cycles every 4 beats (flash limit: Square law dimmer)". On linear fixtures the
-     same wave runs every 2 beats with a plain "(flash limit)". The output stage status shows
-     `limited_frames` unchanged while it runs.
-  4. Set the profile back with `{"dimmer_curve": null}`. The next fit is the linear one again, taken on
-     a step boundary.
+     same wave runs every 2 beats with a plain "(flash limit)". While it runs,
+     `GET /api/dmx/transmit-status` shows `output_stage.limited_frames` not going up.
+  4. Set the profile back with `{"dimmer_curve": "linear"}`. Note that `null` resets the curve to
+     the lamp's default, which on a tungsten profile is square law. The next fit is the linear one
+     again, taken on a cycle boundary.
 - **Known limits:**
   - **Faded chases on linear fixtures can already reach the stage limiter (from D3, unchanged here).**
     D3's count rule treats a faded rise as one flash. A fade longer than the stage's 75 ms attack that

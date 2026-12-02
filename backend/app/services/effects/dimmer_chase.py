@@ -104,6 +104,8 @@ STAGE_FLASH_WINDOW_S = 0.100
 MULTIPLIER_MAX = 64
 # Points along a curve where a bent fade's steepest 100 ms is looked for (D9b).
 _RISE_SAMPLES = 32
+# A curved fade is checked across its tempo headroom in steps of this size (D9b).
+_BAND_STEP = 0.005
 
 _EPS = 1e-9
 
@@ -250,6 +252,7 @@ class ChasePattern:
         self._steady = steady
         self._span_cache: Dict[Tuple[str, int], float] = {}
         self._curved_fit_cache: Dict[Tuple, bool] = {}
+        self._layout_cache: Dict[Tuple, Dict] = {}
 
     @property
     def period(self) -> int:
@@ -382,8 +385,39 @@ class ChasePattern:
             ramp = np.full(xf.shape, -1.0)
         return now, before, ramp
 
+    def _fade_layout(self, cmap: Tuple[Optional[str], ...]) -> Dict:
+        """What `_fade_passes` needs that depends only on the pattern and its curves, built once."""
+        cached = self._layout_cache.get(cmap)
+        if cached is not None:
+            return cached
+        period = self.period
+        shapes, seen = [], set()
+        sets: Dict[Tuple, int] = {}
+        counts: Dict[Optional[str], int] = {}
+        rise_times: List[float] = []
+        for f, curve in enumerate(cmap):
+            row = self._steady[f]
+            counts[curve] = counts.get(curve, 0) + 1
+            key = (round(self.offsets[f], 9), curve, tuple(row))
+            sets[key] = sets.get(key, 0) + 1
+            starts = [p for p in range(period) if row[p] and not row[p - 1]]
+            rise_times.extend((p + self.offsets[f]) % period for p in starts)
+            if not starts:
+                continue  # never rises
+            first = starts[0]
+            shape = (tuple(row[first:] + row[:first]), curve)
+            if shape not in seen:
+                seen.add(shape)
+                shapes.append((np.asarray(row, dtype=bool), first, curve))
+        layout = {"shapes": shapes, "sets": sets, "curves": counts,
+                  "rise_times": np.sort(np.asarray(rise_times, dtype=float))}
+        if len(self._layout_cache) > 8:
+            self._layout_cache.clear()
+        self._layout_cache[cmap] = layout
+        return layout
+
     def _fade_passes(self, cmap: Tuple[Optional[str], ...], step_s: float, allowed: int, window: float,
-                     high: float, low: float, units: int, headroom: float) -> bool:
+                     high: float, low: float, units: int, headroom: float, rig: bool = True) -> bool:
         """A faded chase on curved fixtures, played through the stage's own rule.
 
         A bent ramp can stay over the stage's line for longer than one granted
@@ -392,7 +426,7 @@ class ChasePattern:
         light can swing every step. So each fixture's lap, and the group's
         summed light, is played frame by frame, as the wave's fit does.
         """
-        from .dimmer_wave import ENGINE_FPS  # the wave module imports this one
+        from .dimmer_wave import ENGINE_FPS, STAGE_FLASH_RISE  # the wave module imports this one
 
         step = step_s * headroom
         if step <= 0.0 or not self.ids:
@@ -406,7 +440,7 @@ class ChasePattern:
         seconds = warm + 2.0 * max(lap_s, window) + 2.0 / ENGINE_FPS
         times = np.arange(int(math.ceil(seconds * ENGINE_FPS)) + 1) / ENGINE_FPS
         span = high - low
-        rows = [np.asarray(r, dtype=bool) for r in self._steady]
+        layout = self._fade_layout(cmap)
 
         def levels(now, before, ramp):
             up = np.where(ramp >= 0.0, low + span * np.maximum(ramp, 0.0), high)
@@ -415,31 +449,37 @@ class ChasePattern:
 
         # One run per distinct lap shape and curve: a forward chase's fixtures
         # all make the same lap, shifted, so they share one.
-        seen = set()
-        for f, curve in enumerate(cmap):
-            row = self._steady[f]
-            first = next((p for p in range(period) if row[p] and not row[p - 1]), None)
-            if first is None:
-                continue  # never rises
-            shape = (tuple(row[first:] + row[:first]), curve)
-            if shape in seen:
-                continue
-            seen.add(shape)
+        for row, first, curve in layout["shapes"]:
             for start in (0.0, 0.5 / ENGINE_FPS):
-                level = levels(*self._step_states(rows[f], first + (times + start) / step))
+                level = levels(*self._step_states(row, first + (times + start) / step))
                 for scale in scales_for(curve):
                     if not frames_pass(light_array(curve, level, scale), allowed, window, warm, ENGINE_FPS):
                         return False
-        scales = [s for s in group_scales(cmap) if sum(swing(c, high, low, s) for c in cmap) / units >= FLASH_RISE]
+        if not rig:
+            return True
+        scales = [s for s in group_scales(cmap)
+                  if sum(swing(c, high, low, s) * n for c, n in layout["curves"].items()) / units >= FLASH_RISE]
         if not scales:
+            return True
+        # Within one look-back the group's light can rise by at most the
+        # fixtures whose fade-up overlaps it, each by its largest swing:
+        # falling and steady fixtures only take light away. Under the stage's
+        # line, the sum can make no flash and is not played.
+        reach = (STAGE_FLASH_WINDOW_S + 2.0 / ENGINE_FPS) / step + self.fade
+        rises = layout["rise_times"]
+        if rises.size:
+            ends = np.concatenate((rises, rises + period))
+            most = int((np.searchsorted(ends, rises + reach + 1e-9, side="right")
+                        - np.arange(rises.size)).max())
+        else:
+            most = 0
+        worst = max(swing(c, high, low, s) for c in layout["curves"] for s in scales_for(c))
+        if most * worst / units <= STAGE_FLASH_RISE:
             return True
         # The group's summed light: fixtures that share an offset, a curve and
         # a lap make the same light at the same moment, so each such set is
         # worked out once and weighted by its size.
-        sets: Dict[Tuple, int] = {}
-        for f, curve in enumerate(cmap):
-            key = (round(self.offsets[f], 9), curve, tuple(self._steady[f]))
-            sets[key] = sets.get(key, 0) + 1
+        sets = layout["sets"]
         for start in (0.0, 0.5 / ENGINE_FPS):
             x = (times + start) / step
             states = {}
@@ -467,7 +507,20 @@ class ChasePattern:
         if self.rig_span(allowed, min_net) * step_s * headroom < window - _EPS:
             return False
         if self.fade > 0.0:
-            return self._fade_passes(cmap, step_s, allowed, window, high, low, units, headroom)
+            # A bent fade is not monotonic in its length: a slightly longer
+            # one can stay steep past the stage's attack and need one more
+            # grant. So it must pass across the whole band the headroom stands
+            # for, not only at its fast end. Frames quantise the fade, so the
+            # band is walked finely (0.5% steps).
+            # The group's sum (many arrays on a big rig with phase offsets) is
+            # checked at the ends and the middle of the band; each fixture's
+            # lap (few, cheap) at every point of it.
+            count = max(1, int(math.ceil((1.0 - headroom) / _BAND_STEP - 1e-9)))
+            for i in range(count + 1):
+                h = headroom + (1.0 - headroom) * i / count
+                rig = i in (0, count, count // 2)
+                if not self._fade_passes(cmap, step_s, allowed, window, high, low, units, h, rig=rig):
+                    return False
         return True
 
     def fits(self, step_s: float, allowed: int, window: float, high: float, low: float,
