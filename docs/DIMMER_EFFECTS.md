@@ -2427,6 +2427,11 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   track's dynamic range, the sparse track's contrast) still xfail. The musical harness's mapping
   (`tests/musical/metrics.py::analysis_to_engine_kwargs`, which mirrors main.py) gained the
   `detector_energy` argument; the look bench scripts use that mapping and get it too.
+- **Full suite:** 2 failed, 4312 passed, 38 skipped, 5 xfailed. Both failures predate #64: they
+  fail the same way with the #63 base's engine, meter, analyser and schema files put back
+  (`test_move_in_black.py::test_what_d10_adds_to_a_200_head_frame_stays_under_50_ms` and
+  `test_movement_link.py::test_the_automatic_build_links_through_the_engine_and_a_unison_look_never_makes_it_solid`:
+  the hand-driven engine never reaches a linked chase). Neither is in the `-k` selection.
 - **Tests:** `backend/tests/test_loud_drop_brightness.py` (look seed 64): the drop within 10% of
   pre-#63 at 0 dB (two masters) and at -18 dB once learned; no section past its old level, and
   contrast kept; the reading and weight the same at 0 and -18 dB; a dynamic record (ridden so it
