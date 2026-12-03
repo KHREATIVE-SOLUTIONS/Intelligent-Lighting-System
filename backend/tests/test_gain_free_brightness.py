@@ -30,6 +30,14 @@ from tests.musical import synthetic_audio as SA
 
 GAINS_DB = (0.0, -6.0, -12.0, -18.0)
 SILENCE_TAIL_S = 4.0
+# The look library picks its looks at random (a night should not open the same
+# way every time), from OS entropy unless the engine is given a seed. These
+# tests compare four plays frame by frame, so every play gets the same seed, as
+# the unit tests that compare renders do (test_busking_parity, test_live_strobe).
+# Unseeded, two plays of the same input in one process drew different first
+# looks: the drop after the breakdown measured 0.10503 or 0.09473 by draw, and
+# the gain comparison failed whenever the draws differed.
+LOOK_SEED = 63
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +107,7 @@ class Trace:
 
 def _play(track: SA.SyntheticTrack, raw_levels: bool = False) -> Trace:
     """Play `track`; `raw_levels` renders on the raw level, as before #63 (for the latency comparison)."""
-    engine = M.build_venue_engine()
+    engine = M.build_venue_engine(look_seed=LOOK_SEED)
     if raw_levels:
         engine.level_energy = lambda: max(0.0, min(1.0, float(engine.audio_features.energy)))
     trace = Trace()
