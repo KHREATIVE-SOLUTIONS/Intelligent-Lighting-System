@@ -2103,15 +2103,18 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - `_drop_dip_release` sizes each frame's give-back so the rig rises no faster than that steepest
     rise, with `_DROP_DIP_RELEASE_MARGIN` (5%) held in hand. The release is decided before the
     frame renders, so the slope is projected from the last two frames, with a guard band.
-  - The dip comes back fastest where the look is flat or falling, at most
-    `_DROP_DIP_RELEASE_MAX_RATE` (1.5x) the one-bar fade, so it stays under the test's 0.01 per
-    frame snap bound.
+  - Pacing only ever slows the fade, never speeds it up (`_DROP_DIP_RELEASE_MAX_RATE` = 1.0x the
+    one-bar fade). So the whole dip always takes at least a bar to come back, which is longer than
+    a beat at any tempo. A first version let flat or falling frames release at 1.5x. That gave the
+    musical build's dip (`tests/musical/test_musical_behaviour.py::test_a_predicted_drop_that_never_arrives_costs_the_show_nothing`)
+    back in 0.72 s, under a beat, which reads as a snap.
   - On a still look the allowance is the plain one-bar fade, so the release behaves as before #62.
   - After `_DROP_DIP_RELEASE_TIMEOUT_BARS` (2) bars of releasing, the plain fade is the floor, so
     a dip over a swell always lets go.
   - The onset limiter, the commit's instant release and the drop-section zeroing are unchanged.
-  - Result on the test's build: the dip is gone by 9.5 s (1.5 s after the projected instant), and
-    the steepest rise in the release window is 0.00460 against the build's 0.00471.
+  - Result on the unit test's build: the dip is gone by 10.07 s (2.07 s after the projected
+    instant; the test allows 2.5 s), and the steepest rise in the release window is 0.00424
+    against the build's 0.00471.
 - **The test is unchanged.** Its bound is right: #59 made it meaningful.
 - **New tests** (`tests/unit/test_drop_anticipation.py`), both driving `_drop_dip_observe` /
   `_drop_dip_release` over scripted looks:
@@ -2132,6 +2135,9 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - On a still look any release is, strictly, larger than the look's zero motion. That is the
     plain one-bar fade, by design.
   - A look rising steadily for over two bars gets the plain fade on top of its rise.
+  - Because pacing only slows the release, a busy pulsing build takes somewhat longer than a bar to
+    recover: about 1.1 bars on the unit test's build. A look that rises for most of the bar could
+    stretch it towards the two-bar floor.
 
 ## How to try it
 
