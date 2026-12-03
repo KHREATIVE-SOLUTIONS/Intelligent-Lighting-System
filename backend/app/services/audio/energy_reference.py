@@ -11,16 +11,18 @@ build). This module measures the level against the track itself instead.
 
 What it publishes, per analysis block:
 
-- `relative`: the short-term loudness as an amplitude ratio to the track's
-  reference, unclipped (1.0 = the reference). Zero means silence, and scaling
-  the input scales nothing, so ratio tests (D11's "louder than the build")
-  keep their meaning.
-- `tier_energy`: 0..1, what the tiers read. A blend of the level against the
-  reference (`LEVEL_WEIGHT`) and gain-free cues (`CUE_WEIGHT`): spectral flux
-  and onset density, both ratios. The cues are what tells a calm intro from a
-  wall-to-wall drop on a track's first seconds, when the reference knows
-  nothing yet.
-- `reference_db`: the reference, dBFS, for the read-only meter.
+- `tier_energy`: 0..1, what the tiers read. A blend of the short-term level
+  against the reference (`LEVEL_WEIGHT`) and gain-free cues (`CUE_WEIGHT`):
+  onset density and brightness (the spectral centroid), both ratios. The cues
+  help tell a calm intro from a wall-to-wall drop. With no onset at all for
+  `ONSETLESS_S` (a steady noise) it is capped at calm.
+- `relative`: the block's own level as an amplitude ratio to the reference,
+  unclipped (1.0 = the reference): the gain-free twin of the raw block energy,
+  kick transients included, for the onset, drop and accent logic.
+  `short_relative` is the short-term one the tiers use.
+- `reference_db`: the reference, dBFS, for the read-only meter;
+  `gain_offset_db`, the fader moves recognised; `level_jump`, whether the level
+  is jumping rather than the music moving (the engine names no drop then).
 
 The reference
 -------------
@@ -28,33 +30,38 @@ A rolling window (`WINDOW_S`) of short-term loudness, sampled every
 `SAMPLE_S`, and its `PERCENTILE`th percentile: "the loud part of the recent
 track". The reference follows that percentile with a slow attack
 (`ATTACK_TAU_S`, on top of the percentile's own delay) and a slower release.
+Until the track has been heard louder than it started (the window's spread
+reaching `SPREAD_KNOWN_DB`) the reference sits `PRIOR_HEADROOM_DB` above it, so
+a cold start on an intro reads calm; that headroom fades after `PRIOR_HOLD_S`
+over `PRIOR_FADE_S`, so a track that never gets louder is measured against
+itself.
 
-It is re-seeded (the window cleared) on a fast release:
+It is re-seeded (the window cleared, the headroom back) on a fast release:
 
-- after `SILENCE_RESET_S` of input under the noise floor (a gap between
-  records, a stop),
-- when the analyser's track-change detector calls a new record,
-- on a big downward jump: the short-term level more than `DROP_JUMP_DB` under
-  the reference for `DROP_JUMP_HOLD_S`.
+- after `SILENCE_RESET_S` of blocks under the noise floor (a gap, a stop),
+- on a big downward jump: the level more than `DROP_JUMP_DB` under the
+  reference for `DROP_JUMP_HOLD_S` (a quieter record with no gap; a breakdown
+  that trips it still reads calm, and its drop still reads high),
+- when the analyser's track-change detector calls a new record, if the level
+  is `TRACK_CHANGE_KEEP_DB` away from the reference.
 
-A re-seed puts the reference `PRIOR_HEADROOM_DB` above what is heard: "this is
-the quiet part of the track". So a cold start on an intro reads calm, and a
-breakdown that trips the jump rule still reads calm and its drop still reads
-high; a false release costs nothing visible. The prior fades after
-`PRIOR_HOLD_S` at `PRIOR_DECAY_DB_PER_S`, so a track that never gets louder is
-eventually measured against itself.
+A jump up of `UP_JUMP_DB` held `UP_JUMP_HOLD_S` drops the quieter history.
+
+A fader move (same music, only the gain changed) is recognised by its unchanged
+spectral shape and moves the reference by the step; see FADER_*.
 
 The noise floor
 ---------------
-`NOISE_FLOOR_DBFS` is the one absolute number. Below it nothing is music:
-`tier_energy` and `relative` are exactly 0, nothing enters the window, and the
-reference is never pulled down to amplify room tone. The gate opens over
-`GATE_SPAN_DB` above it.
+`NOISE_FLOOR_DBFS` is the one absolute number. Below it nothing is music
+(music starts `MUSIC_ON_DB` above it): `tier_energy` and `relative` are exactly
+0, nothing enters the window, and the reference is never pulled down to
+amplify room tone. Over it the reading is not scaled.
 
-Cost: a few scalar operations per block and one percentile over at most
-`WINDOW_S / SAMPLE_S` values every `SAMPLE_S`. It reads the block the analyser
-already has, adds no buffering, and nothing on the beat path waits for it.
-numpy only.
+Cost: measured about 0.1 ms a block, 0.63 ms at most while level steps are
+being weighed: scalar work, one percentile
+over at most `WINDOW_S / SAMPLE_S` values, and medians over two seconds of
+blocks. It reads the block the analyser already has, adds no buffering, and
+nothing on the beat path waits for it. numpy only.
 """
 
 from __future__ import annotations
@@ -175,6 +182,13 @@ class GainFreeEnergy:
     ONSET_JUMP_DB = 3.0          # a block this much over the short-term level
     ONSETS_FULL_PER_S = 3.0      # four on the floor with a backbeat and hats
     DENSITY_SHARE = 0.4          # of the cue; brightness is the rest
+    # A steady noise over the floor (a hum, a fan, an open mic) is measured
+    # against itself like any material, and white noise reads bright. It has no
+    # onsets, though: its blocks move well under ONSET_JUMP_DB. With none for
+    # ONSETLESS_S the tier reading is capped at calm. Capped, not zeroed: it is
+    # still "music", so a long pad-only breakdown is not taken for silence.
+    ONSETLESS_S = 4.0
+    ONSETLESS_CAP = 0.30
 
     def __init__(self) -> None:
         self.reset()
@@ -195,6 +209,7 @@ class GainFreeEnergy:
         self._above_s = 0.0
         self._centroid: Optional[float] = None
         self._onset_rate = 0.0
+        self._since_onset = 0.0
         self.releases = 0
         self.last_release: Optional[str] = None
         self.relative = 0.0
@@ -435,7 +450,6 @@ class GainFreeEnergy:
             self._silent_s = 0.0
         line = self.NOISE_FLOOR_DBFS + (0.0 if self.music else self.MUSIC_ON_DB)
         self.music = short_db > line and self._silent_s < self.SILENCE_BLOCKS_S
-        gate = 1.0
         if not self.music:
             if self._silent_s >= self.SILENCE_RESET_S and self.reference_db is not None:
                 self.release("silence")
@@ -450,6 +464,7 @@ class GainFreeEnergy:
         # Cues: both ratios, so the fader moves neither.
         onset = block_db - short_db >= self.ONSET_JUMP_DB
         self._onset_rate = self._ema(self._onset_rate, (1.0 / dt) if onset else 0.0, dt, self.CUE_TAU_S)
+        self._since_onset = 0.0 if onset else self._since_onset + dt
         if centroid is not None:
             self._centroid = self._ema(self._centroid, centroid, dt, self.CUE_TAU_S)
         density = min(1.0, self._onset_rate / self.ONSETS_FULL_PER_S)
@@ -522,10 +537,12 @@ class GainFreeEnergy:
         # the gain-free twin of the raw block energy the onset, drop and accent
         # logic was tuned on, kick transients included (a drop confirms on its
         # kicks standing over the build's peak, which a smoothed level hides).
-        self.short_relative = gate * 10.0 ** ((short_db - self.reference_db) / 20.0)
-        self.relative = gate * 10.0 ** ((self._db(power) - self.reference_db) / 20.0)
+        self.short_relative = 10.0 ** ((short_db - self.reference_db) / 20.0)
+        self.relative = 10.0 ** ((self._db(power) - self.reference_db) / 20.0)
         self.level = min(1.0, self.REF_LEVEL * self.short_relative)
-        reading = gate * (self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue)
+        reading = self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue
+        if self._since_onset >= self.ONSETLESS_S:
+            reading = min(reading, self.ONSETLESS_CAP)
         if pending:
             # While a step is being weighed the tiers keep the reading from before
             # its edge (the lowest of the last moment for a step up, the highest
@@ -551,6 +568,7 @@ class GainFreeEnergy:
         return {
             "tier_energy": round(self.tier_energy, 4),
             "relative": round(self.relative, 4),
+            "short_relative": round(self.short_relative, 4),
             "level": round(self.level, 4),
             "cue": round(self.cue, 4),
             "reference_db": round(self.reference_db, 2) if self.reference_db is not None else None,

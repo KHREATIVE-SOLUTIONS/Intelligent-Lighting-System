@@ -1906,8 +1906,9 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - the decision engine's build test (an energy *difference* over 0.1), which forced an 8 s drop hold;
   - the look's own levels.
 - **Why the gain moved the tiers.** Scaling the input scales every one of those readings, against
-  fixed lines. Measured on a club arc (calm intro, build with a riser and a snare roll, drop,
-  breakdown) mastered like a released record, before this change:
+  fixed lines. Measured before this change on a club arc (calm intro, build with a riser and a snare
+  roll, drop, breakdown) mastered like a released record. That first version of the arc's build ended
+  as loud as its drop; the test arc's build now ends about 3 dB under it, as a released record's does.
 
   | Input | Top tier reached | D11 drop hit | Drop section ends | Other |
   |---|---|---|---|---|
@@ -1921,7 +1922,8 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
 - **What changed:**
   - *The meter* (`services/audio/energy_reference.py`, `GainFreeEnergy`, numpy only). The analyser
     runs it on every block after the beat analysis, from values it already has, so nothing is
-    buffered and the beat path waits for nothing (measured 0.14 ms a block, 0.43 ms at most).
+    buffered and the beat path waits for nothing (measured about 0.1 ms a block, 0.63 ms at most
+    while level steps are being weighed).
     - The **reference** is the 90th percentile of a 45 s window of short-term loudness: the loud
       part of the recent track. It follows that with a 1.5 s attack and a 6 s release.
     - Until the track has been heard louder than it started (the window's 90th over 20th
@@ -1975,8 +1977,10 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
       are tuned on the build/drop contrast they give, and they keep a room tone dark.
     - The decision engine's automatic drop strobe plays the legacy strobe sequence only.
       `trigger_drop_strobe` is the operator's Drop, which also holds the autopilot in a drop section
-      for 8 s. From the decision engine that put a drop on its own guess, past the section detector:
-      at 0 dB only, since its build test compares raw differences against absolute steps.
+      for 8 s. From the decision engine that put a drop on its own guess, past the section detector,
+      and only at some gains (measured: 0, -6 and -12 dB, not -18), since its build test compares raw
+      differences against absolute steps. This applies to every source: at full level the drop look
+      now ends with the detector's drop rather than being held for 8 s.
   - *Section detector:* it keeps the raw level (it measures every feature against its own centre, so
     a steady gain does not move it). A step in the gain does move it, and a fader move is recognised a
     second late. So the engine keeps a 1.6 s tape of detector snapshots and inputs. On a fader move it
@@ -1999,11 +2003,14 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     - `level_jump`, `drops_vetoed` and `music`.
 
     No controls were added.
-- **Measured after** (the same arc at 0, -6, -12 and -18 dB, and with fader moves in it):
+- **Measured after** (the final code; the same arc at 0, -6, -12 and -18 dB, and with fader moves
+  in it):
   - every gain gives the same tier energy (to 0.02), the same sections, tiers, restraint and D5 looks
-    (boundaries within the clock's lock jitter, under 0.1 s), and the D11 drop hit 10 ms after the
-    true downbeat;
-  - the reference follows the fader dB for dB (-16.2, -22.2, -28.2, -34.2 dBFS);
+    (boundaries within 1 s; in practice within the clock's lock jitter), and one D11 drop hit within
+    a quarter beat of the true downbeat (30.33 s against 30.32 s);
+  - the reference follows the fader dB for dB (-10.0, -16.0, -22.0, -28.0 dBFS);
+  - D11's *accents* still differ with the gain (2, 11, 27, 27): they are granted through the flash
+    ledger, which watches the rendered levels, and those stay raw;
   - the intro is calm, the build reaches high, the drop holds high with the strobe reserve open, and
     the breakdown comes back to calm;
   - fader moves of +18, -12 and +12 dB inside the arc read as +18.0, -12.4 and +11.4 and move no
@@ -2037,9 +2044,20 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     it reads as the music getting louder or quieter until the window follows.
   - **A recognised fader move takes a second.** The tiers hold through it, but for that second D11's
     onsets see the jump (perhaps an accent). For 4 s after it no drop is named.
-  - **The rig's brightness still follows the input level.** The decisions are gain free; the levels
-    they are rendered at (the look, D5's envelope) are raw, as the drop-landing contracts and the dark
-    room-tone floor need. A -18 dB send makes the same choices, dimmer.
+  - **The rig's brightness still follows the input level (the biggest limit).** The decisions are
+    gain free; the levels they are rendered at (the look, D5's envelope) are raw, as the drop-landing
+    contracts and the dark room-tone floor need. A -18 dB send makes the same choices, much dimmer,
+    and D11's accents (granted against those levels) come out differently. Making the levels gain free
+    too means retuning the drop-landing contracts in `tests/musical`.
+  - **A drop with almost no build** (one or two bars after a long intro) is named by no one at any
+    gain: the section detector wants a rise and D11 a build to watch. The level-jump veto is not
+    involved (measured: none vetoed); not compared with the code before #61.
+  - **A hot feed clips the detector's input.** The section detector still reads `min(1, rms x 2)`,
+    so on a master near full scale a boundary can land a second or two off its place at -18 dB
+    (measured: one chorus boundary 1.7 s apart on a 2-bar-build variant of the arc).
+  - **A steady noise over the floor** (a hum, an open mic) is capped at calm once it has had no
+    onset for 4 s, so it picks calm looks and never opens the strobe reserve; it is still "music", so
+    the idle look does not take over until it stops.
   - **The noise floor (-48 dBFS) is absolute.** On a send where the loud part of the track sits
     about 20 dB under full scale, passages about 28 dB under that loud part read as no music.
   - **Still raw:**
@@ -2060,7 +2078,7 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - the four-gain sweep: sections, tiers, D5 looks, tier energy, the reference, the drop hit and the
     top tiers;
   - the calm intro at 0 dB, the breakdown, and effects black on the wire;
-  - silence and noise at the floor;
+  - silence and noise at the floor, and a steady noise 8 dB over it;
   - cuts between records;
   - fader moves on the same music, and the music never taken for one;
   - the meter alone: exact scale invariance, zero under the floor, release on silence, and the status.

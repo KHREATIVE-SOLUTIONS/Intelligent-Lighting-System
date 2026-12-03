@@ -244,6 +244,20 @@ def test_silence_and_noise_at_the_floor_are_no_music():
     assert max(trace.show_energy) < 0.02  # under the engine's silence line
 
 
+def test_a_steady_noise_over_the_floor_never_escalates():
+    """A hum or an open mic 8 dB over the floor is measured against itself and
+    reads bright, but it has no onsets: it stays calm, opens no strobe reserve
+    and is never hit."""
+    floor = GainFreeEnergy.NOISE_FLOOR_DBFS
+    track = SA.SyntheticTrack(name="steady_noise", samples=_noise(60.0, floor + 8.0, 3),
+                              sample_rate=SA.SAMPLE_RATE, bpm=0.0, beat_samples=())
+    trace = _play(track)
+    assert sum(trace.hits.values()) == 0, trace.hits
+    assert set(trace.tier) == {"calm"}, _changes(trace, trace.tier)
+    assert not any(trace.strobe_open)
+    assert all(d is None or d[1] == "calm" for d in trace.d5), set(trace.d5)
+
+
 # ---------------------------------------------------------------------------
 # Track changes
 # ---------------------------------------------------------------------------
