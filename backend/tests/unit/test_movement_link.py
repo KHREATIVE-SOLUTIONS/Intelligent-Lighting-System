@@ -265,6 +265,10 @@ def _auto_build_then_drop(monkeypatch, link):
             if i == switch:
                 look["name"] = "columns_tilt_unison"
                 engine._force_section("drop", 1e9)
+            # Backlog #65: a flat hand-driven level never locks the beat clock
+            # since #59 (no comb peak), and D5 engages only on a locked clock.
+            # Hold the lock, as a playing show has it (test_dimmer_auto._play).
+            engine._clock_locked = True
             engine.update_audio(energy=0.7, bass=0.6, mid=0.3, high=0.2, is_beat=(i % 28 == 0),
                                 beat_number=i // 28, bpm=128.0)
             engine.update(delta_time=DT)

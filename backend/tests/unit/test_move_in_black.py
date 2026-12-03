@@ -265,6 +265,11 @@ def test_what_d10_adds_to_a_200_head_frame_stays_under_50_ms(monkeypatch):
             if i == 180:
                 look["name"] = "fan_tilt_ripple"
                 engine._force_section("chorus", 1e9)
+            # Backlog #65: a flat hand-driven level never locks the beat clock
+            # since #59 (no comb peak), and unlocked the change governor moves
+            # every two bars, re-holding the heads in black. Hold the lock, as
+            # a playing show has it (test_dimmer_auto._play does the same).
+            engine._clock_locked = True
             engine.update_audio(energy=0.6, bass=0.5, is_beat=(i % 28 == 0), beat_number=i // 28, bpm=128.0)
             added["t"] = 0.0
             engine.update(delta_time=DT)
