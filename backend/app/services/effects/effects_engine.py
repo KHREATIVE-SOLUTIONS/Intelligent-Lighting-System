@@ -377,9 +377,11 @@ _DROP_DIP_RECOVER_BARS = 1.0
 # #59: on a feed with no periodic onsets the old beat clock locked anyway, and
 # the build then flashed on every beat. The release is now paced by the look.
 # The rig may rise no faster than the look's own steepest recent rise (or than
-# the plain one-bar fade would on a still look). Given back fastest where the
-# look is flat or falling, never faster than this multiple of the one-bar fade:
-_DROP_DIP_RELEASE_MAX_RATE = 1.5
+# the plain one-bar fade would on a still look). Pacing may only slow the fade,
+# never speed it: the whole dip takes at least the one-bar fade to come back,
+# which is always longer than a beat, so a release can never read as a snap.
+# (1.5 was tried and gave the musical build's dip back in 0.72 s.)
+_DROP_DIP_RELEASE_MAX_RATE = 1.0
 # Share of the look's steepest rise kept in hand, because the release is decided
 # before this frame's look is rendered and works from last frame's slope.
 _DROP_DIP_RELEASE_MARGIN = 0.05
