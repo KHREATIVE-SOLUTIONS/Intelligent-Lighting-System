@@ -1936,41 +1936,62 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     - `tier_energy` (0..1) = 0.75 x min(1, 0.85 x level / reference) + 0.25 x cues. The cues are
       gain-free: onset density (blocks 3 dB over the short-term level) and brightness (the spectral
       centroid, 2 to 5 kHz). The analyser's flux sits at 1.0 on mastered music and was left out.
-    - **The noise floor is the one absolute number.** Below -55 dBFS (room tone is about -60)
-      nothing is music: `tier_energy` and the relative level are exactly 0, nothing enters the
-      window, and the reference is never pulled down to amplify the floor.
+    - **The noise floor is the one absolute number.** Under -48 dBFS nothing is music; music starts
+      3 dB above it, so a noise sitting on the floor never flickers in. Then `tier_energy` and the
+      relative level are exactly 0, nothing enters the window, and the reference is never pulled down
+      to amplify the floor. Over the floor the reading is not scaled, so a quiet send reads exactly as
+      a loud one.
+    - **Two relative levels.** The tiers read the short-term level against the reference.
+      `energy_relative` is each block's own level against it: the gain-free twin of the raw block
+      energy, kick transients included.
     - **A fader move** (same music, only the gain changed) scales every frequency alike: the level
       steps and the spectrum's shape does not. Each block weighs the split one second back, the
       second before against the second after. It is a fader move if:
       - the step is at least 6 dB and happens at the split, not as a crescendo;
       - the second half still holds it, with no decay slope (a dying chord is the same timbre getting
         quieter);
-      - the median shape (log centroid and band shares) matches.
+      - the median block shape (log centroid and band shares) matches. Medians, because a kick in one
+        window and not the other dominates any average on sparse material.
 
-      The reference moves by the step, so no tier moves, and the tier reading holds while a step is
-      undecided. A drop or a breakdown changes the shape (the riser leaves, the kick and the bass
-      arrive) and is never taken for a fader move.
+      The reference moves by the step, so no tier moves. A possible step is latched from its edge,
+      and the tiers hold the reading from before it. A drop or a breakdown changes the shape (the
+      riser leaves, the kick and the bass arrive), so it is let go within three blocks and never taken
+      for a fader move.
   - *Transport:* the analyser publishes `tier_energy`, `energy_relative`, `energy_reference_db`,
     `energy_gain_offset_db`, `level_jump` and `music_present` with the frequency data. `update_audio`
     takes them as optional arguments. `main.py`, the websocket and the musical harness pass them; the
     demo (authored levels, not a microphone) and hand-driven tests do not, and keep the raw level.
   - *Engine:*
-    - `show_energy()` feeds the tiers: D5, D12's energy tier and the restraint budget.
-    - `gain_free_level()` (0.7 x the relative level, a full-level feed's raw scale) feeds the
-      consumers that compare levels: D11's onsets and drop confirmation, the drop anticipation, the
-      accent governor, the decision engine and the look's own levels. Their constants were tuned on a
-      full-level feed, so they keep their meaning.
+    - `show_energy()` feeds the tier picks: D5's look choice, D12's energy tier and the restraint
+      budget.
+    - `gain_free_level()` (0.25 x the block's relative level) feeds the consumers that compare
+      levels: D11's onsets and drop confirmation, the drop anticipation, the accent governor and the
+      decision engine. 0.25 is where the loud part of the reference renders their constants were
+      tuned on reads raw (`tests/musical`, drops about 0.2 to 0.25), so every gain gets their tuned
+      0 dB behaviour.
     - "Is music playing" is the meter's noise floor.
+    - **The rig's levels stay raw:** the look's own levels, and D5's level envelope (its picks are
+      gain free; `render(..., level_energy=)` scales on the raw level). The drop-landing contracts
+      are tuned on the build/drop contrast they give, and they keep a room tone dark.
+    - The decision engine's automatic drop strobe plays the legacy strobe sequence only.
+      `trigger_drop_strobe` is the operator's Drop, which also holds the autopilot in a drop section
+      for 8 s. From the decision engine that put a drop on its own guess, past the section detector:
+      at 0 dB only, since its build test compares raw differences against absolute steps.
   - *Section detector:* it keeps the raw level (it measures every feature against its own centre, so
-    a steady gain does not move it), less any fader move the meter recognised. A fader move is
-    recognised a second late, so the engine keeps a 1.6 s tape of detector snapshots and inputs. On a
-    new fader offset it puts the detector back to before the move and replays the frames since at the
-    corrected gain.
+    a steady gain does not move it). A step in the gain does move it, and a fader move is recognised a
+    second late. So the engine keeps a 1.6 s tape of detector snapshots and inputs. On a fader move it
+    puts the detector back to before the move, rescales its level history to the new gain, and replays
+    the frames since: as if the music had always been at that gain. No offset is kept, so a cut to
+    another record mistaken for a fader move costs the detector only the old record's level.
   - *A level jump is no drop.* A drop the detector names while the level is jumping is shown as a
     chorus until the detector leaves it, so D11's drop hit and the drop strobe window stay quiet.
-    Jumping means: a step not yet decided, 4 s after a fader move, or 12 dB over the track's reference
-    (a much louder record cut in). A real drop reads about +4 dB over a reference its own build has
-    raised.
+    Jumping means any of:
+    - a latched step whose blocks so far look like a fader move;
+    - the 4 s after a fader move;
+    - the short-term level 12 dB over the track's reference (a much louder record cut in).
+
+    A real drop reads about +4 dB over a reference its own build has raised, and its shape differs
+    from the build's at once.
   - *Status* (read only, for the meter): `GET /api/effects/group-dimmer/busking` carries `energy`:
     - `source` ("track" or "input level") and `tier_energy`;
     - `raw_energy` and `relative`;
@@ -1995,8 +2016,8 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
      Effect card open, and watch `energy` in `GET /api/effects/group-dimmer/busking`. Then turn the
      input down by about 18 dB (the Windows recording level, or the booth send) and play it again: the
      same tier line, the same looks and the same drop hit, with `reference_db` about 18 lower.
-  3. Move the input level up or down in the middle of a verse. The tier does not move, and
-     `gain_offset_db` follows the move about a second later.
+  3. Move the input level up or down in the middle of a verse. The tier does not move,
+     `gain_offset_db` follows the move about a second later, and nothing is hit as a drop.
   4. Stop the music: `music` goes false within a quarter of a second, and nothing is hit or strobed.
 - **Known limits:**
   - **A track whose first sound is its loudest part** reads 8 dB under its own reference (mid, not
@@ -2007,24 +2028,34 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     headroom, so it reads calm. One longer than about 20 s then drifts towards mid as the headroom
     fades.
   - **Some changes are taken for fader moves:**
-    - a record cut in with no gap, at a different level but the same spectral shape;
+    - a record cut in with no gap, at a different level but the same spectral shape (measured: two
+      synthetic pad-and-bass records, dense into an intro);
     - a sudden same-timbre step in the music itself.
 
-    Either way the tier does not move. A slow fade (under 6 dB within 0.15 s) is not taken for a fader
-    move: it reads as the music getting louder or quieter until the window follows.
-  - **A recognised fader move takes a second.** The tiers hold through it, but for that second the
-    look's levels and D11's onsets see the jump (a brightness bump, perhaps an accent). For 4 s after
-    it no drop is named.
-  - **The noise floor (-55 dBFS) is absolute.** A send whose quiet passages sit more than about 40 dB
-    under a full-scale master reads them as no music.
+    Either way the tier does not move, and the new record reads at the old one's tier until its own
+    contrast moves the window. A slow fade (under 6 dB within 0.15 s) is not taken for a fader move:
+    it reads as the music getting louder or quieter until the window follows.
+  - **A recognised fader move takes a second.** The tiers hold through it, but for that second D11's
+    onsets see the jump (perhaps an accent). For 4 s after it no drop is named.
+  - **The rig's brightness still follows the input level.** The decisions are gain free; the levels
+    they are rendered at (the look, D5's envelope) are raw, as the drop-landing contracts and the dark
+    room-tone floor need. A -18 dB send makes the same choices, dimmer.
+  - **The noise floor (-48 dBFS) is absolute.** On a send where the loud part of the track sits
+    about 20 dB under full scale, passages about 28 dB under that loud part read as no music.
   - **Still raw:**
     - the analyser's beat gates (`BEAT_RMS_GATE`, -52 dBFS);
     - the beat clock's comb, which is scale free;
-    - the section detector, less fader moves;
+    - the section detector, apart from the fader replay;
     - the analyser's own `normalized_energy`, unchanged.
   - **Synthetic material only.** Validated on numpy-made audio, not yet on recorded club sets.
-- **Older tests that changed:** none. Hand-driven engine tests pass no gain-free values and run exactly
-  as before. The musical harness (`tests/musical/metrics.py`) passes them, as `main.py` does.
+- **Older tests that changed:**
+  - `tests/integration/test_api_busking_parity.py`: the busking status's exact key set gains `energy`
+    (as D12b added `palettes`), with what that block reads when no analyser feeds the engine.
+  - Hand-driven engine tests pass no gain-free values and run exactly as before. The musical harness
+    (`tests/musical/metrics.py`) passes them, as `main.py` does, and its contracts all hold.
+  - `tests/unit/test_drop_anticipation.py::test_a_prediction_that_never_confirms_returns_the_rig_to_the_build_level`
+    failed before #61 (0.00523 against 0.00471) and fails the same way after; it is not part of this
+    change.
 - **Tests:** `backend/tests/test_energy_gain_free.py`:
   - the four-gain sweep: sections, tiers, D5 looks, tier energy, the reference, the drop hit and the
     top tiers;
