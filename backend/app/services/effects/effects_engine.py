@@ -371,6 +371,24 @@ _DROP_DIP_MIN_CONFIDENCE = 0.50
 # Confirmation that never comes gives the build its level back over a bar, which
 # is a fade rather than a snap.
 _DROP_DIP_RECOVER_BARS = 1.0
+# Backlog #62: a fixed-rate fade still stacks on the look's own motion. On a
+# smoothly pulsing build the release adds `level * rate` to every rising frame,
+# so the recovery became the biggest jump the rig made. That was hidden until
+# #59: on a feed with no periodic onsets the old beat clock locked anyway, and
+# the build then flashed on every beat. The release is now paced by the look.
+# The rig may rise no faster than the look's own steepest recent rise (or than
+# the plain one-bar fade would on a still look). Given back fastest where the
+# look is flat or falling, never faster than this multiple of the one-bar fade:
+_DROP_DIP_RELEASE_MAX_RATE = 1.5
+# Share of the look's steepest rise kept in hand, because the release is decided
+# before this frame's look is rendered and works from last frame's slope.
+_DROP_DIP_RELEASE_MARGIN = 0.05
+# How long the look's steepest rise is remembered: about a phrase at 128 BPM.
+# A flash many bars ago does not license a jump now.
+_DROP_DIP_RISE_MEMORY_S = 8.0
+# Termination: a look that only rises (a swell) leaves the paced release almost
+# no room. After this many bars of releasing, the plain fade is the floor.
+_DROP_DIP_RELEASE_TIMEOUT_BARS = 2.0
 # The dip may not deepen faster than its own approach ramp - full depth over the
 # two beats of lead. Without a bound in this direction any discontinuity in the
 # projected instant, or confidence crossing the arming threshold, steps the whole
@@ -876,6 +894,13 @@ class EffectsEngine:
         self._drop_energy_ref: float = 0.0
         self._drop_hit_until: float = -999.0
         self._drop_bed_mix: float = 0.0
+        # #62: the look under the dip, observed at the end of every rebuild frame
+        # (`_drop_dip_observe_rig`), so the release can be paced by its motion.
+        self._drop_look_level: Optional[float] = None
+        self._drop_look_step: float = 0.0
+        self._drop_look_step_prev: float = 0.0
+        self._drop_look_rise: float = 0.0
+        self._drop_dip_release_s: float = 0.0
 
         # Pro lighting integration enabled flag
         self._pro_lighting_enabled = False
@@ -1387,9 +1412,86 @@ class EffectsEngine:
         if target >= self._drop_dip:
             onset = _DROP_DIP_DEPTH / max(0.05, _DROP_DIP_ONSET_LEAD_BEATS * bar_s * 0.25)
             self._drop_dip = min(target, self._drop_dip + onset * dt)
+            self._drop_dip_release_s = 0.0
         else:
             recover = _DROP_DIP_DEPTH / max(0.5, _DROP_DIP_RECOVER_BARS * bar_s)
-            self._drop_dip = max(target, self._drop_dip - recover * dt)
+            self._drop_dip_release_s += dt
+            give_back = self._drop_dip_release(recover * dt, bar_s)
+            self._drop_dip = max(target, self._drop_dip - give_back)
+            if self._drop_dip <= 0.0:
+                self._drop_dip = 0.0
+                self._drop_dip_release_s = 0.0
+
+    def _drop_dip_release(self, fade: float, bar_s: float) -> float:
+        """How much dip to give back this frame (#62).
+
+        The rig under the dip is `look * (1 - dip)`, so one frame of it rises by
+        `step * (1 - dip) + look * give_back`. On the look's own rising edge the
+        two add, and a plain fixed-rate fade made the recovery the steepest rise
+        the rig had. Here the give-back is sized so the sum stays under the
+        look's steepest recent rise. That is the look's own motion, so the
+        recovery hides inside it. It is given back fastest where the look is
+        flat or falling. On a still look the plain one-bar fade (`fade`) is the
+        allowance, which is the behaviour before #62.
+
+        The release is decided before this frame's look is rendered, so the
+        look's step is projected from the last two, with their difference as
+        a guard band.
+        """
+        dip = max(0.0, min(1.0, float(self._drop_dip)))
+        cap = fade * _DROP_DIP_RELEASE_MAX_RATE
+        look = self._drop_look_level
+        if look is None or not math.isfinite(look):
+            return fade
+        if self._drop_dip_release_s >= _DROP_DIP_RELEASE_TIMEOUT_BARS * bar_s:
+            floor = fade
+        else:
+            floor = 0.0
+        step, prev = self._drop_look_step, self._drop_look_step_prev
+        bend = abs(step - prev)
+        rising = max(0.0, max(step, 2.0 * step - prev) + bend)
+        look_next = max(0.0, look) + rising
+        if look_next <= 1e-3:
+            # Nothing lit under the dip: giving it back moves no light.
+            return cap
+        allowance = max(self._drop_look_rise * (1.0 - _DROP_DIP_RELEASE_MARGIN),
+                        look_next * fade)
+        room = allowance - rising * (1.0 - dip)
+        give_back = room / look_next
+        return max(floor, min(cap, max(0.0, give_back)))
+
+    def _drop_dip_observe_rig(self, delta_time: float) -> None:
+        """Note the look under the dip at the end of a rebuild frame (#62).
+
+        The rig's mean level divided by the dip's factor is the look as it
+        would have rendered undipped. Fixtures the dip does not reach (operator-
+        owned ones) make that an over-estimate; that only slows the release.
+        Never raises: a missed observation leaves the plain fade in charge.
+        """
+        try:
+            fixtures = self.fixtures.get_fixtures_in_group("all")
+            if not fixtures:
+                self._drop_look_level = None
+                return
+            rig = sum(float(getattr(f, "dimmer", 0.0) or 0.0) for f in fixtures) / len(fixtures)
+            factor = 1.0 - max(0.0, min(1.0, float(self._drop_dip)))
+            if not math.isfinite(rig) or factor <= 0.05:
+                self._drop_look_level = None
+                return
+            look = rig / factor
+            dt = float(delta_time) if delta_time and 0.0 < float(delta_time) <= 0.25 else 1.0 / 60.0
+            memory = self._drop_look_rise * math.exp(-dt / _DROP_DIP_RISE_MEMORY_S)
+            if self._drop_look_level is None:
+                self._drop_look_step = self._drop_look_step_prev = 0.0
+                self._drop_look_rise = memory
+            else:
+                step = look - self._drop_look_level
+                self._drop_look_step_prev = self._drop_look_step
+                self._drop_look_step = step
+                self._drop_look_rise = max(memory, step)
+            self._drop_look_level = look
+        except Exception:
+            self._drop_look_level = None
 
     def _drop_sustains(self) -> bool:
         """Is the audio still behaving like the drop this path committed to?
@@ -1435,6 +1537,7 @@ class EffectsEngine:
     def _reset_drop_anticipation(self):
         """Forget the candidate; a new song is a new grid."""
         self._drop_dip = 0.0
+        self._drop_dip_release_s = 0.0
         self._drop_armed = False
         self._drop_confirm_gate = 1.0
         self._drop_confirm_energy_gate = 1.0
@@ -5113,6 +5216,8 @@ class EffectsEngine:
             self._apply_ambient_hold(delta_time)
             self._apply_idle_look(delta_time)
             self._apply_group_dimmers(auto_allowed=True)
+            # #62: the frame's final intensity, so the dip's release can follow the look.
+            self._drop_dip_observe_rig(delta_time)
             # D10: last, on the frame's final intensity: heads waiting for a
             # dark moment move now if they are dark. Positions and colours only.
             self._apply_move_in_black()
