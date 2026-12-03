@@ -2286,6 +2286,134 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - an effect step's off fixture is exactly 0.0, and DMX 0 on the wire;
   - no added latency, at the meter and on the drop's landing.
 
+## Loud drops stay bright (task #64: a club master's drop is not dimmer than before #63)
+
+- **Symptom:** after #63 a loud, heavily mastered record at the normal (0 dB) input level rendered
+  its drop much dimmer than before: the club arc's drop 0.18 rig mean against 0.43. At LIV the
+  rig did not seem to respond to the music.
+- **Root cause:** #63 renders every record's loud part at `NOMINAL_REF_DBFS` (-18.4 dBFS), where the
+  reference renders' loud part settles. Those renders peak at 0.35 (-9 dBFS) by the harness's
+  convention. A released record peaks near full scale, so its loud part sits about 11 dB hotter
+  (the arc: -7.3 dBFS), and #63 took those 11 dB off. Every record's drop came out at the same
+  brightness, the brightness of a quiet-peaking reference render.
+- **Measured before** (`.venv` scratch run: each record played twice, so the second pass has a
+  learned send; rig mean / level per section; "pre-#63" is the raw level put back in place of
+  `level_energy()`, the substitution #63's latency test uses):
+
+  | record (peaks; peak-to-loudness) | section | pre-#63 0 dB | #63 0 dB | #63 -18 dB |
+  |---|---|---|---|---|
+  | club arc (-0.45 dBFS; 6.96 dB) | drop, pass 1 | 0.421 | 0.242 | 0.139 |
+  | | drop, pass 2 | 0.437 | **0.184** | 0.178 |
+  | | build, pass 2 | 0.173 | 0.052 | 0.051 |
+  | | intro, pass 2 | 0.046 | 0.013 | 0.013 |
+  | arc limited harder (drive 8; 3.97 dB) | drop, pass 2 | 0.489 | 0.198 | 0.198 |
+  | arc unlimited (drive 0; 15.2 dB) | drop, pass 2 | 0.194 | 0.170 | 0.039 * |
+  | drop-contract track (-9.1 dBFS; 9.37 dB) | drop, pass 1 | 0.206 | 0.208 | 0.058 * |
+
+  \* Never learned at -18 dB: its quiet sections fall under the -48 dBFS floor (a #63 limit).
+
+- **The fix, part 1: brightness from the mastering, not the input level**
+  (`energy_reference.GainFreeEnergy`):
+  - **`plr_db`**, how hard the record is mastered: the loud part's peaks over its loudness (the
+    90th percentile of each 0.25 s slot's highest block peak, over the window's loud level). A
+    ratio of the track to itself, so no fader moves it (identical to 0.01 dB at 0 and -18 dB).
+    Measured while trusted: club arc 6.8 to 7.0, harder master 3.95, the drop-contract track 9.17
+    to 9.3, click and drum renders 9.4 to 12, the unlimited arc 10.5 to 16. The analyser passes
+    each block's peak (`update(..., peak=)`, one `max(abs)` on the block it already has).
+  - **`peak_send_db`**: where the loud part's peaks sit, learned like the send (#63's learner,
+    trust and hold, shifted by a recognised fader step, held through silence and releases). Its
+    last dB converges on 4 s, not #63's 10 s: a master's peaks do not climb through a drop the
+    way a loudness reference does. With 10 s a send learned from below was still 0.13 dB off at
+    the end of the arc. That last dB brightens only while the window holds the record's loud
+    part (see the gate), so a build's lower peaks cannot brighten its drop.
+  - **`master_weight`** (0..1): 0 at a reading of 8.75 dB and over, 1 at 7.5 and under. It moves
+    only while the send is trusted and the window holds the record's loud part: the gate opens
+    with the reference within 1 dB of the learned send and shuts 3 dB under, linear between, and
+    otherwise the weight holds (intros, builds, breakdowns, silence, track changes). Two rejected
+    first tries, measured:
+    - gating on the moment's own level: the arc's build climbs to within 3 dB of its drop and
+      reads 9 to 11 dB (the drop has left the 45 s window), so the weight fell to 0.45 and the
+      late build went 6 dB dim;
+    - a hard gate: at sends 0.07 dB apart (#63's residual) it flipped a block apart, a 0.11 dB
+      difference between gains.
+  - **The correction** is #63's, blended by the weight towards "the loud part's peaks at full
+    scale" (`NOMINAL_PEAK_DBFS - peak_send_db`). For a released record at the normal level that is
+    exactly how it rendered before #63. At weight 0 it is #63's to the bit: the drop-contract
+    track never reads under 9.17 while trusted, so its renders and the dynamic-range xfail
+    (0.4705 p95-p5 on that track's first pass, unchanged) do not move.
+- **The fix, part 2: the section detector gets the raw level unclipped**
+  (`schemas.audio.engine_energy(..., clip=False)`, passed by main.py, the websocket and the
+  musical harness as `update_audio(detector_energy=)`; the detector and its fader tape read it;
+  audio loss settles it like the rest):
+  - With the arc bright again, #63's per-fixture check failed in the second build: one mover's
+    section mean differed by 0.040 at -6 dB, against 0.02, while the level agreed to 0.0004.
+  - The section detector disagreed: 0 dB called the late build "buildup" from 103.3 s, every
+    quieter gain still "verse". -6, -12 and -18 dB agreed frame for frame; only 0 dB differed.
+  - The detector measures against its own running centre and spread, so it is gain free except
+    where its input clips, and `min(1, 2 x rms)` clipped 23% of the arc's drop at 0 dB (none at
+    -6). With the clip removed, 0 and -6 dB agree on all 1,020 frames. The reference renders
+    never reach 1.0, so their decisions cannot move. It was there under #63 too, hidden by a
+    0.05 build.
+- **Measured after** (same run, committed code):
+
+  | record | section | pre-#63 0 dB | #64 0 dB | #64 -18 dB |
+  |---|---|---|---|---|
+  | club arc | drop, pass 1 | 0.421 | **0.420** | 0.257 |
+  | | drop, pass 2 | 0.429 | **0.437** | **0.437** |
+  | | build, pass 2 | 0.169 | 0.178 | 0.178 |
+  | | intro, pass 2 | 0.046 | 0.048 | 0.048 |
+  | | breakdown, pass 2 | 0.094 | 0.099 | 0.099 |
+  | arc limited harder | drop, pass 2 | 0.495 | 0.498 | 0.492 |
+  | arc unlimited | drop, pass 2 | 0.194 | 0.170 (as #63) | 0.039 (as #63) |
+  | drop-contract track | drop, pass 1 | 0.206 | 0.208 (as #63) | 0.058 (as #63) |
+  | sparse trio, dense loud | whole | 0.018, 0.130 | 0.018, 0.130 (as #63) | |
+
+  The pre-#63 arc's second drop reads 0.429 here against 0.437 in the before table: the
+  detector's unclipped input applies on that path too.
+- **Known limits:**
+  - **The mapping is fitted to the harness, not a law.** The reference renders peak at -9 dBFS
+    and read 9.2 to 12 dB, so the weight has to be 0 there. The club arc reads 6.9, so the
+    dead zone between 7.5 and 8.75 dB is narrow. A real record on the ramp gets a part lift
+    (the synthetic DJ mix reads 8.0 to 8.5: weight 0.2 to 0.6, about 2 to 6 dB, peaking at
+    -9 dBFS). Weights on the ramp follow the reading continuously, so gains agree as closely as
+    the readings do, but this is not tested.
+  - **A record mastered with peaks far under full scale and read as a loud master** is lifted by
+    that distance. The song and dense renders (7.4 dB, peaks at -9 dBFS) would get about +9 dB
+    once learned. The dense render is never trusted inside its 24 s, and no musical test changed.
+  - **The weight holds across records**, like the send. A dynamic record straight after a loud
+    master starts on the loud master's rendering: measured at most 1.58 dB over the brighter of
+    #63 and pre-#63, for about 15 s, until its own loud part is heard. A quiet trio after the arc
+    renders at its pre-#63 level (0.03) until it is trusted, 11 dB over what #63 gave it.
+  - **The first drop on a new send** still moves while the send is learned (#63's limit). At -18 dB
+    the arc's first drop is 0.257, against 0.420 at 0 dB, and from the second pass on every gain
+    renders the same.
+  - **Inside a drop** the correction can drift 0.11 dB over its steady value while the window
+    still mixes in the build's peaks (inside #63's +0.25 dB bound for this property).
+  - **A hot feed that clips the input** clips the peaks, reads lower, and is lifted more. Not
+    measured. **Synthetic material only.**
+- **How to try it:**
+  1. `cd backend` and `venv\Scripts\python.exe -m pytest tests/test_loud_drop_brightness.py -q`
+     (about 2 minutes, synthetic audio only).
+  2. Live: play a loud club record (a released master) at the normal level with the Group Dimmer
+     Effect card open. Once the drop has played for a few seconds, `energy.level_energy` in
+     `GET /api/effects/group-dimmer/busking` sits near the raw level, not about 11 dB under it,
+     and the drop is as bright as it was before #63. The meter's own reading (`plr_db` about 6 to
+     8, `master_weight` near 1, `peak_send_db`, `send_correction_db` near 0) is in the analyser's
+     `show_energy.status()`; no endpoint shows it yet.
+  3. Turn the input down 18 dB and play it again: after the send is learned the drop comes back
+     to the same brightness.
+  4. Play a quiet or dynamic record: `master_weight` falls to 0 once its loud part has been heard,
+     and it renders as #63 does.
+- **Older tests:** none changed. The two strict xfails (the drop track's dynamic range, the
+  sparse track's contrast) still xfail.
+- **Tests:** `backend/tests/test_loud_drop_brightness.py` (look seed 64): the drop within 10% of
+  pre-#63 at 0 dB (two masters) and at -18 dB once learned; no section past its old level, and
+  contrast kept; the reading and weight the same at 0 and -18 dB; a dynamic record (ridden so it
+  is learned even at -18 dB), the drop-contract track and a quiet trio exactly on #63; a dynamic
+  record after a loud master handed back to #63; silence dark with the weight held; a real
+  quiet-to-loud change; a build cannot brighten its drop; off is 0.0; no added latency at the
+  meter or on the landing.
+
 ## How to try it
 
 **D12c gobo slot tables:** the demo rigs carry no fixture profiles, so use a database rig.
