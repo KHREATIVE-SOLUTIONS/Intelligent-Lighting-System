@@ -2261,6 +2261,22 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     put it back at 0.4471.
   - An earlier note here said it already XPASSed before #63 (0.478). That was measured through a
     different engine setup from the test's `run_cached`, and was wrong.
+- **A flaky acceptance test, and why** (found in the wide `-k` run):
+  - **The symptom.** `test_a_drop_after_the_breakdown_still_raises_brightness_at_every_gain` passed
+    with the file alone and failed in the wide run, at -6 dB: drop 0.09473 against 0.10503.
+  - **Not a leak, and not test order.** Three plays of the same input in one process gave 0.10503,
+    0.09473 and 0.10503. Every dimmer differed from the first frame, while the meter (the level, the
+    send, every status field) was identical to the bit.
+  - **The cause.** The look library picks its looks at random (a night should not open the same way
+    every time). It seeds from OS entropy unless the engine has `look_seed`, and the musical
+    harness's `build_venue_engine()` gives none. So each of the four gains drew its own first look,
+    and the frame-by-frame comparison held only when the draws happened to agree.
+  - **The fix.** The #63 file builds its engines with `look_seed` (63), as the unit tests that compare
+    renders already do. No assertion or tolerance changed, and the app is unchanged: an unseeded
+    chooser is the intended product. The harness default stays unseeded, so no other musical test
+    sees different looks.
+  - **Checked.** Plays are now identical to the bit; the file passes under seeds 1, 7 and 2024 as
+    well, alone, and after `tests/test_energy_gain_free.py` (the wide order).
 - **Tests:** `backend/tests/test_gain_free_brightness.py`:
   - the input is quieter dB for dB, and the send is learned exactly the fader's step apart;
   - the same level and the same per-fixture intensities at every gain, section by section;
