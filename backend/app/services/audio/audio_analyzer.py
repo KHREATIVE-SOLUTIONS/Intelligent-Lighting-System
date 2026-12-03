@@ -425,6 +425,8 @@ class AudioAnalyzer:
         frequency_result["energy_reference_db"] = (
             round(float(show.reference_db), 2) if show.reference_db is not None else None)
         frequency_result["music_present"] = bool(show.music)
+        # Backlog #63: the level the rig renders at, corrected to the nominal send.
+        frequency_result["level_energy"] = round(min(1.0, max(0.0, float(show.level_energy))), 6)
 
     async def _run_ml_pipeline(
         self, audio_data: np.ndarray, beat_result: Dict, frequency_result: Dict

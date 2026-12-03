@@ -23,6 +23,11 @@ What it publishes, per analysis block:
 - `reference_db`: the reference, dBFS, for the read-only meter;
   `gain_offset_db`, the fader moves recognised; `level_jump`, whether the level
   is jumping rather than the music moving (the engine names no drop then).
+- `level_energy` (backlog #63): what the rig's levels scale on. The raw level
+  (`RAW_SCALE` x rms) as it would arrive at the send the look was tuned on
+  (`NOMINAL_REF_DBFS`), the send being learned from the reference and kept
+  across records; exactly the raw level until the send is known. See
+  NOMINAL_REF_DBFS.
 
 The reference
 -------------
@@ -190,6 +195,39 @@ class GainFreeEnergy:
     ONSETLESS_S = 4.0
     ONSETLESS_CAP = 0.30
 
+    # -- brightness (backlog #63) ------------------------------------------------
+    # `level_energy` is what the rig's levels scale on: the raw level the look
+    # was tuned on (`RAW_SCALE` x rms, as `schemas.audio.engine_energy` gives
+    # it), corrected by how far the send sits from the send it was tuned on.
+    # The send is learned from the reference above: `send_ref_db` follows
+    # `reference_db` while it can be trusted (the prior headroom gone, no step
+    # being weighed, no level jump) and holds otherwise, through silences,
+    # releases and track changes: the booth's send outlives a record. A fader
+    # move shifts it by the step at once.
+    #
+    # Why not the block's own ratio to the reference (`relative`)? Measured on
+    # the harness: from a cold start the reference carries the prior headroom,
+    # so a record that starts loud rendered at 0.4x for 20 s and more (the
+    # dense track's p95 fell from about 0.3 to 0.11), and a steady noise just
+    # over the floor, measured against itself, lit the rig. Until the send is
+    # known the rig renders exactly as before (correction 1), and both stay
+    # as they were.
+    #
+    # NOMINAL_REF_DBFS is where the reference settles on the reference renders
+    # the look and the drop contracts were tuned on (tests/musical, peak 0.35:
+    # -16.4 to -18.9 dBFS, measured). A hotter send renders as that one: the
+    # one number that sets how bright the loud part of a track is.
+    NOMINAL_REF_DBFS = -17.5
+    RAW_SCALE = 2.0
+    # Learning towards a louder reference (dimming) is safe early; towards a
+    # quieter one (brightening) waits for evidence: a build can make the track
+    # "heard loud" while its loud part is still to come (measured: trusted at
+    # -28 dB for a few seconds on the harness's intro/build/drop).
+    SEND_UP_TAU_S = 6.0
+    SEND_DOWN_TAU_S = 20.0
+    SEND_TRUST_HEADROOM_DB = 0.05
+    SEND_CORRECTION_MAX_DB = 24.0
+
     def __init__(self) -> None:
         self.reset()
 
@@ -237,6 +275,11 @@ class GainFreeEnergy:
         # the last few steps weighed, for the status and for tuning.
         self._clock = 0.0
         self.step_log: Deque[tuple] = deque(maxlen=64)
+        # Backlog #63: the send (see NOMINAL_REF_DBFS) and the level the rig renders at.
+        self.send_ref_db = self.NOMINAL_REF_DBFS
+        self.send_learned = False
+        self.send_correction_db = 0.0
+        self.level_energy = 0.0
 
     @property
     def level_jump(self) -> bool:
@@ -286,6 +329,7 @@ class GainFreeEnergy:
             return self._update(rms, dt, centroid, track_changed, bands)
         except Exception:
             self.relative = self.short_relative = self.level = self.tier_energy = 0.0
+            self.level_energy = 0.0
             return 0.0
 
     def _shape(self, centroid: Optional[float], bands: Optional[Sequence[float]]) -> Optional[np.ndarray]:
@@ -418,10 +462,26 @@ class GainFreeEnergy:
             self._jump_pow *= factor
         self._short_pow = 10.0 ** (held_db / 10.0)
         self._above_s = self._below_s = 0.0
+        # The send moved by exactly the step (learned or still the nominal one).
+        self.send_ref_db += delta
         self.gain_offset_db += delta
         self.last_gain_step_db = delta
         self.gain_steps += 1
         self._since_gain_step = 0.0
+
+    def _update_send(self, rms: float, dt: float, pending: bool) -> None:
+        """Backlog #63: learn the send from a trusted reference; set `level_energy`."""
+        trusted = (self.reference_db is not None and self.headroom_db <= self.SEND_TRUST_HEADROOM_DB
+                   and not pending and not self.level_jump)
+        if trusted:
+            target = float(self.reference_db)
+            tau = self.SEND_UP_TAU_S if target > self.send_ref_db else self.SEND_DOWN_TAU_S
+            self.send_ref_db = self._ema(self.send_ref_db, target, dt, tau)
+            self.send_learned = True
+        correction = self.NOMINAL_REF_DBFS - self.send_ref_db
+        correction = max(-self.SEND_CORRECTION_MAX_DB, min(self.SEND_CORRECTION_MAX_DB, correction))
+        self.send_correction_db = correction
+        self.level_energy = min(1.0, self.RAW_SCALE * rms * 10.0 ** (correction / 20.0))
 
     def _update(self, rms: float, dt: float, centroid: Optional[float], track_changed: bool,
                 bands: Optional[Sequence[float]] = None) -> float:
@@ -459,6 +519,7 @@ class GainFreeEnergy:
             self._edge = None
             self._tier_hist.clear()
             self.relative = self.short_relative = self.level = self.cue = self.tier_energy = 0.0
+            self.level_energy = 0.0
             return 0.0
 
         # Cues: both ratios, so the fader moves neither.
@@ -540,7 +601,8 @@ class GainFreeEnergy:
         self.short_relative = 10.0 ** ((short_db - self.reference_db) / 20.0)
         self.relative = 10.0 ** ((self._db(power) - self.reference_db) / 20.0)
         self.level = min(1.0, self.REF_LEVEL * self.short_relative)
-        reading = self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue
+        self._update_send(rms, dt, pending)
+        reading =self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue
         if self._since_onset >= self.ONSETLESS_S:
             reading = min(reading, self.ONSETLESS_CAP)
         if pending:
@@ -582,4 +644,8 @@ class GainFreeEnergy:
             "gain_offset_db": round(self.gain_offset_db, 2),
             "gain_steps": int(self.gain_steps),
             "level_jump": bool(self.level_jump),
+            "level_energy": round(self.level_energy, 4),
+            "send_ref_db": round(self.send_ref_db, 2),
+            "send_learned": bool(self.send_learned),
+            "send_correction_db": round(self.send_correction_db, 2),
         }

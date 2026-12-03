@@ -743,6 +743,8 @@ class EffectsEngine:
         # Backlog #61: the analyser's gain-free tier energy, None from a source without one.
         self._tier_energy: Optional[float] = None
         self._energy_relative: Optional[float] = None
+        # Backlog #63: the analyser's send-corrected level, None from a source without one.
+        self._level_energy: Optional[float] = None
         self._energy_reference_db: Optional[float] = None
         self._gain_offset_db: float = 0.0
         self._level_jump: bool = False
@@ -990,7 +992,8 @@ class EffectsEngine:
         if self._pro_lighting_enabled:
             section = (self._busker_section_hint or str(self.section_manager.current_section.value or "unknown")).lower()
 
-        energy = max(0.0, min(1.0, float(self.audio_features.energy)))
+        # Backlog #63: the chase's level, on the send-corrected level.
+        energy = self.level_energy()
         # Section rules requested:
         # - verse: chase on
         # - buildup/pre-chorus: chase on stronger
@@ -1086,7 +1089,7 @@ class EffectsEngine:
         if section in {"drop"}:
             # Aggressive white drop strobe only for high-energy drops.
             in_fresh_drop_window = (time.time() - self.section_manager._section_start_time) < 1.25
-            if in_fresh_drop_window or self.audio_features.energy >= 0.58 or self.audio_features.bass >= 0.62:
+            if in_fresh_drop_window or self.level_energy() >= 0.58 or self.audio_features.bass >= 0.62:
                 self.pro_effects.strobe.set_mode(
                     ProStrobeMode.CONTINUOUS,
                     frequency=20.0,
@@ -1570,11 +1573,12 @@ class EffectsEngine:
 
         section = (self._rebuild_section or "verse").lower()
         bpm = max(60.0, min(190.0, float(self._smoothed_movement_bpm)))
-        # The look's own levels stay on the raw energy (backlog #61 left them):
-        # the drop-landing contracts (tests/musical) are tuned on the contrast it
-        # gives between a build and its drop, and it keeps a room tone dark. The
-        # decisions on top of it (tiers, looks, hits, restraint) are gain free.
-        energy = max(0.0, min(1.0, float(self.audio_features.energy)))
+        # Backlog #63: the look's levels (and every gate in here that changes a
+        # fixture's value: the snare floor, the drop strobe's rate, the white
+        # lift) scale on the send-corrected level, so the input gain does not
+        # move the rig's brightness. It is the raw level until the send is
+        # learned, which keeps a room tone dark and the drop contracts' contrast.
+        energy = self.level_energy()
         bass = max(0.0, min(1.0, float(self.audio_features.bass)))
         high = max(0.0, min(1.0, float(self.audio_features.high)))
         flux = float(getattr(self.audio_state, "spectral_flux", 0.0) or 0.0)
@@ -2347,6 +2351,9 @@ class EffectsEngine:
             for band in ("energy", "bass", "mid", "high"):
                 value = float(getattr(target, band, 0.0) or 0.0)
                 setattr(target, band, value + (idle - value) * pull)
+        # Backlog #63: the level the rig renders at settles the same way.
+        if self._level_energy is not None:
+            self._level_energy += (idle - self._level_energy) * pull
         if hasattr(self.audio_state, "spectral_flux"):
             self.audio_state.spectral_flux = 0.0
 
@@ -3678,6 +3685,24 @@ class EffectsEngine:
         value = max(0.0, value)
         return min(1.0, value) if clip else value
 
+    def level_energy(self) -> float:
+        """The 0..1 energy the rig's levels scale on (backlog #63).
+
+        The analyser's raw level corrected to the send the look was tuned on
+        (`GainFreeEnergy.level_energy`), so the input gain does not move the
+        rig's brightness once the send is learned; exactly the raw level until
+        then, and for a source with no reference (a hand-driven engine, the demo).
+        Exactly 0 under the analyser's noise floor.
+        """
+        value = self._level_energy
+        if value is None:
+            value = self.audio_features.energy
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
+
     def _detector_energy(self, raw: Optional[float] = None, factor: float = 1.0) -> float:
         """The section detector's input: the raw level (times `factor` on a replay)."""
         raw = float(self.audio_features.energy or 0.0) if raw is None else float(raw)
@@ -3827,9 +3852,10 @@ class EffectsEngine:
             beat = beat or self.group_dimmer_beat()
             manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
             # Backlog #61: the look is picked on the energy against the track (gain
-            # free); its levels still scale on the raw level, like the rest of the look.
+            # free). #63: its levels scale on the send-corrected level, like the
+            # rest of the look.
             energy = self.show_energy()
-            level_energy = max(0.0, min(1.0, float(self.audio_features.energy)))
+            level_energy = self.level_energy()
             if self._auto_quiet_since is not None:
                 energy = level_energy = 0.0  # silence is dark at once
             # D12: the reserve tools the restraint budget has not opened yet.
@@ -4169,6 +4195,8 @@ class EffectsEngine:
             "level_jump": bool(self._level_jump),
             "drops_vetoed": int(self.drops_vetoed),
             "music": not self._show_quiet(),
+            # Backlog #63: what the rig's levels scale on.
+            "level_energy": round(self.level_energy(), 4),
         }
 
     def set_venue_style(self, style: str) -> Dict:
@@ -4444,6 +4472,7 @@ class EffectsEngine:
         energy_reference_db: Optional[float] = None,
         energy_gain_offset_db: Optional[float] = None,
         level_jump: Optional[bool] = None,
+        level_energy: Optional[float] = None,
     ):
         """
         Update audio state from audio analyzer.
@@ -4502,8 +4531,11 @@ class EffectsEngine:
             logger.info("Audio input is back; leaving the ambient hold")
         self._tier_energy = _unit_or_none(tier_energy)
         self._energy_relative = _finite_or_none(energy_relative)
+        # Backlog #63: the level the rig renders at, corrected to the nominal send.
+        self._level_energy = _unit_or_none(level_energy)
         if self._tier_energy is None:
             self._energy_relative = None
+            self._level_energy = None
         try:
             ref_db = float(energy_reference_db) if energy_reference_db is not None else None
         except (TypeError, ValueError):
@@ -5135,7 +5167,7 @@ class EffectsEngine:
         # White strobe flash ONLY on extreme high energy moments (drops, climaxes)
         # Must be: every 16th beat (start of 4-bar phrase) + very high energy + high bass
         is_phrase_start = beat_number % 16 == 0
-        extreme_energy = self.audio_features.energy > 0.85 and self.audio_features.bass > 0.85
+        extreme_energy = self.level_energy() > 0.85 and self.audio_features.bass > 0.85
 
         if is_phrase_start and extreme_energy:
             # Trigger a short white strobe burst on drops/climaxes
@@ -5147,9 +5179,9 @@ class EffectsEngine:
         accent = 0.0
         if self.audio_features.bass > 0.72:
             accent += 0.03
-        if self.audio_features.energy > 0.82:
+        if self.level_energy() > 0.82:
             accent += 0.03
-        if beat_number % 4 == 0 and self.audio_features.energy > 0.7:
+        if beat_number % 4 == 0 and self.level_energy() > 0.7:
             accent += 0.02
         self._white_accent_level = max(self._white_accent_level, min(0.08, accent))
 
@@ -5810,7 +5842,8 @@ class EffectsEngine:
                         fixture.blue = 1.0
                 else:
                     # Layer 1: Base intensity driven purely by audio energy
-                    base_intensity = self.audio_features.energy
+                    # (backlog #63: the send-corrected level, not the input gain)
+                    base_intensity = self.level_energy()
 
                     # Layer 2: Movement (pan/tilt)
                     if self.config.movement_enabled:
@@ -5827,7 +5860,7 @@ class EffectsEngine:
                     if self.config.dimmer_enabled:
                         dimmer_multiplier = self.dimmer.get_intensity(
                             fixture.id, i, effect_phase_offset,
-                            energy=self.audio_features.energy
+                            energy=self.level_energy()
                         )
 
                     # Layer 4: Strobe
@@ -6013,8 +6046,8 @@ class EffectsEngine:
 
             # Busking brightness: only boost if there's actual audio energy driving the system.
             if self._pro_lighting_enabled and (not self.config.movement_music_reactive):
-                if section not in {"breakdown", "bridge", "outro"} and self.audio_features.energy > 0.05:
-                    fixture.dimmer = max(fixture.dimmer, 0.45 * self.audio_features.energy)
+                if section not in {"breakdown", "bridge", "outro"} and self.level_energy() > 0.05:
+                    fixture.dimmer = max(fixture.dimmer, 0.45 * self.level_energy())
 
             # True backend move-in-black: hide major reposition travel
             if fixture.fixture_type != "bar" and fixture.id and (hasattr(fixture, "pan") and hasattr(fixture, "tilt")):
@@ -6031,7 +6064,7 @@ class EffectsEngine:
             # Final master brightness lift for non-reactive busking (except breakdown family).
             # Only apply when audio is present to avoid idle glow.
             if self._pro_lighting_enabled and (not self.config.movement_music_reactive):
-                if section not in {"breakdown", "bridge", "outro"} and self.audio_features.energy > 0.05:
+                if section not in {"breakdown", "bridge", "outro"} and self.level_energy() > 0.05:
                     fixture.dimmer = min(1.0, fixture.dimmer * 1.9)
 
             # FINAL pro strobe override: pure bright white must win over all color/dimmer layers.
