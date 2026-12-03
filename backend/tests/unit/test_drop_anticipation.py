@@ -555,6 +555,70 @@ def test_a_prediction_that_never_confirms_returns_the_rig_to_the_build_level():
     )
 
 
+def _release_a_dip_over(look, *, from_frame=0, dip=0.55, bar_s=BAR_S):
+    """Drive only the dip's release (#62) over a scripted undipped look.
+
+    The dip is set to `dip` at `from_frame` (the frames before it let the
+    look's own rise be learned) and released from there. Returns the rig
+    `look * (1 - dip)` and the dip per frame. The release reads the look as
+    the engine observes it, one frame late, which is the lag it has to
+    tolerate inside the render loop.
+    """
+    engine = build_engine()
+    fade = 0.55 / bar_s * DT
+    rig, dips = [], []
+    for i, value in enumerate(look):
+        if i == from_frame:
+            engine._drop_dip = dip
+            engine._drop_dip_release_s = 0.0
+        elif engine._drop_dip > 0.0:
+            engine._drop_dip_release_s += DT
+            engine._drop_dip = max(0.0, engine._drop_dip
+                                   - engine._drop_dip_release(fade, bar_s))
+        rig.append(value * (1.0 - engine._drop_dip))
+        dips.append(engine._drop_dip)
+        # What `_drop_dip_observe_rig` passes on, without the fixtures.
+        engine._drop_dip_observe(rig[-1], DT)
+    return np.asarray(rig), np.asarray(dips)
+
+
+def test_the_release_never_rides_a_rising_look_harder_than_the_look_itself():
+    """#62, at the phases the end-to-end render cannot choose.
+
+    A pulsing build rises at its own steepest rate once a beat. Whatever phase
+    of that pulse the release starts on, the rig may not rise faster than the
+    look alone does. A fixed-rate fade breaks this on a rising edge, and that
+    was masked until #59 stopped the beat clock locking on an onset-free feed.
+    """
+    frames = np.arange(int(8.0 * FPS))
+    warm = int(2.0 * FPS)
+    for phase in np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False):
+        look = 0.25 + 0.03 * np.sin(2.0 * np.pi * frames * DT / BEAT_S + phase)
+        rig, dips = _release_a_dip_over(look, from_frame=warm)
+        own = float(np.max(np.diff(look)))
+        released = np.diff(rig)[warm:]
+        assert float(released.max()) <= own, (
+            f"at phase {phase:.2f} the recovery rose {released.max():.5f} in a "
+            f"frame; the look alone never rises more than {own:.5f}"
+        )
+        assert float(dips[-1]) == 0.0, f"the dip never let go at phase {phase:.2f}"
+
+
+def test_a_dip_over_a_look_that_only_rises_still_lets_go():
+    """A swell leaves the paced release almost no room, so the plain fade is
+    the floor after two bars and the dip cannot stay on. On a still look the
+    release is the one-bar fade it always was."""
+    _, dips = _release_a_dip_over(np.linspace(0.20, 0.80, int(8.0 * FPS)))
+    assert float(dips[-1]) == 0.0, "a dip over a swell never let go"
+
+    _, dips = _release_a_dip_over(np.full(int(3.0 * FPS), 0.40))
+    gone = np.nonzero(dips == 0.0)[0]
+    assert gone.size, "a dip over a still look never let go"
+    assert gone[0] * DT <= BAR_S + 2 * DT, (
+        f"on a still look the dip took {gone[0] * DT:.2f} s to let go, not one bar"
+    )
+
+
 def test_a_confirmed_prediction_lands_the_hit_on_the_projected_downbeat():
     """The whole point: the rig is at drop level well inside the contract's bound.
 

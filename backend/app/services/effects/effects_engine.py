@@ -1474,6 +1474,13 @@ class EffectsEngine:
                 self._drop_look_level = None
                 return
             rig = sum(float(getattr(f, "dimmer", 0.0) or 0.0) for f in fixtures) / len(fixtures)
+            self._drop_dip_observe(rig, delta_time)
+        except Exception:
+            self._drop_look_level = None
+
+    def _drop_dip_observe(self, rig: float, delta_time: float) -> None:
+        """Record one frame's rig level (with this frame's dip in it) as the look."""
+        try:
             factor = 1.0 - max(0.0, min(1.0, float(self._drop_dip)))
             if not math.isfinite(rig) or factor <= 0.05:
                 self._drop_look_level = None
