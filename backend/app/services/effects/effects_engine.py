@@ -745,6 +745,7 @@ class EffectsEngine:
         self._energy_relative: Optional[float] = None
         # Backlog #63: the analyser's send-corrected level, None from a source without one.
         self._level_energy: Optional[float] = None
+        self._detector_raw: Optional[float] = None   # backlog #64: unclipped raw level
         self._energy_reference_db: Optional[float] = None
         self._gain_offset_db: float = 0.0
         self._level_jump: bool = False
@@ -2354,6 +2355,9 @@ class EffectsEngine:
         # Backlog #63: the level the rig renders at settles the same way.
         if self._level_energy is not None:
             self._level_energy += (idle - self._level_energy) * pull
+        # Backlog #64: and so does the section detector's unclipped input.
+        if self._detector_raw is not None:
+            self._detector_raw += (idle - self._detector_raw) * pull
         if hasattr(self.audio_state, "spectral_flux"):
             self.audio_state.spectral_flux = 0.0
 
@@ -3703,12 +3707,25 @@ class EffectsEngine:
             return 0.0
         return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
 
+    def _detector_raw_level(self) -> float:
+        """The raw level the section detector reads: unclipped when the analyser gives it (#64)."""
+        if self._detector_raw is not None:
+            return float(self._detector_raw)
+        return float(self.audio_features.energy or 0.0)
+
     def _detector_energy(self, raw: Optional[float] = None, factor: float = 1.0) -> float:
-        """The section detector's input: the raw level (times `factor` on a replay)."""
-        raw = float(self.audio_features.energy or 0.0) if raw is None else float(raw)
+        """The section detector's input: the raw level (times `factor` on a replay).
+
+        Backlog #64: unclipped when the analyser publishes the unclipped level.
+        The detector measures every feature against its own running centre and
+        spread, so its decisions follow the input gain only where the input
+        clips. Without that source the 0..1 clip stays, as before.
+        """
+        raw = self._detector_raw_level() if raw is None else float(raw)
         if not math.isfinite(raw):
             return 0.0
-        return max(0.0, min(1.0, raw * factor))
+        value = max(0.0, raw * factor)
+        return value if self._detector_raw is not None else min(1.0, value)
 
     # How long the detector tape keeps: more than the analyser needs to decide
     # a fader move (GainFreeEnergy.FADER_POST_S) plus a frame or two.
@@ -3756,7 +3773,7 @@ class EffectsEngine:
                     pass
             tape.clear()
         tape.append((now, self.section_manager.detector_snapshot(), delta_time,
-                     float(self.audio_features.energy or 0.0), dict(kwargs)))
+                     self._detector_raw_level(), dict(kwargs)))
         while tape and now - tape[0][0] > self.DETECTOR_TAPE_S:
             tape.popleft()
 
@@ -4473,9 +4490,14 @@ class EffectsEngine:
         energy_gain_offset_db: Optional[float] = None,
         level_jump: Optional[bool] = None,
         level_energy: Optional[float] = None,
+        detector_energy: Optional[float] = None,
     ):
         """
         Update audio state from audio analyzer.
+
+        Backlog #64: `detector_energy` is the raw level unclipped
+        (`schemas.audio.engine_energy(..., clip=False)`), the section detector's
+        input. None keeps the detector on `energy`, as before.
 
         Backlog #61: `tier_energy` (0..1) and `energy_relative` (an amplitude
         ratio, 1.0 = the reference) are the analyser's energy measured against
@@ -4533,6 +4555,8 @@ class EffectsEngine:
         self._energy_relative = _finite_or_none(energy_relative)
         # Backlog #63: the level the rig renders at, corrected to the nominal send.
         self._level_energy = _unit_or_none(level_energy)
+        detector = _finite_or_none(detector_energy)
+        self._detector_raw = max(0.0, detector) if detector is not None else None
         if self._tier_energy is None:
             self._energy_relative = None
             self._level_energy = None

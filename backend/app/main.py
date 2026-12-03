@@ -603,6 +603,7 @@ async def lifespan(app: FastAPI):
                                     energy_gain_offset_db=freq.get("energy_gain_offset_db"),
                                     level_jump=freq.get("level_jump"),
                                     level_energy=freq.get("level_energy"),
+                                    detector_energy=engine_energy(freq.get("rms_energy", 0.0), clip=False),
                                     ml_data=ml_data,
                                 )
                         except Exception as e:

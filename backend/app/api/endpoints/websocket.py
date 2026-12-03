@@ -535,6 +535,7 @@ def update_effects_engine_audio(effects_engine, analysis: dict) -> dict:
         energy_gain_offset_db=freq.get('energy_gain_offset_db'),
         level_jump=freq.get('level_jump'),
         level_energy=freq.get('level_energy'),
+        detector_energy=engine_energy(rms_energy, clip=False),
         ml_data=ml_data,
     )
 

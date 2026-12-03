@@ -11,7 +11,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 
-def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
+def engine_energy(raw_energy: Any, raw_scale: float = 2.0, clip: bool = True) -> float:
     """Overall energy the effects engine renders from.
 
     Deliberately the raw, uncompressed level rather than the analyser's
@@ -31,6 +31,12 @@ def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
     measures every feature against its own running centre, not from normalising
     the input. `programme_level` carries the normalised value alongside.
 
+    `clip=False` (backlog #64) leaves the top open: the section detector's
+    input. A full-level feed puts a loud master's drop over 1.0 (the club arc
+    at 0 dB: 23% of its drop), and a clipped drop is a narrower drop to a
+    detector that measures against its own running spread, so 0 dB called a
+    build where every quieter gain still read the verse.
+
     Called on every audio chunk, so it never raises: anything unusable is zero.
     """
     try:
@@ -39,7 +45,7 @@ def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
         return 0.0
     if not math.isfinite(value):
         return 0.0
-    return min(1.0, max(0.0, value))
+    return min(1.0, max(0.0, value)) if clip else max(0.0, value)
 
 
 def programme_level(normalized: Any) -> Optional[float]:
