@@ -2164,13 +2164,20 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
 - **What changed:**
   - *The meter* (`GainFreeEnergy.level_energy`): the raw level as it would arrive at the send the
     look was tuned on: `2 x rms x 10^((NOMINAL_REF_DBFS - send_ref_db) / 20)`.
-    - `NOMINAL_REF_DBFS` (-17.5 dBFS) is where #61's reference settles on the reference renders the
-      look and the drop contracts were tuned on (`tests/musical`, measured -16.4 to -18.9).
+    - `NOMINAL_REF_DBFS` (-18.4 dBFS) is where #61's reference settles on the render the drop
+      contracts were tuned on (`tests/musical`'s intro/build/drop track: -18.42 measured; the other
+      reference renders settle between -16.4 and -18.9), so that track renders as it was tuned.
     - `send_ref_db`, the send, starts there. It follows #61's `reference_db` only while that can be
-      trusted: the prior headroom gone, no level step being weighed, no level jump. Towards a
-      louder reference it moves with a 6 s time constant; towards a quieter one, 20 s. A build can
-      make the track "heard loud" before its loud part arrives (measured: trusted at -28 dB for a
-      few seconds), and that error only ever brightens.
+      trusted: the prior headroom gone, no level step being weighed, no level jump.
+      - **Dimming** (the reference over the send): at once, with a 6 s time constant.
+      - **Brightening by more than 1 dB:** only after the reference has stayed more than 1 dB under
+        the send for 15 s (`SEND_DOWN_HOLD_S`), then with a 5 s time constant. A build can make the
+        track "heard loud" before its loud part arrives. On the drop-contract track trust comes 18 s
+        in, about 10 dB under its loud part; with no hold that drop rendered 3.4 dB bright. A build
+        is shorter than the hold; untrusted stretches pause it.
+      - **The last 1 dB** (`SEND_SETTLED_DB`) brightens with a 10 s constant and no hold, and the
+        hold starts again. Once the gains have converged they then carry the same state, whichever
+        side each came from.
     - It **holds** through silence, releases and track changes (the booth's send outlives a
       record), and moves by a recognised fader step at once. The correction is capped at +/-24 dB.
     - Under the noise floor `level_energy` is exactly 0. It is computed from the unclipped RMS (the
@@ -2188,17 +2195,27 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
       (`test_a_steady_noise_floor_leaves_the_rig_dark`).
 
     Until the send is known, the rig renders exactly as before, so both stay as they were.
+  - **Learning rules rejected on the way** (measured):
+    - 10 s for all brightening: a -18 dB send was still 0.21 dB off when the breakdown stopped the
+      reference being trusted, and kept it through the next pass;
+    - 3 s for the last dB: the drop-contract track's reference, still climbing from just under
+      the send, brightened its drop by 0.34 dB;
+    - a "converging" state cleared within 0.05 dB: a send that converged from above never reset
+      its hold, so in the next build -18 dB brightened 15 s before the other gains.
 - **Measured after** (the club arc twice, then its drop after the breakdown, then silence, at 0, -6,
   -12 and -18 dB):
-  - the send is learned exactly the fader's step apart (corrections -10.13, -4.13, +1.87, +7.87 dB);
-  - on the second pass the level the rig scales on agrees to 4 decimals. The rig mean agrees within
-    0.002 in every section, and each fixture's section mean within 0.015 (a chase phase). The
+  - the send is learned exactly the fader's step apart (corrections -11.07, -5.07, +0.93, +6.93 dB);
+    through the second pass the four sends agree within 0.07 dB;
+  - on the second pass the level the rig scales on agrees within 0.001. The rig mean agrees within
+    0.0015 in every section, and each fixture's section mean within 0.011 (a chase phase). The
     median frame differs by under 0.001; the rest is a chase step or strobe flash a frame apart;
-  - the drop after the breakdown takes the rig from 0.022 to 0.118 at every gain;
+  - the drop after the breakdown takes the rig from 0.020 to 0.105 at every gain;
+  - the drop-contract track renders as on the raw level (its dynamic range, p95 - p5, 0.4471 both
+    ways), and its correction stays under +0.25 dB;
   - the breakdown-to-drop step lands within 50 ms of the raw path and of 0 dB;
   - silence after the set reads exactly 0.
   - **A hot master is now as bright as the reference renders.** The arc (a released record near
-    -11 dBFS RMS) renders its drop at 0.22 rig mean at every gain, where 0 dB used to give 0.40.
+    -11 dBFS RMS) renders its drop at 0.18 rig mean at every gain, where 0 dB used to give 0.40.
     The look was tuned on the nominal send, and `NOMINAL_REF_DBFS` is the one number to move if
     the loud part of a track should be brighter or dimmer everywhere. The grand master is the
     operator's control.
@@ -2213,13 +2230,19 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
 - **Known limits:**
   - **The first loud part on a new send renders at the old one.** From a cold start, and after a
     send change that was not recognised as a fader move, the rig follows the input level (as
-    before #63) until the reference is trusted. On the arc that is 20.7 s in, in the build.
-    Learning a quieter send then takes a 20 s time constant, a louder one 6 s.
+    before #63) until the reference is trusted. On the arc that is 20.7 s in, in the build. A
+    louder send is learned at once; a quieter one waits for the 15 s hold.
   - **So the first drop on a new send moves while the send is learned.** Measured on a cold start:
-    at 0 dB (a send 10 dB over the nominal) the correction goes from -1.7 dB at the build's end to
-    -9.5 dB 20 s into the drop, so the first drop starts at the old, hotter level and settles about
-    8 dB down. At -18 dB it rises by about 3 dB (+4.8 to +7.7). From the second pass on, every gain
-    renders the same.
+    - **0 dB** (a send 11 dB over the nominal): the correction goes from -3.6 dB at the drop to
+      -10.4 dB 20 s into it. The first drop starts at the old, hotter level and settles about 7 dB
+      down.
+    - **-18 dB:** nothing is learned until 3 s into the drop (the hold). The correction then rises
+      to +6.2 dB within 15 s, so the first drop starts at the old, dimmer level and comes up.
+
+    From the second pass on, every gain renders the same.
+  - **A wall-to-wall record from a cold start** is trusted only when the prior headroom has faded
+    (59.7 s on a 150 s dense track), and a quieter send waits 15 s more. At -18 dB the correction
+    is +11.2 dB at 80 s and within 0.1 dB of 0 dB's (18.0 dB apart) by 120 s.
   - **A quiet record after a loud one at the same send stays quiet** until its own loud part is
     trusted; then it is measured against itself, like any gain-free reading.
   - **A noise over the floor after a low send has been learned** is lifted with the music. A
@@ -2230,11 +2253,14 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     section detector's energy lines, the beam look scheduler, the section detector's input.
   - **Synthetic material only.**
 - **Older tests:** none changed. Nothing asserted that brightness follows the input gain.
-  `tests/musical/test_musical_behaviour.py::test_dimmer_dynamic_range_is_wide_enough_to_read` is a
-  strict xfail that already passes before #63: with the raw level put back in place of
-  `level_energy()`, the drop track's p95 - p5 is 0.478 against its 0.45 target, so it reports
-  XPASS(strict) either way. With #63 it is 0.659. The marker was left alone (not part of this
-  change); it can be removed.
+  - `tests/musical/test_musical_behaviour.py::test_dimmer_dynamic_range_is_wide_enough_to_read` is
+    a strict xfail on the drop-contract track's dynamic range (p95 - p5 against 0.45). It xfails on
+    the raw level (0.4471, checked by putting the raw level back in place of `level_energy()` and
+    running the test). The first #63 design flipped it to XPASS(strict), a failure, by brightening
+    that track's first drop (0.6078). Its marker was left alone, and the learning rules above
+    put it back at 0.4471.
+  - An earlier note here said it already XPASSed before #63 (0.478). That was measured through a
+    different engine setup from the test's `run_cached`, and was wrong.
 - **Tests:** `backend/tests/test_gain_free_brightness.py`:
   - the input is quieter dB for dB, and the send is learned exactly the fader's step apart;
   - the same level and the same per-fixture intensities at every gain, section by section;
