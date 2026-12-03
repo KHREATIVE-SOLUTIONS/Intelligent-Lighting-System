@@ -277,8 +277,11 @@ class GainFreeEnergy:
     # climbing through a drop, and a master's peaks do not climb (the club
     # arc's read -0.45 dBFS from the drop's first bars). With 10 s a send
     # learned from below was still 0.13 dB off at the end of the arc, against
-    # 0 from above. The hold before brightening by more than that is kept, so
-    # a build's lower peaks brighten nothing.
+    # 0 from above. The hold before brightening by more than that is kept, and
+    # that last dB brightens only as far as the window holds the record's loud
+    # part (the weight's gate): in the club arc's second build, after the
+    # breakdown, the window's peaks sat 0.38 dB under the drop's, and the drop
+    # then started 0.38 dB over its steady level.
     #
     # The correction is #63's, blended by `master_weight` towards the one that
     # puts the loud part's peaks at NOMINAL_PEAK_DBFS (full scale): a loud
@@ -562,7 +565,7 @@ class GainFreeEnergy:
         self._since_gain_step = 0.0
 
     def _learn(self, send: float, target: float, below_s: float, dt: float,
-               settled_tau: Optional[float] = None) -> tuple:
+               settled_tau: Optional[float] = None, settled_rate: float = 1.0) -> tuple:
         """One step of the send learner (#63's rules); returns (send, below_s).
 
         Dimming (the target over the send) is safe at once. The last
@@ -572,12 +575,14 @@ class GainFreeEnergy:
         brightening waits until the target has stayed there for the hold, then
         converges briskly; untrusted stretches (a breakdown re-seeded, a step
         weighed) pause the hold, because the caller does not call this then.
+        `settled_rate` (0..1) scales the settled brightening's pace (#64's peak
+        send: only while the window holds the record's loud part).
         """
         if target >= send:
             return self._ema(send, target, dt, self.SEND_UP_TAU_S), 0.0
         if target >= send - self.SEND_SETTLED_DB:
             tau = self.SEND_SETTLED_TAU_S if settled_tau is None else settled_tau
-            return self._ema(send, target, dt, tau), 0.0
+            return self._ema(send, target, dt * settled_rate, tau), 0.0
         below_s += dt
         if below_s >= self.SEND_DOWN_HOLD_S:
             send = self._ema(send, target, dt, self.SEND_DOWN_TAU_S)
@@ -596,9 +601,6 @@ class GainFreeEnergy:
             self.send_learned = True
             self.send_ref_db, self._send_below_s = self._learn(
                 self.send_ref_db, float(self.reference_db), self._send_below_s, dt)
-            if self._peak_db is not None:
-                self.peak_send_db, self._peak_below_s = self._learn(
-                    self.peak_send_db, self._peak_db, self._peak_below_s, dt, self.PEAK_SETTLED_TAU_S)
             # How far the window holds the record's loud part: open with the
             # reference at most MASTER_GATE_OPEN_DB under the send, shut at
             # MASTER_GATE_SHUT_DB under it, linear between, so a send a few
@@ -606,6 +608,10 @@ class GainFreeEnergy:
             closeness = float(self.reference_db) - self.send_ref_db
             gate = (closeness + self.MASTER_GATE_SHUT_DB) / (self.MASTER_GATE_SHUT_DB - self.MASTER_GATE_OPEN_DB)
             gate = min(1.0, max(0.0, gate))
+            if self._peak_db is not None:
+                self.peak_send_db, self._peak_below_s = self._learn(
+                    self.peak_send_db, self._peak_db, self._peak_below_s, dt, self.PEAK_SETTLED_TAU_S,
+                    settled_rate=gate)
             if self.plr_db is not None and gate > 0.0:
                 span = self.MASTER_PLR_DYNAMIC_DB - self.MASTER_PLR_LOUD_DB
                 goal = min(1.0, max(0.0, (self.MASTER_PLR_DYNAMIC_DB - self.plr_db) / span))
