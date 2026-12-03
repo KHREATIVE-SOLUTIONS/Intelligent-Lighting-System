@@ -414,9 +414,12 @@ class AudioAnalyzer:
             n = int(len(audio_data))
             rate = float(self.sample_rate) if self.sample_rate else 44100.0
             show.update(float(self.rms_energy), n / rate if n else 0.05,
-                        centroid=float(self.spectral_centroid), track_changed=track_changed)
+                        centroid=float(self.spectral_centroid), track_changed=track_changed,
+                        bands=list(self.current_bands.values()))
         except Exception:
             pass
+        frequency_result["energy_gain_offset_db"] = round(float(show.gain_offset_db), 2)
+        frequency_result["level_jump"] = bool(show.level_jump)
         frequency_result["tier_energy"] = round(min(1.0, max(0.0, float(show.tier_energy))), 4)
         frequency_result["energy_relative"] = round(float(show.relative), 4)
         frequency_result["energy_reference_db"] = (

@@ -14,10 +14,13 @@ import copy
 import logging
 import math
 import time
-from typing import Any, Dict, Iterable, List, Optional, Callable, Set, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, Iterable, List, Optional, Callable, Set, Tuple
 from dataclasses import dataclass
 
 import numpy as np
+
+from ..audio.energy_reference import GainFreeEnergy
 
 from .fixture_groups import (
     Fixture, FixtureGroup, FixtureGroupManager, create_demo_rig, is_strobe_fixture
@@ -289,6 +292,16 @@ def _finite_or_none(value) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return max(0.0, number) if math.isfinite(number) else None
+
+
+def _finite_signed_or_none(value) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(-120.0, min(120.0, number)) if math.isfinite(number) else None
 
 
 def _unit_or_none(value) -> Optional[float]:
@@ -711,6 +724,15 @@ class EffectsEngine:
         self._tier_energy: Optional[float] = None
         self._energy_relative: Optional[float] = None
         self._energy_reference_db: Optional[float] = None
+        self._gain_offset_db: float = 0.0
+        self._level_jump: bool = False
+        # A detector drop named while the level was jumping is shown as a chorus
+        # until the detector leaves it (backlog #61).
+        self._drop_vetoed: bool = False
+        self.drops_vetoed: int = 0
+        # The section detector's last frames, replayed after a fader move.
+        self._detector_tape: Deque = deque()
+        self._detector_offset: float = 0.0
         self._rebuild_section: str = "verse"
         self._rebuild_section_changed_at: float = 0.0
         self._rebuild_drop_until: float = -999.0
@@ -1191,9 +1213,7 @@ class EffectsEngine:
         """
         bar_seconds = self._clock_period * 4.0
         try:
-            section = self.section_manager.update_section_from_audio(
-                delta_time,
-                energy=float(self.audio_features.energy),
+            detector_kwargs = dict(
                 bass=float(self.audio_features.bass),
                 spectral_flux=float(getattr(self.audio_state, "spectral_flux", 0.0) or 0.0),
                 is_beat=bool(self.audio_features.is_beat),
@@ -1202,6 +1222,12 @@ class EffectsEngine:
                 is_downbeat_event=self._rebuild_downbeat_event(),
                 programme_level=self._programme_level,
                 now=float(self.time),
+            )
+            self._detector_tape_step(delta_time, detector_kwargs)
+            section = self.section_manager.update_section_from_audio(
+                delta_time,
+                energy=self._detector_energy(),
+                **detector_kwargs,
                 bar_position=self._beat_clock_bars(),
                 clock_locked=bool(self._clock_locked),
                 clock_confidence=float(self._clock_conf),
@@ -1217,6 +1243,19 @@ class EffectsEngine:
             return
 
         self._drop_anticipation_update(delta_time, section, bar_seconds)
+
+        # Backlog #61: a drop the detector names while the level is jumping (a
+        # fader move, or a much louder record cut in) is the level, not the
+        # music. It is shown as a chorus until the detector leaves it, so
+        # nothing drop-shaped fires (D11's hit, the drop strobe window).
+        if section == "drop":
+            if self._rebuild_section != "drop" and not self._drop_vetoed and self._level_jump:
+                self._drop_vetoed = True
+                self.drops_vetoed += 1
+            if self._drop_vetoed:
+                section = "chorus"
+        else:
+            self._drop_vetoed = False
 
         # An operator's Drop or Buildup outranks the detector while it lasts.
         section = self._operator_section_for(section)
@@ -3522,6 +3561,63 @@ class EffectsEngine:
         value = max(0.0, value)
         return min(1.0, value) if clip else value
 
+    def _detector_energy(self, raw: Optional[float] = None, offset_db: Optional[float] = None) -> float:
+        """The section detector's input: the raw level, less any fader move.
+
+        The detector measures every feature against its own running centre, so
+        a steady gain does not move it; a step in the gain does, for the half
+        minute its centre takes to follow. A step the analyser recognised as a
+        fader move is taken back out here (backlog #61).
+        """
+        raw = float(self.audio_features.energy or 0.0) if raw is None else float(raw)
+        offset = self._gain_offset_db if offset_db is None else offset_db
+        if not math.isfinite(raw):
+            return 0.0
+        if offset:
+            raw *= 10.0 ** (-offset / 20.0)
+        return max(0.0, min(1.0, raw))
+
+    # How long the detector tape keeps: more than the analyser needs to decide
+    # a fader move (GainFreeEnergy.FADER_POST_S) plus a frame or two.
+    DETECTOR_TAPE_S = 1.6
+
+    def _detector_tape_step(self, delta_time: float, kwargs: Dict) -> None:
+        """Backlog #61: keep the detector's recent frames, and replay them after a fader move.
+
+        The analyser recognises a fader move FADER_POST_S after it happened. The
+        detector has taken that second at the wrong gain into its running
+        averages (enough to read a build that is not there). So each frame's
+        detector state and inputs are kept for a moment, and when a new fader
+        offset arrives the detector is put back to just before the move and the
+        frames since are run again at the corrected gain. Only for a gain-free
+        source; a hand-driven engine keeps no tape.
+        """
+        if self._tier_energy is None:
+            self._detector_tape.clear()
+            self._detector_offset = self._gain_offset_db
+            return
+        now = float(self.time)
+        offset = self._gain_offset_db
+        tape = self._detector_tape
+        if offset != self._detector_offset:
+            old, self._detector_offset = self._detector_offset, offset
+            split = now - GainFreeEnergy.FADER_POST_S
+            records = [r for r in tape if r[0] >= split - 0.05]
+            if records:
+                frames = []
+                for t, _snapshot, dt, raw, kw in records:
+                    frames.append(dict(kw, delta_time=dt,
+                                       energy=self._detector_energy(raw, offset if t >= split else old)))
+                try:
+                    self.section_manager.replay_detector(copy.copy(records[0][1]), frames)
+                except Exception:
+                    pass
+            tape.clear()
+        tape.append((now, self.section_manager.detector_snapshot(), delta_time,
+                     float(self.audio_features.energy or 0.0), dict(kwargs)))
+        while tape and now - tape[0][0] > self.DETECTOR_TAPE_S:
+            tape.popleft()
+
     def _show_quiet(self, raw: Optional[float] = None) -> bool:
         """No music: under the analyser's noise floor, or (no gain-free source) under the raw silence line."""
         try:
@@ -3948,6 +4044,9 @@ class EffectsEngine:
             "raw_energy": round(raw if math.isfinite(raw) else 0.0, 4),
             "relative": round(self._energy_relative, 4) if self._energy_relative is not None else None,
             "reference_db": self._energy_reference_db if gain_free else None,
+            "gain_offset_db": round(self._gain_offset_db, 2) if gain_free else None,
+            "level_jump": bool(self._level_jump),
+            "drops_vetoed": int(self.drops_vetoed),
             "music": not self._show_quiet(),
         }
 
@@ -4222,6 +4321,8 @@ class EffectsEngine:
         tier_energy: Optional[float] = None,
         energy_relative: Optional[float] = None,
         energy_reference_db: Optional[float] = None,
+        energy_gain_offset_db: Optional[float] = None,
+        level_jump: Optional[bool] = None,
     ):
         """
         Update audio state from audio analyzer.
@@ -4287,6 +4388,12 @@ class EffectsEngine:
         except (TypeError, ValueError):
             ref_db = None
         self._energy_reference_db = round(ref_db, 2) if ref_db is not None and math.isfinite(ref_db) else None
+        # A fader move the analyser recognised (same music, every band scaled
+        # alike): the section detector's raw input is taken back by it, and no
+        # drop is named while the level is jumping.
+        offset = _finite_signed_or_none(energy_gain_offset_db) if self._tier_energy is not None else None
+        self._gain_offset_db = offset if offset is not None else 0.0
+        self._level_jump = bool(level_jump) if self._tier_energy is not None else False
         try:
             if self._tier_energy is not None:
                 loud = self._tier_energy >= float(self.config.silence_threshold)

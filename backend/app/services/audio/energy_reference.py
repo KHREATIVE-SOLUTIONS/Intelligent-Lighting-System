@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from typing import Deque, Dict, Optional
+from typing import Deque, Dict, Optional, Sequence
 
 import numpy as np
 
@@ -119,6 +119,32 @@ class GainFreeEnergy:
     # reads about +4 dB over a reference its own build has raised.)
     JUMP_NOT_DROP_DB = 12.0
 
+    # -- a fader move ------------------------------------------------------------
+    # Turning the input up or down scales every frequency alike: the level
+    # steps and the spectrum's shape does not move. A drop or a breakdown steps
+    # the level AND changes the shape (the riser leaves, the kick and the bass
+    # arrive). On every block the FADER_PRE_S before a split point FADER_POST_S
+    # ago is compared with the FADER_POST_S after it, each as a power-weighted
+    # average spectrum (stable across beats, unlike one block). A fader move:
+    #   * the step is at least FADER_STEP_DB,
+    #   * it happens at the split (FADER_EDGE_SHARE of it between the blocks
+    #     either side), not as a crescendo,
+    #   * the second half of the post window still holds it, and the post window
+    #     has no decay slope (a chord or a crash dying away is the same timbre
+    #     getting quieter, not a fader),
+    #   * the average shape (log centroid, band shares) is within tolerance.
+    # The reference then moves by the step, so no tier moves. Until a possible
+    # step is decided, the tier reading holds its last value.
+    FADER_PRE_S = 1.0
+    FADER_POST_S = 1.0
+    FADER_EDGE_S = 0.15
+    FADER_STEP_DB = 6.0
+    FADER_EDGE_SHARE = 0.6
+    FADER_MAX_SLOPE_DB_S = 6.0
+    FADER_CENTROID_TOL = 0.15    # |log ratio| of the average centroid (about 16%)
+    FADER_SHARES_TOL = 0.10      # L1 distance of the average band shares
+    LEVEL_JUMP_HOLD_S = 4.0      # a fader move counts as a jump this long
+
     # -- the reading -----------------------------------------------------------
     # The reference (the loud part of the track) reads as REF_LEVEL, so the loud
     # part clears D5's high line (0.70) with the cues and holds above its exit
@@ -164,6 +190,30 @@ class GainFreeEnergy:
         self.tier_energy = 0.0
         self.music = False
         self.short_db = -120.0
+        # A fader move (see FADER_*): the last FADER_PRE_S + FADER_POST_S of
+        # blocks as (seconds, power, shape or None).
+        self._blocks: Deque[tuple] = deque()
+        self._pending = False
+        self.gain_offset_db = 0.0
+        self.gain_steps = 0
+        self.last_gain_step_db = 0.0
+        self._since_gain_step = float("inf")
+        # (seconds of music, step dB, shape distance, taken as a fader move):
+        # the last few steps weighed, for the status and for tuning.
+        self._clock = 0.0
+        self.step_log: Deque[tuple] = deque(maxlen=64)
+
+    @property
+    def level_jump(self) -> bool:
+        """Is the level jumping rather than the music moving?
+
+        True during an undecided step, for LEVEL_JUMP_HOLD_S after a fader move,
+        and while the level stands JUMP_NOT_DROP_DB over the track's reference
+        (a louder record cut in). The engine names no drop meanwhile.
+        """
+        if self._pending or self._since_gain_step < self.LEVEL_JUMP_HOLD_S:
+            return True
+        return self.music and self.relative >= 10.0 ** (self.JUMP_NOT_DROP_DB / 20.0)
 
     def release(self, reason: str) -> None:
         """Fast release: the next music re-seeds the reference with the prior."""
@@ -190,19 +240,115 @@ class GainFreeEnergy:
         return old + (new - old) * (1.0 - math.exp(-dt / max(1e-3, tau)))
 
     def update(self, rms: float, dt: float, centroid: Optional[float] = None,
-               track_changed: bool = False) -> float:
+               track_changed: bool = False, bands: Optional[Sequence[float]] = None) -> float:
         """Advance one analysis block; returns `tier_energy`. Never raises.
 
         `rms` is the block's RMS (full scale 1.0), `centroid` its spectral
-        centroid in Hz (None: no spectral cue this block).
+        centroid in Hz (None: no spectral cue this block), `bands` its band
+        energies as shares of the spectrum (for telling a fader move from music).
         """
         try:
-            return self._update(rms, dt, centroid, track_changed)
+            return self._update(rms, dt, centroid, track_changed, bands)
         except Exception:
             self.relative = self.level = self.tier_energy = 0.0
             return 0.0
 
-    def _update(self, rms: float, dt: float, centroid: Optional[float], track_changed: bool) -> float:
+    def _shape(self, centroid: Optional[float], bands: Optional[Sequence[float]]) -> Optional[np.ndarray]:
+        if centroid is None or bands is None:
+            return None
+        shares = np.asarray([float(b) for b in bands], dtype=float)
+        if shares.size == 0 or not np.all(np.isfinite(shares)):
+            return None
+        total = float(shares.sum())
+        if total <= 0.0:
+            return None
+        return np.concatenate(([math.log(centroid)], shares / total))
+
+    def _shape_distance(self, a: np.ndarray, b: np.ndarray) -> float:
+        """Under 1.0: the same spectral shape, within the fader tolerances."""
+        return max(abs(a[0] - b[0]) / self.FADER_CENTROID_TOL,
+                   float(np.abs(a[1:] - b[1:]).sum()) / self.FADER_SHARES_TOL)
+
+    def _mean_db(self, blocks) -> float:
+        return self._db(sum(b[1] for b in blocks) / len(blocks)) if blocks else -120.0
+
+    def _median_db(self, blocks) -> float:
+        return float(np.median([self._db(b[1]) for b in blocks])) if blocks else -120.0
+
+    def _median_shape(self, blocks) -> Optional[np.ndarray]:
+        """The typical block's shape. A fader keeps every block's shape; a kick
+        or a hat in one window and not the other is a minority a median ignores
+        (a power-weighted average is dominated by it on sparse material)."""
+        shapes = [b[2] for b in blocks if b[2] is not None]
+        if not shapes:
+            return None
+        return np.median(np.stack(shapes), axis=0)
+
+    def _fader(self, power: float, dt: float, shape: Optional[np.ndarray]) -> bool:
+        """Weigh the split FADER_POST_S ago; True while a possible step is undecided."""
+        self._since_gain_step += dt
+        self._clock += dt
+        now = self._clock
+        blocks = self._blocks
+        blocks.append((now, power, shape))
+        span = self.FADER_PRE_S + self.FADER_POST_S
+        while blocks and now - blocks[0][0] > span:
+            blocks.popleft()
+        split = now - self.FADER_POST_S
+        pre = [b for b in blocks if b[0] <= split]
+        post = [b for b in blocks if b[0] > split]
+        if not pre or not post:
+            self._pending = False
+            return False
+        pre_db = self._median_db(pre)
+        recent_db = self._mean_db([b for b in post if b[0] > now - self.FADER_EDGE_S])
+        self._pending = abs(recent_db - pre_db) >= self.FADER_STEP_DB
+        if pre[0][0] > split - 0.8 * self.FADER_PRE_S or self.reference_db is None:
+            return self._pending  # not a full second before the split yet
+        delta = self._median_db(post) - pre_db
+        if abs(delta) < self.FADER_STEP_DB:
+            return self._pending
+        sign = 1.0 if delta > 0 else -1.0
+        edge = (self._median_db([b for b in post if b[0] <= split + self.FADER_EDGE_S])
+                - self._median_db([b for b in pre if b[0] > split - self.FADER_EDGE_S]))
+        if sign * edge < self.FADER_EDGE_SHARE * abs(delta):
+            return self._pending  # not at this split (or a crescendo)
+        held = self._median_db([b for b in post if b[0] > split + 0.5 * self.FADER_POST_S]) - pre_db
+        times = np.asarray([b[0] for b in post])
+        levels = np.asarray([self._db(b[1]) for b in post])
+        slope = float(np.polyfit(times - times[0], levels, 1)[0]) if len(post) >= 4 else 0.0
+        pre_shape, post_shape = self._median_shape(pre), self._median_shape(post)
+        distance = (self._shape_distance(post_shape, pre_shape)
+                    if pre_shape is not None and post_shape is not None else float("inf"))
+        accepted = (sign * held >= self.FADER_STEP_DB and abs(slope) <= self.FADER_MAX_SLOPE_DB_S
+                    and distance < 1.0)
+        self.step_log.append((round(split, 2), round(delta, 2), round(distance, 2),
+                              round(slope, 1), round(held, 2), accepted))
+        if accepted:
+            self._apply_gain_step(delta, self._mean_db(post))
+            blocks.clear()
+            self._pending = False
+        return self._pending
+
+    def _apply_gain_step(self, delta: float, held_db: float) -> None:
+        """Move everything measured in dBFS by the fader's step."""
+        factor = 10.0 ** (delta / 10.0)
+        if self.reference_db is not None:
+            self.reference_db += delta
+        shifted = [v + delta for v in self._window]
+        self._window.clear()
+        self._window.extend(shifted)
+        if self._jump_pow is not None:
+            self._jump_pow *= factor
+        self._short_pow = 10.0 ** (held_db / 10.0)
+        self._above_s = self._below_s = 0.0
+        self.gain_offset_db += delta
+        self.last_gain_step_db = delta
+        self.gain_steps += 1
+        self._since_gain_step = 0.0
+
+    def _update(self, rms: float, dt: float, centroid: Optional[float], track_changed: bool,
+                bands: Optional[Sequence[float]] = None) -> float:
         rms = float(rms) if math.isfinite(float(rms)) and rms > 0.0 else 0.0
         dt = min(1.0, max(1e-4, float(dt) if math.isfinite(float(dt)) else 0.05))
         if centroid is not None:
@@ -233,6 +379,8 @@ class GainFreeEnergy:
             if self._silent_s >= self.SILENCE_RESET_S and self.reference_db is not None:
                 self.release("silence")
             self._onset_rate = self._ema(self._onset_rate, 0.0, dt, self.CUE_TAU_S)
+            self._blocks.clear()
+            self._pending = False
             self.relative = self.level = self.cue = self.tier_energy = 0.0
             return 0.0
 
@@ -252,6 +400,9 @@ class GainFreeEnergy:
         if self.reference_db is None:
             self.reference_db = short_db + self.PRIOR_HEADROOM_DB
             self._jump_pow = self._short_pow
+        # A fader move shifts the reference (and the short-term level) at once.
+        pending = self._fader(power, dt, self._shape(centroid, bands))
+        short_db = self.short_db = self._db(self._short_pow)
         self._age += dt
         self._sample_acc += dt
         while self._sample_acc >= self.SAMPLE_S:
@@ -305,7 +456,10 @@ class GainFreeEnergy:
 
         self.relative = gate * 10.0 ** ((short_db - self.reference_db) / 20.0)
         self.level = min(1.0, self.REF_LEVEL * self.relative)
-        self.tier_energy = gate * (self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue)
+        if not pending:
+            # While a step is being weighed the tiers keep their last reading; the
+            # relative level carries on (D11's drop confirmation is timed on it).
+            self.tier_energy = gate * (self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue)
         return self.tier_energy
 
     # ------------------------------------------------------------------
@@ -324,4 +478,7 @@ class GainFreeEnergy:
             "heard_loud": bool(self._heard_loud),
             "releases": int(self.releases),
             "last_release": self.last_release,
+            "gain_offset_db": round(self.gain_offset_db, 2),
+            "gain_steps": int(self.gain_steps),
+            "level_jump": bool(self.level_jump),
         }

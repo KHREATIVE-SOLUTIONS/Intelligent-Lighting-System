@@ -33,6 +33,7 @@ back, so the detector's certainty, hysteresis and holds are unchanged whether
 or not anything is listening.
 """
 
+import copy
 import math
 import time
 from dataclasses import dataclass, field
@@ -1417,6 +1418,25 @@ class SectionManager:
             if target is not None and target != self._current_section:
                 self._execute_section_change(target)
         return decision.section
+
+    def detector_snapshot(self) -> "StreamingSectionDetector":
+        """A copy of the live detector's state (scalars only, so a shallow copy is whole)."""
+        return copy.copy(self._detector)
+
+    def replay_detector(self, snapshot: "StreamingSectionDetector", frames) -> str:
+        """Put the detector back to `snapshot` and run `frames` (detector.update kwargs) again.
+
+        Backlog #61: a fader move is recognised a second after it happens, by
+        which time the detector has taken that second at the wrong gain into its
+        running averages. Replaying it at the corrected gain makes the move as if
+        it had been known from the start. Only the detector is replayed: the
+        manager's section and the drop predictor are not touched, and the
+        replayed frames commit nothing outside it.
+        """
+        self._detector = snapshot
+        for kwargs in frames:
+            self._detector.update(**kwargs)
+        return self._detector.section
 
     def detect_section_from_energy(
         self,

@@ -600,6 +600,8 @@ async def lifespan(app: FastAPI):
                                     tier_energy=tier_energy(freq.get("tier_energy")),
                                     energy_relative=freq.get("energy_relative"),
                                     energy_reference_db=freq.get("energy_reference_db"),
+                                    energy_gain_offset_db=freq.get("energy_gain_offset_db"),
+                                    level_jump=freq.get("level_jump"),
                                     ml_data=ml_data,
                                 )
                         except Exception as e:

@@ -48,6 +48,7 @@ class Trace:
     hits: Dict[str, int] = field(default_factory=dict)
     last_drop: Optional[H.HitRecord] = None
     result: Optional[M.RunResult] = None
+    energy_status: Dict = field(default_factory=dict)
 
     def at(self, start: float, end: float) -> np.ndarray:
         times = np.asarray(self.t)
@@ -73,7 +74,9 @@ def _play(track: SA.SyntheticTrack) -> Trace:
         return out
 
     engine.update = update
-    trace.result = asyncio.run(M.run_track(track, engine=engine))
+    analyzer = M.AudioAnalyzer()
+    trace.result = asyncio.run(M.run_track(track, engine=engine, analyzer=analyzer))
+    trace.energy_status = analyzer.show_energy.status()
     trace.hits = dict(engine.smart_hits.counts)
     trace.last_drop = engine.smart_hits.last_drop
     return trace
@@ -284,6 +287,44 @@ def test_a_jump_in_level_alone_is_no_drop(quiet_loud_quiet):
     trace, _, _ = quiet_loud_quiet
     assert trace.hits.get(H.DROP, 0) == 0, trace.hits
     assert "drop" not in set(trace.section), _changes(trace, trace.section)
+
+
+# Fader moves on the same music: (time, gain in dB from then on).
+FADER_MOVES = ((0.0, -18.0), (10.0, 0.0), (45.0, -12.0), (50.0, 0.0))
+
+
+def _with_fader(track: SA.SyntheticTrack, moves=FADER_MOVES) -> SA.SyntheticTrack:
+    gain = np.ones(len(track.samples), dtype=np.float32)
+    for t, db in moves:
+        gain[int(t * track.sample_rate):] = 10.0 ** (db / 20.0)
+    return SA.SyntheticTrack(name=f"{track.name}+fader", samples=(track.samples * gain).astype(np.float32),
+                             sample_rate=track.sample_rate, bpm=track.bpm, beat_samples=track.beat_samples,
+                             downbeat_samples=track.downbeat_samples, drop_sample=track.drop_sample,
+                             tempo_change_sample=track.tempo_change_sample)
+
+
+@pytest.fixture(scope="module")
+def fader_run(arc) -> Trace:
+    return _play(_with_fader(arc))
+
+
+def test_a_fader_move_alone_moves_no_tier_and_fires_no_drop(runs, arc, fader_run):
+    """Same music, only the input level jumps: the show does what it did at 0 dB."""
+    reference = runs[0.0]
+    _assert_same_timeline("section", _changes(reference, reference.section),
+                          _changes(fader_run, fader_run.section), 0.0)
+    _assert_same_timeline("energy tier", _changes(reference, reference.tier),
+                          _changes(fader_run, fader_run.tier), 0.0)
+    # The real drop is still hit, once, on its downbeat; the fader is not hit.
+    assert fader_run.hits.get(H.DROP, 0) == 1, fader_run.hits
+    assert abs(fader_run.last_drop.t - arc.drop_time) <= 0.25 * 60.0 / arc.bpm
+
+
+def test_the_music_itself_is_never_taken_for_a_fader_move(runs):
+    """The arc's own steps (build, drop, breakdown) change the spectrum too."""
+    for gain in GAINS_DB:
+        status = runs[gain].energy_status
+        assert status["gain_steps"] == 0, (gain, status)
 
 
 # ---------------------------------------------------------------------------
