@@ -243,6 +243,62 @@ class GainFreeEnergy:
     SEND_TRUST_HEADROOM_DB = 0.05
     SEND_CORRECTION_MAX_DB = 24.0
 
+    # -- how loud the record is mastered (backlog #64) -------------------------
+    # #63 renders the loud part of every record at the nominal send, the level
+    # the harness's reference renders reach. Those peak at 0.35 (-9 dBFS); a
+    # released record peaks near full scale, so a loud club master's drop came
+    # out about 11 dB dimmer than at the normal input level before #63 (the
+    # club arc: 0.18 rig mean against 0.44).
+    #
+    # `plr_db` is the loud part's peaks over its loudness: the PERCENTILEth
+    # percentile of each SAMPLE_S slot's highest block peak, over the window's
+    # loud_db. A ratio of the track to itself, so no fader moves it. A hard
+    # limited master reads low (the club arc 6.9 dB, the same arc limited
+    # harder 4.0), a dynamic one high (the drop-contract track 9.2 to 9.3, the
+    # click and drum renders 9.4 to 12, the arc unlimited 10.5 to 16). Inside
+    # an intro, build or breakdown it reads about 15 dB on every record: the
+    # window then has no loud part, so it only counts in the loud part.
+    #
+    # `peak_send_db` is learned like the send (the same rules, the same trust)
+    # from where those peaks sit. `master_weight` (0..1) is how far the record
+    # reads as a loud master: 0 at MASTER_PLR_DYNAMIC_DB and over, 1 at
+    # MASTER_PLR_LOUD_DB and under. It moves only while the send is trusted and
+    # the window holds the record's loud part: the reference (the window's loud
+    # part) within MASTER_GATE_OPEN_DB of the learned send, fading out by
+    # MASTER_GATE_SHUT_DB under it. It holds otherwise, through intros, builds,
+    # breakdowns, silences and track changes, like the send. Measured on the
+    # club arc: the moment's own level is not enough, the build climbs to
+    # within 3 dB of the drop and reads 9 to 11 dB (the drop has left the
+    # window), which took the weight to 0.45 and the late build 6 dB down; a
+    # hard gate on it flipped a block apart at sends 0.07 dB apart, 0.11 dB.
+    #
+    # The peak send's last SEND_SETTLED_DB converges on PEAK_SETTLED_TAU_S, not
+    # #63's slower constant: that one is there for a loudness reference still
+    # climbing through a drop, and a master's peaks do not climb (the club
+    # arc's read -0.45 dBFS from the drop's first bars). With 10 s a send
+    # learned from below was still 0.13 dB off at the end of the arc, against
+    # 0 from above. The hold before brightening by more than that is kept, so
+    # a build's lower peaks brighten nothing.
+    #
+    # The correction is #63's, blended by `master_weight` towards the one that
+    # puts the loud part's peaks at NOMINAL_PEAK_DBFS (full scale): a loud
+    # master renders as it did at the normal input level before #63, at any
+    # gain. At weight 0 it is exactly #63's (the drop-contract track, whose
+    # reading never falls under 9.17 while trusted, renders exactly as before).
+    # A dynamic record mastered to full scale is rendered by #63 within about
+    # 2 dB of the peak anchor anyway, so the weight is what keeps material that
+    # peaks well under full scale (the reference renders, a quiet trio) from
+    # being lifted by the distance to full scale.
+    PLR_MIN_SAMPLES = 40
+    NOMINAL_PEAK_DBFS = 0.0
+    MASTER_PLR_LOUD_DB = 7.5
+    MASTER_PLR_DYNAMIC_DB = 8.75
+    MASTER_GATE_OPEN_DB = 1.0       # under the send
+    MASTER_GATE_SHUT_DB = 3.0       # under the send
+    MASTER_UP_TAU_S = 2.0
+    MASTER_DOWN_TAU_S = 4.0
+    PEAK_SETTLED_TAU_S = 4.0
+
     def __init__(self) -> None:
         self.reset()
 
@@ -296,6 +352,14 @@ class GainFreeEnergy:
         self._send_below_s = 0.0
         self.send_correction_db = 0.0
         self.level_energy = 0.0
+        # Backlog #64: the window's slot peaks (dBFS) and the mastering reading.
+        self._peak_window: Deque[float] = deque(maxlen=self._window.maxlen)
+        self._slot_peak_db = -120.0
+        self._peak_db: Optional[float] = None
+        self.plr_db: Optional[float] = None
+        self.peak_send_db = self.NOMINAL_PEAK_DBFS
+        self._peak_below_s = 0.0
+        self.master_weight = 0.0
 
     @property
     def level_jump(self) -> bool:
@@ -312,6 +376,9 @@ class GainFreeEnergy:
     def release(self, reason: str) -> None:
         """Fast release: the next music re-seeds the reference with the prior."""
         self._window.clear()
+        self._peak_window.clear()
+        self._slot_peak_db = -120.0
+        self._peak_db = self.plr_db = None    # the next record's own; the weight holds
         self._sample_acc = 0.0
         self.reference_db = None
         self._age = 0.0
@@ -334,15 +401,17 @@ class GainFreeEnergy:
         return old + (new - old) * (1.0 - math.exp(-dt / max(1e-3, tau)))
 
     def update(self, rms: float, dt: float, centroid: Optional[float] = None,
-               track_changed: bool = False, bands: Optional[Sequence[float]] = None) -> float:
+               track_changed: bool = False, bands: Optional[Sequence[float]] = None,
+               peak: Optional[float] = None) -> float:
         """Advance one analysis block; returns `tier_energy`. Never raises.
 
         `rms` is the block's RMS (full scale 1.0), `centroid` its spectral
         centroid in Hz (None: no spectral cue this block), `bands` its band
-        energies as shares of the spectrum (for telling a fader move from music).
+        energies as shares of the spectrum (for telling a fader move from music),
+        `peak` its highest absolute sample (None: no mastering reading, #64).
         """
         try:
-            return self._update(rms, dt, centroid, track_changed, bands)
+            return self._update(rms, dt, centroid, track_changed, bands, peak)
         except Exception:
             self.relative = self.short_relative = self.level = self.tier_energy = 0.0
             self.level_energy = 0.0
@@ -474,49 +543,84 @@ class GainFreeEnergy:
         shifted = [v + delta for v in self._window]
         self._window.clear()
         self._window.extend(shifted)
+        peaks = [v + delta for v in self._peak_window]
+        self._peak_window.clear()
+        self._peak_window.extend(peaks)
+        self._slot_peak_db += delta
+        if self._peak_db is not None:
+            self._peak_db += delta
         if self._jump_pow is not None:
             self._jump_pow *= factor
         self._short_pow = 10.0 ** (held_db / 10.0)
         self._above_s = self._below_s = 0.0
         # The send moved by exactly the step (learned or still the nominal one).
         self.send_ref_db += delta
+        self.peak_send_db += delta
         self.gain_offset_db += delta
         self.last_gain_step_db = delta
         self.gain_steps += 1
         self._since_gain_step = 0.0
 
+    def _learn(self, send: float, target: float, below_s: float, dt: float,
+               settled_tau: Optional[float] = None) -> tuple:
+        """One step of the send learner (#63's rules); returns (send, below_s).
+
+        Dimming (the target over the send) is safe at once. The last
+        SEND_SETTLED_DB brightens slowly with no hold, and the hold starts
+        again, so a later dip waits for it at every send alike (whichever side
+        each send converged from). More than SEND_SETTLED_DB under the send,
+        brightening waits until the target has stayed there for the hold, then
+        converges briskly; untrusted stretches (a breakdown re-seeded, a step
+        weighed) pause the hold, because the caller does not call this then.
+        """
+        if target >= send:
+            return self._ema(send, target, dt, self.SEND_UP_TAU_S), 0.0
+        if target >= send - self.SEND_SETTLED_DB:
+            tau = self.SEND_SETTLED_TAU_S if settled_tau is None else settled_tau
+            return self._ema(send, target, dt, tau), 0.0
+        below_s += dt
+        if below_s >= self.SEND_DOWN_HOLD_S:
+            send = self._ema(send, target, dt, self.SEND_DOWN_TAU_S)
+        return send, below_s
+
     def _update_send(self, rms: float, dt: float, pending: bool) -> None:
-        """Backlog #63: learn the send from a trusted reference; set `level_energy`."""
+        """Backlog #63: learn the send from a trusted reference; set `level_energy`.
+
+        Backlog #64: also learn where the loud part's peaks sit (`peak_send_db`)
+        and how hard the record is mastered (`master_weight`), and render a
+        loud master as if its peaks sat at full scale.
+        """
         trusted = (self.reference_db is not None and self.headroom_db <= self.SEND_TRUST_HEADROOM_DB
                    and not pending and not self.level_jump)
         if trusted:
-            target = float(self.reference_db)
             self.send_learned = True
-            if target >= self.send_ref_db:
-                # Dimming is safe at once.
-                self._send_below_s = 0.0
-                self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_UP_TAU_S)
-            elif target >= self.send_ref_db - self.SEND_SETTLED_DB:
-                # Settled: the last dB brightens slowly with no hold, and the
-                # hold starts again, so a later dip waits for it at every send
-                # alike (whichever side each send converged from).
-                self._send_below_s = 0.0
-                self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_SETTLED_TAU_S)
-            else:
-                # More than SEND_SETTLED_DB under the send: brightening waits
-                # until the reference has stayed there for the hold, then
-                # converges briskly. Untrusted stretches (a breakdown
-                # re-seeded, a step weighed) pause the hold.
-                self._send_below_s += dt
-                if self._send_below_s >= self.SEND_DOWN_HOLD_S:
-                    self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_DOWN_TAU_S)
+            self.send_ref_db, self._send_below_s = self._learn(
+                self.send_ref_db, float(self.reference_db), self._send_below_s, dt)
+            if self._peak_db is not None:
+                self.peak_send_db, self._peak_below_s = self._learn(
+                    self.peak_send_db, self._peak_db, self._peak_below_s, dt, self.PEAK_SETTLED_TAU_S)
+            # How far the window holds the record's loud part: open with the
+            # reference at most MASTER_GATE_OPEN_DB under the send, shut at
+            # MASTER_GATE_SHUT_DB under it, linear between, so a send a few
+            # hundredths of a dB off moves the weight by as little.
+            closeness = float(self.reference_db) - self.send_ref_db
+            gate = (closeness + self.MASTER_GATE_SHUT_DB) / (self.MASTER_GATE_SHUT_DB - self.MASTER_GATE_OPEN_DB)
+            gate = min(1.0, max(0.0, gate))
+            if self.plr_db is not None and gate > 0.0:
+                span = self.MASTER_PLR_DYNAMIC_DB - self.MASTER_PLR_LOUD_DB
+                goal = min(1.0, max(0.0, (self.MASTER_PLR_DYNAMIC_DB - self.plr_db) / span))
+                tau = self.MASTER_UP_TAU_S if goal > self.master_weight else self.MASTER_DOWN_TAU_S
+                self.master_weight = self._ema(self.master_weight, goal, dt * gate, tau)
         correction = self.NOMINAL_REF_DBFS - self.send_ref_db
+        if self.master_weight > 0.0:
+            at_full_scale = self.NOMINAL_PEAK_DBFS - self.peak_send_db
+            correction = (1.0 - self.master_weight) * correction + self.master_weight * at_full_scale
         correction = max(-self.SEND_CORRECTION_MAX_DB, min(self.SEND_CORRECTION_MAX_DB, correction))
         self.send_correction_db = correction
         self.level_energy = min(1.0, self.RAW_SCALE * rms * 10.0 ** (correction / 20.0))
 
     def _update(self, rms: float, dt: float, centroid: Optional[float], track_changed: bool,
-                bands: Optional[Sequence[float]] = None) -> float:
+                bands: Optional[Sequence[float]] = None, peak: Optional[float] = None) -> float:
         rms = float(rms) if math.isfinite(float(rms)) and rms > 0.0 else 0.0
         dt = min(1.0, max(1e-4, float(dt) if math.isfinite(float(dt)) else 0.05))
         if centroid is not None:
@@ -575,15 +679,23 @@ class GainFreeEnergy:
         pending = self._fader(power, dt, self._shape(centroid, bands))
         short_db = self.short_db = self._db(self._short_pow)
         self._age += dt
+        if peak is not None and math.isfinite(float(peak)) and peak > 0.0:
+            self._slot_peak_db = max(self._slot_peak_db, 20.0 * math.log10(float(peak)))
         self._sample_acc += dt
         while self._sample_acc >= self.SAMPLE_S:
             self._sample_acc -= self.SAMPLE_S
             self._window.append(short_db)
+            if self._slot_peak_db > -120.0:
+                self._peak_window.append(self._slot_peak_db)
+            self._slot_peak_db = -120.0
         if len(self._window) >= self.MIN_SAMPLES:
             values = np.fromiter(self._window, float)
             loud_db, quiet_db = (float(v) for v in np.percentile(values, (self.PERCENTILE, self.LOW_PERCENTILE)))
         else:
             loud_db = quiet_db = short_db
+        if len(self._peak_window) >= self.PLR_MIN_SAMPLES and len(self._window) >= self.PLR_MIN_SAMPLES:
+            self._peak_db = float(np.percentile(np.fromiter(self._peak_window, float), self.PERCENTILE))
+            self.plr_db = self._peak_db - loud_db
         spread = loud_db - quiet_db
         if spread >= self.SPREAD_KNOWN_DB:
             self._heard_loud = True
@@ -680,4 +792,7 @@ class GainFreeEnergy:
             "send_ref_db": round(self.send_ref_db, 2),
             "send_learned": bool(self.send_learned),
             "send_correction_db": round(self.send_correction_db, 2),
+            "plr_db": round(self.plr_db, 2) if self.plr_db is not None else None,
+            "peak_send_db": round(self.peak_send_db, 2),
+            "master_weight": round(self.master_weight, 3),
         }

@@ -415,7 +415,8 @@ class AudioAnalyzer:
             rate = float(self.sample_rate) if self.sample_rate else 44100.0
             show.update(float(self.rms_energy), n / rate if n else 0.05,
                         centroid=float(self.spectral_centroid), track_changed=track_changed,
-                        bands=list(self.current_bands.values()))
+                        bands=list(self.current_bands.values()),
+                        peak=float(np.max(np.abs(audio_data))) if n else None)
         except Exception:
             pass
         frequency_result["energy_gain_offset_db"] = round(float(show.gain_offset_db), 2)
