@@ -585,11 +585,19 @@ class AutoDimmer:
     # --- per frame ----------------------------------------------------------
 
     def render(self, section: str, energy: float, beat: BeatInput, now: float,
-               selection: Sequence[Hashable], positions: Optional[Mapping] = None) -> Dict[Hashable, float]:
-        """The auto layer's levels on this frame. Empty until the first look lands."""
+               selection: Sequence[Hashable], positions: Optional[Mapping] = None,
+               level_energy: Optional[float] = None) -> Dict[Hashable, float]:
+        """The auto layer's levels on this frame. Empty until the first look lands.
+
+        `energy` picks the tier (and so the look); `level_energy`, when given,
+        scales the levels instead of it. Backlog #61: the engine picks on the
+        energy against the track (gain free) and scales on the raw level, as
+        the rest of the look does, so a room tone above the analyser's floor is
+        not lit and a drop keeps its contrast over its build.
+        """
         self.engaged = True
         self.last_section = section
-        self._follow(float(energy), float(now))
+        self._follow(float(energy if level_energy is None else level_energy), float(now))
         if not selection:
             self.fx.clear()
             self.director.release()

@@ -1458,11 +1458,11 @@ class EffectsEngine:
 
         section = (self._rebuild_section or "verse").lower()
         bpm = max(60.0, min(190.0, float(self._smoothed_movement_bpm)))
-        # Backlog #61: the look's own levels read the energy as a full-scale feed
-        # would give it, so the rig looks the same at any input gain (and the
-        # flash ledger D11 shares sees the same frames). Under the analyser's
-        # noise floor this is exactly 0, as the raw level was.
-        energy = self.gain_free_level()
+        # The look's own levels stay on the raw energy (backlog #61 left them):
+        # the drop-landing contracts (tests/musical) are tuned on the contrast it
+        # gives between a build and its drop, and it keeps a room tone dark. The
+        # decisions on top of it (tiers, looks, hits, restraint) are gain free.
+        energy = max(0.0, min(1.0, float(self.audio_features.energy)))
         bass = max(0.0, min(1.0, float(self.audio_features.bass)))
         high = max(0.0, min(1.0, float(self.audio_features.high)))
         flux = float(getattr(self.audio_state, "spectral_flux", 0.0) or 0.0)
@@ -3538,10 +3538,15 @@ class EffectsEngine:
             return 0.0
         return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
 
-    # Backlog #61: the raw level a full-scale club master reads at its reference
-    # (its drop, rms x 2, measured at about 0.72). `gain_free_level` puts the
-    # level-ratio consumers on that scale at any input gain.
-    GAIN_FREE_LEVEL_AT_REFERENCE = 0.7
+    # Backlog #61: the raw level (rms x 2) the loud part of a track reads at on
+    # the reference renders the drop and hit constants were tuned on
+    # (tests/musical, peak 0.35: drops about 0.2 to 0.25). `gain_free_level`
+    # puts the level-ratio consumers on that scale at any input gain, so their
+    # tuned behaviour at 0 dB is what every gain gets. (0.7, a released club
+    # master's raw drop, made the drop anticipation's absolute-rate build
+    # reference forget three times too slowly against it, and its drops stopped
+    # confirming on the reference renders.)
+    GAIN_FREE_LEVEL_AT_REFERENCE = 0.25
 
     def gain_free_level(self, clip: bool = True) -> float:
         """The raw-scale energy as the track's reference would give it at full scale.
@@ -3561,21 +3566,12 @@ class EffectsEngine:
         value = max(0.0, value)
         return min(1.0, value) if clip else value
 
-    def _detector_energy(self, raw: Optional[float] = None, offset_db: Optional[float] = None) -> float:
-        """The section detector's input: the raw level, less any fader move.
-
-        The detector measures every feature against its own running centre, so
-        a steady gain does not move it; a step in the gain does, for the half
-        minute its centre takes to follow. A step the analyser recognised as a
-        fader move is taken back out here (backlog #61).
-        """
+    def _detector_energy(self, raw: Optional[float] = None, factor: float = 1.0) -> float:
+        """The section detector's input: the raw level (times `factor` on a replay)."""
         raw = float(self.audio_features.energy or 0.0) if raw is None else float(raw)
-        offset = self._gain_offset_db if offset_db is None else offset_db
         if not math.isfinite(raw):
             return 0.0
-        if offset:
-            raw *= 10.0 ** (-offset / 20.0)
-        return max(0.0, min(1.0, raw))
+        return max(0.0, min(1.0, raw * factor))
 
     # How long the detector tape keeps: more than the analyser needs to decide
     # a fader move (GainFreeEnergy.FADER_POST_S) plus a frame or two.
@@ -3584,12 +3580,17 @@ class EffectsEngine:
     def _detector_tape_step(self, delta_time: float, kwargs: Dict) -> None:
         """Backlog #61: keep the detector's recent frames, and replay them after a fader move.
 
-        The analyser recognises a fader move FADER_POST_S after it happened. The
-        detector has taken that second at the wrong gain into its running
+        The detector measures every feature against its own running centre, so
+        a steady gain does not move it, but a step in the gain does: the
+        analyser recognises a fader move FADER_POST_S after it happened, and by
+        then the detector has taken that second's jump into its running
         averages (enough to read a build that is not there). So each frame's
-        detector state and inputs are kept for a moment, and when a new fader
-        offset arrives the detector is put back to just before the move and the
-        frames since are run again at the corrected gain. Only for a gain-free
+        detector state and inputs are kept for a moment. When a new fader move
+        arrives, the detector is put back to just before it, its level history
+        is rescaled to the new gain, and the frames since are run again: the
+        move is as if the music had always been at that gain. No offset is
+        kept, so a cut to another record mistaken for a fader move costs the
+        detector nothing but the old record's level. Only for a gain-free
         source; a hand-driven engine keeps no tape.
         """
         if self._tier_energy is None:
@@ -3600,16 +3601,20 @@ class EffectsEngine:
         offset = self._gain_offset_db
         tape = self._detector_tape
         if offset != self._detector_offset:
-            old, self._detector_offset = self._detector_offset, offset
+            step_db = offset - self._detector_offset
+            self._detector_offset = offset
+            factor = 10.0 ** (step_db / 20.0)
             split = now - GainFreeEnergy.FADER_POST_S
             records = [r for r in tape if r[0] >= split - 0.05]
             if records:
                 frames = []
                 for t, _snapshot, dt, raw, kw in records:
+                    # Frames before the move are taken at the new gain too.
                     frames.append(dict(kw, delta_time=dt,
-                                       energy=self._detector_energy(raw, offset if t >= split else old)))
+                                       energy=self._detector_energy(raw, 1.0 if t >= split else factor)))
                 try:
-                    self.section_manager.replay_detector(copy.copy(records[0][1]), frames)
+                    self.section_manager.replay_detector(copy.copy(records[0][1]), frames,
+                                                         level_factor=factor)
                 except Exception:
                     pass
             tape.clear()
@@ -3709,9 +3714,12 @@ class EffectsEngine:
         if auto_allowed and self._auto_dimmer_playing():
             beat = beat or self.group_dimmer_beat()
             manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
-            energy = self.show_energy()  # backlog #61: against the track, not the fader
+            # Backlog #61: the look is picked on the energy against the track (gain
+            # free); its levels still scale on the raw level, like the rest of the look.
+            energy = self.show_energy()
+            level_energy = max(0.0, min(1.0, float(self.audio_features.energy)))
             if self._auto_quiet_since is not None:
-                energy = 0.0  # silence is dark at once
+                energy = level_energy = 0.0  # silence is dark at once
             # D12: the reserve tools the restraint budget has not opened yet.
             auto.director.fast_chase_allowed = self.restraint.allows(busking.FAST_CHASE)
             auto.director.wide_chase_allowed = self.restraint.allows(busking.FULL_RIG)
@@ -3720,6 +3728,7 @@ class EffectsEngine:
             auto_levels = auto.render(
                 self._rebuild_section, energy, beat, now,
                 self._auto_dimmer_selection(manual), self.fixtures.fixtures,
+                level_energy=level_energy,
             )
             yields = self._auto_dimmer_yields()
             auto.yielding = yields
@@ -5439,7 +5448,13 @@ class EffectsEngine:
         # Strobe
         if self.config.strobe_enabled:
             if selection.strobe_on_drop:
-                self.trigger_drop_strobe()
+                # The legacy drop strobe sequence only. `trigger_drop_strobe` is
+                # the operator's Drop: it also holds the autopilot in a drop
+                # section for 8 s, which from here put a drop on the decision
+                # engine's own guess, past the section detector and the
+                # level-jump veto, and only when the input level let its build
+                # test pass (backlog #61). The detector names the drops.
+                self.drop_sequence.trigger_drop()
             elif selection.strobe_preset in STROBE_PRESETS:
                 self._take_preset(self.strobe, "strobe", STROBE_PRESETS, selection.strobe_preset)
             else:

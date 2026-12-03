@@ -341,7 +341,9 @@ def _feed(meter: GainFreeEnergy, levels_db: Sequence[float], dt: float = 0.05, c
 
 def test_scaling_the_input_scales_nothing():
     rng = np.random.default_rng(61)
-    levels = np.concatenate([rng.normal(-28, 2, 400), rng.normal(-14, 2, 600), rng.normal(-24, 2, 300)])
+    # Both copies stay above the noise floor (-48 dBFS): the quietest scaled
+    # level is about -16 - 18 - 8 = -42 dBFS.
+    levels = np.concatenate([rng.normal(-16, 2, 400), rng.normal(-4, 2, 600), rng.normal(-12, 2, 300)])
     a = _feed(GainFreeEnergy(), levels)
     b = _feed(GainFreeEnergy(), levels - 18.0)
     assert np.max(np.abs(a - b)) < 1e-9

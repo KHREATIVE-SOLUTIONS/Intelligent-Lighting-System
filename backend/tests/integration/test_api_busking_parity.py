@@ -40,8 +40,12 @@ class TestBuskingParityApi:
     async def test_parity_status_is_read_only_and_rides_on_the_group_dimmer_status(self, client: AsyncClient,
                                                                                   parity_engine):
         body = (await client.get("/api/effects/group-dimmer/busking")).json()
-        # D12b added the palette libraries' read-only block.
-        assert set(body) == {"governor", "venue", "restraint", "palettes"}
+        # D12b added the palette libraries' read-only block; backlog #61 the energy
+        # meter's (what the tiers read and the reference it is measured against).
+        assert set(body) == {"governor", "venue", "restraint", "palettes", "energy"}
+        # No analyser feeds this engine, so the tiers read the input level.
+        assert body["energy"]["source"] == "input level" and body["energy"]["reference_db"] is None
+        assert 0.0 <= body["energy"]["tier_energy"] <= 1.0
         assert body["venue"]["style"] == "club"
         assert body["governor"]["min_hold_bars"] == 2
         assert set(body["restraint"]["reserved"]) | set(body["restraint"]["open"]) == {

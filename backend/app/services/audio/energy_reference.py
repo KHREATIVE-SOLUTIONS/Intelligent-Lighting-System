@@ -70,8 +70,13 @@ class GainFreeEnergy:
     """Energy relative to the recent track, not to the input level."""
 
     # -- the absolute floor ----------------------------------------------------
-    NOISE_FLOOR_DBFS = -55.0     # below: no music (room tone is about -60)
-    GATE_SPAN_DB = 6.0           # fully open this far above the floor
+    # Below the floor nothing is music; music starts MUSIC_ON_DB above it, so a
+    # noise sitting on the floor never flickers in. Over the floor the reading
+    # is not scaled (a soft gate would make a quiet send read lower than a
+    # loud one). -48 dBFS keeps the harness's -50 dBFS room tone dark and
+    # leaves a calm intro on a -18 dB send (about -42 dBFS) clear of it.
+    NOISE_FLOOR_DBFS = -48.0
+    MUSIC_ON_DB = 3.0
 
     # -- short-term loudness ---------------------------------------------------
     SHORT_TAU_S = 0.4            # power mean: rides over single kicks, not bars
@@ -143,6 +148,14 @@ class GainFreeEnergy:
     FADER_MAX_SLOPE_DB_S = 6.0
     FADER_CENTROID_TOL = 0.15    # |log ratio| of the average centroid (about 16%)
     FADER_SHARES_TOL = 0.10      # L1 distance of the average band shares
+    # A step whose blocks since its edge already differ in shape by this much
+    # (in units of the tolerances above), over at least FADER_EARLY_BLOCKS, is
+    # music, not a fader: it is let go at once. A step counts as a level jump
+    # (no drop named) only once FADER_LIKE_BLOCKS since its edge look like one.
+    FADER_EARLY_REJECT = 2.0
+    TIER_HOLD_LOOKBACK_S = 0.4   # how far back the held tier reading is taken from
+    FADER_EARLY_BLOCKS = 3
+    FADER_LIKE_BLOCKS = 2
     LEVEL_JUMP_HOLD_S = 4.0      # a fader move counts as a jump this long
 
     # -- the reading -----------------------------------------------------------
@@ -185,6 +198,7 @@ class GainFreeEnergy:
         self.releases = 0
         self.last_release: Optional[str] = None
         self.relative = 0.0
+        self.short_relative = 0.0
         self.level = 0.0
         self.cue = 0.0
         self.tier_energy = 0.0
@@ -194,6 +208,12 @@ class GainFreeEnergy:
         # blocks as (seconds, power, shape or None).
         self._blocks: Deque[tuple] = deque()
         self._pending = False
+        self._fader_like = False
+        self._edge: Optional[Dict] = None
+        self._edge_quiet_until = float("-inf")
+        self._was_pending = False
+        self._held_tier = 0.0
+        self._tier_hist: Deque[tuple] = deque()
         self.gain_offset_db = 0.0
         self.gain_steps = 0
         self.last_gain_step_db = 0.0
@@ -211,9 +231,9 @@ class GainFreeEnergy:
         and while the level stands JUMP_NOT_DROP_DB over the track's reference
         (a louder record cut in). The engine names no drop meanwhile.
         """
-        if self._pending or self._since_gain_step < self.LEVEL_JUMP_HOLD_S:
+        if self._fader_like or self._since_gain_step < self.LEVEL_JUMP_HOLD_S:
             return True
-        return self.music and self.relative >= 10.0 ** (self.JUMP_NOT_DROP_DB / 20.0)
+        return self.music and self.short_relative >= 10.0 ** (self.JUMP_NOT_DROP_DB / 20.0)
 
     def release(self, reason: str) -> None:
         """Fast release: the next music re-seeds the reference with the prior."""
@@ -250,7 +270,7 @@ class GainFreeEnergy:
         try:
             return self._update(rms, dt, centroid, track_changed, bands)
         except Exception:
-            self.relative = self.level = self.tier_energy = 0.0
+            self.relative = self.short_relative = self.level = self.tier_energy = 0.0
             return 0.0
 
     def _shape(self, centroid: Optional[float], bands: Optional[Sequence[float]]) -> Optional[np.ndarray]:
@@ -301,8 +321,7 @@ class GainFreeEnergy:
             self._pending = False
             return False
         pre_db = self._median_db(pre)
-        recent_db = self._mean_db([b for b in post if b[0] > now - self.FADER_EDGE_S])
-        self._pending = abs(recent_db - pre_db) >= self.FADER_STEP_DB
+        self._latch_step(pre, post, pre_db, now)
         if pre[0][0] > split - 0.8 * self.FADER_PRE_S or self.reference_db is None:
             return self._pending  # not a full second before the split yet
         delta = self._median_db(post) - pre_db
@@ -327,8 +346,50 @@ class GainFreeEnergy:
         if accepted:
             self._apply_gain_step(delta, self._mean_db(post))
             blocks.clear()
-            self._pending = False
+            self._edge = None
+            self._pending = self._fader_like = False
         return self._pending
+
+    def _latch_step(self, pre, post, pre_db: float, now: float) -> None:
+        """Follow a possible step from its edge until the split test decides it.
+
+        Latched when the last FADER_EDGE_S stands FADER_STEP_DB off the level
+        before; the level and shape before are kept. While latched every block
+        since the edge is weighed (a growing set, so one hat or kick is a
+        minority): the step falling back (a kick dying away) or a different
+        shape (music: a drop's kick and bass, a breakdown) lets it go at once.
+        `_pending` (the tiers hold) is the latch; `_fader_like` (no drop is
+        named) needs FADER_LIKE_BLOCKS since the edge that still look like a
+        fader, so a real drop is never held back.
+        """
+        edge = self._edge
+        if edge is None:
+            recent = [b for b in post if b[0] > now - self.FADER_EDGE_S]
+            if (now >= self._edge_quiet_until and recent
+                    and abs(self._mean_db(recent) - pre_db) >= self.FADER_STEP_DB):
+                start = recent[0][0]
+                self._edge = edge = {"t": start, "db": pre_db, "shape": self._median_shape(pre),
+                                     "up": self._mean_db(recent) > pre_db}
+            else:
+                self._pending = self._fader_like = False
+                return
+        since = [b for b in post if b[0] >= edge["t"]]
+        step = self._mean_db(since) - edge["db"]
+        holding = (step >= self.FADER_STEP_DB) if edge["up"] else (step <= -self.FADER_STEP_DB)
+        shape = self._median_shape(since)
+        distance = (self._shape_distance(shape, edge["shape"])
+                    if shape is not None and edge["shape"] is not None else 0.0)
+        music = len(since) >= self.FADER_EARLY_BLOCKS and distance >= self.FADER_EARLY_REJECT
+        if not holding or music or now - edge["t"] > self.FADER_POST_S + self.FADER_EDGE_S:
+            if music:
+                # Not on this same edge again; a fader move right after it (a
+                # kick just before the fader) must still be caught.
+                self._edge_quiet_until = now + self.FADER_EDGE_S
+            self._edge = None
+            self._pending = self._fader_like = False
+            return
+        self._pending = True
+        self._fader_like = len(since) >= self.FADER_LIKE_BLOCKS and distance < 1.0
 
     def _apply_gain_step(self, delta: float, held_db: float) -> None:
         """Move everything measured in dBFS by the fader's step."""
@@ -368,20 +429,22 @@ class GainFreeEnergy:
         short_db = self._db(self._short_pow)
         self.short_db = short_db
 
-        gate = (short_db - self.NOISE_FLOOR_DBFS) / self.GATE_SPAN_DB
-        gate = min(1.0, max(0.0, gate))
         if block_db < self.NOISE_FLOOR_DBFS:
             self._silent_s += dt
         else:
             self._silent_s = 0.0
-        self.music = gate > 0.0 and self._silent_s < self.SILENCE_BLOCKS_S
+        line = self.NOISE_FLOOR_DBFS + (0.0 if self.music else self.MUSIC_ON_DB)
+        self.music = short_db > line and self._silent_s < self.SILENCE_BLOCKS_S
+        gate = 1.0
         if not self.music:
             if self._silent_s >= self.SILENCE_RESET_S and self.reference_db is not None:
                 self.release("silence")
             self._onset_rate = self._ema(self._onset_rate, 0.0, dt, self.CUE_TAU_S)
             self._blocks.clear()
-            self._pending = False
-            self.relative = self.level = self.cue = self.tier_energy = 0.0
+            self._pending = self._fader_like = self._was_pending = False
+            self._edge = None
+            self._tier_hist.clear()
+            self.relative = self.short_relative = self.level = self.cue = self.tier_energy = 0.0
             return 0.0
 
         # Cues: both ratios, so the fader moves neither.
@@ -454,12 +517,32 @@ class GainFreeEnergy:
         else:
             self._below_s = 0.0
 
-        self.relative = gate * 10.0 ** ((short_db - self.reference_db) / 20.0)
-        self.level = min(1.0, self.REF_LEVEL * self.relative)
-        if not pending:
-            # While a step is being weighed the tiers keep their last reading; the
-            # relative level carries on (D11's drop confirmation is timed on it).
-            self.tier_energy = gate * (self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue)
+        # Two relative levels. The tiers read the short-term one (a bar-scale
+        # judgement). `relative` is the block's own level against the reference:
+        # the gain-free twin of the raw block energy the onset, drop and accent
+        # logic was tuned on, kick transients included (a drop confirms on its
+        # kicks standing over the build's peak, which a smoothed level hides).
+        self.short_relative = gate * 10.0 ** ((short_db - self.reference_db) / 20.0)
+        self.relative = gate * 10.0 ** ((self._db(power) - self.reference_db) / 20.0)
+        self.level = min(1.0, self.REF_LEVEL * self.short_relative)
+        reading = gate * (self.LEVEL_WEIGHT * self.level + self.CUE_WEIGHT * self.cue)
+        if pending:
+            # While a step is being weighed the tiers keep the reading from before
+            # its edge (the lowest of the last moment for a step up, the highest
+            # for a step down, so a block that slipped in before the latch does
+            # not stick). The relative level carries on: D11's drop confirmation
+            # is timed on it.
+            if not self._was_pending:
+                recent = [v for t, v in self._tier_hist if t >= self._clock - self.TIER_HOLD_LOOKBACK_S]
+                up = self._edge is None or self._edge.get("up", True)
+                self._held_tier = (min(recent) if up else max(recent)) if recent else self.tier_energy
+            self.tier_energy = self._held_tier
+        else:
+            self.tier_energy = reading
+        self._was_pending = pending
+        self._tier_hist.append((self._clock, reading))
+        while self._tier_hist and self._clock - self._tier_hist[0][0] > self.TIER_HOLD_LOOKBACK_S:
+            self._tier_hist.popleft()
         return self.tier_energy
 
     # ------------------------------------------------------------------
