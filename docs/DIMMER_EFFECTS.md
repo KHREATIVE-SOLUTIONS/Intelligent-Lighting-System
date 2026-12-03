@@ -2044,7 +2044,8 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     it reads as the music getting louder or quieter until the window follows.
   - **A recognised fader move takes a second.** The tiers hold through it, but for that second D11's
     onsets see the jump (perhaps an accent). For 4 s after it no drop is named.
-  - **The rig's brightness still follows the input level (the biggest limit).** The decisions are
+  - ~~**The rig's brightness still follows the input level (the biggest limit).**~~ Fixed by task #63
+    once the send is learned (see "Gain-free brightness"). As it stood after #61: the decisions are
     gain free; the levels they are rendered at (the look, D5's envelope) are raw, as the drop-landing
     contracts and the dark room-tone floor need. A -18 dB send makes the same choices, much dimmer,
     and D11's accents (granted against those levels) come out differently. Making the levels gain free
@@ -2138,6 +2139,110 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - Because pacing only slows the release, a busy pulsing build takes somewhat longer than a bar to
     recover: about 1.1 bars on the unit test's build. A look that rises for most of the bar could
     stretch it towards the two-bar floor.
+
+## Gain-free brightness (task #63: the rig is as bright at -18 dB as at 0 dB)
+
+- **Symptom:** after #61 a -18 dB send made the same choices as a 0 dB one, much dimmer. Measured on
+  the club arc: drop rig mean 0.398 at 0 dB, 0.255 at -6, 0.147 at -12, 0.079 at -18; the intro,
+  build and breakdown the same way.
+- **Root cause:** every level the rig renders was a multiple of `audio_features.energy`, the raw
+  `min(1, 2 x rms)`, and that is a multiple of the send. Where it scaled intensity:
+  - the look renderer (`_update_fixtures_rebuild`):
+    - every look level (beams under the look's dimmer effect and chase, the renderer's own chase,
+      bars, washes, the bed, the breakdown, the snare burst's floor);
+    - the drop bed (`min(0.80, energy x 2.6)`) and the crossing into it;
+    - the gates that light or flash a fixture: the drop strobe's rate line (0.65), the snare
+      strobe's absolute floor, the white lift (0.68), the dimmer clock's reset at energy 0;
+  - D5's level envelope (`render(..., level_energy=)`, every auto level x `min(1, envelope / 0.7)`);
+  - the legacy renderer: Layer 1's base intensity, the dimmer effect's `intensity *= energy`, the
+    busking floor `0.45 x energy` and the x1.9 lift with their 0.05 gates;
+  - non-reactive busking: the clocked chase's levels and the drop strobe's 0.58 line;
+  - `_on_beat`: the white strobe flash (0.85) and the white accent lift (0.82, 0.7).
+
+  D11's hit levels are not energy-scaled; its hits and accents are granted by the flash ledger
+  against the rendered levels, so they follow from the above.
+- **What changed:**
+  - *The meter* (`GainFreeEnergy.level_energy`): the raw level as it would arrive at the send the
+    look was tuned on: `2 x rms x 10^((NOMINAL_REF_DBFS - send_ref_db) / 20)`.
+    - `NOMINAL_REF_DBFS` (-17.5 dBFS) is where #61's reference settles on the reference renders the
+      look and the drop contracts were tuned on (`tests/musical`, measured -16.4 to -18.9).
+    - `send_ref_db`, the send, starts there. It follows #61's `reference_db` only while that can be
+      trusted: the prior headroom gone, no level step being weighed, no level jump. Towards a
+      louder reference it moves with a 6 s time constant; towards a quieter one, 20 s. A build can
+      make the track "heard loud" before its loud part arrives (measured: trusted at -28 dB for a
+      few seconds), and that error only ever brightens.
+    - It **holds** through silence, releases and track changes (the booth's send outlives a
+      record), and moves by a recognised fader step at once. The correction is capped at +/-24 dB.
+    - Under the noise floor `level_energy` is exactly 0. It is computed from the unclipped RMS (the
+      raw `min(1, 2 x rms)` clips on a hot feed), on the same block, so nothing is buffered.
+  - *Transport:* the analyser publishes `level_energy` with the frequency data; `main.py`, the
+    websocket and the musical harness pass it to `update_audio(level_energy=)`.
+  - *Engine:* `level_energy()` feeds every site above. Without a gain-free source (hand-driven
+    tests, the demo) it is the raw level, as before. Audio loss settles it with the rest of the
+    audio state. The busking status's `energy` block shows it.
+  - **Why not the block's ratio to #61's reference directly?** That was tried first
+    (`0.25 x energy_relative`). From a cold start the reference carries 8 dB of prior headroom, so:
+    - a record that starts loud rendered at 0.4x for 20 s and more. The dense track's p95 fell to
+      0.11, against `test_harness_reads_the_real_engine_not_a_model`'s 0.25;
+    - a -45 dBFS room tone, measured against itself, lit the rig
+      (`test_a_steady_noise_floor_leaves_the_rig_dark`).
+
+    Until the send is known, the rig renders exactly as before, so both stay as they were.
+- **Measured after** (the club arc twice, then its drop after the breakdown, then silence, at 0, -6,
+  -12 and -18 dB):
+  - the send is learned exactly the fader's step apart (corrections -10.13, -4.13, +1.87, +7.87 dB);
+  - on the second pass the level the rig scales on agrees to 4 decimals. The rig mean agrees within
+    0.002 in every section, and each fixture's section mean within 0.015 (a chase phase). The
+    median frame differs by under 0.001; the rest is a chase step or strobe flash a frame apart;
+  - the drop after the breakdown takes the rig from 0.022 to 0.118 at every gain;
+  - the breakdown-to-drop step lands within 50 ms of the raw path and of 0 dB;
+  - silence after the set reads exactly 0.
+  - **A hot master is now as bright as the reference renders.** The arc (a released record near
+    -11 dBFS RMS) renders its drop at 0.22 rig mean at every gain, where 0 dB used to give 0.40.
+    The look was tuned on the nominal send, and `NOMINAL_REF_DBFS` is the one number to move if
+    the loud part of a track should be brighter or dimmer everywhere. The grand master is the
+    operator's control.
+- **How to try it:**
+  1. `cd backend` and `venv\Scripts\python.exe -m pytest tests/test_gain_free_brightness.py -q`
+     (about a minute, synthetic audio only).
+  2. Live: play a track with a drop at the normal level with the Group Dimmer Effect card open.
+     Then turn the input down by about 18 dB and play it again. Once
+     `GET /api/effects/group-dimmer/busking` shows the drop has been heard, `energy.level_energy`
+     and the rig come back to the same level, and `energy.reference_db` stays about 18 dB lower.
+  3. Stop the music: the rig goes dark as before.
+- **Known limits:**
+  - **The first loud part on a new send renders at the old one.** From a cold start, and after a
+    send change that was not recognised as a fader move, the rig follows the input level (as
+    before #63) until the reference is trusted. On the arc that is 20.7 s in, in the build.
+    Learning a quieter send then takes a 20 s time constant, a louder one 6 s.
+  - **So the first drop on a new send moves while the send is learned.** Measured on a cold start:
+    at 0 dB (a send 10 dB over the nominal) the correction goes from -1.7 dB at the build's end to
+    -9.5 dB 20 s into the drop, so the first drop starts at the old, hotter level and settles about
+    8 dB down. At -18 dB it rises by about 3 dB (+4.8 to +7.7). From the second pass on, every gain
+    renders the same.
+  - **A quiet record after a loud one at the same send stays quiet** until its own loud part is
+    trusted; then it is measured against itself, like any gain-free reading.
+  - **A noise over the floor after a low send has been learned** is lifted with the music. A
+    -45 dBFS hum on a learned -18 dB send renders like a -37 dBFS one did. Under the floor it is
+    still exactly 0.
+  - **A recognised fader move takes a second**, as in #61; for that second the rig follows it.
+  - **Still raw** (decisions, not levels): the busker section intent and the reactive fallback
+    section detector's energy lines, the beam look scheduler, the section detector's input.
+  - **Synthetic material only.**
+- **Older tests:** none changed. Nothing asserted that brightness follows the input gain.
+  `tests/musical/test_musical_behaviour.py::test_dimmer_dynamic_range_is_wide_enough_to_read` is a
+  strict xfail that already passes before #63: with the raw level put back in place of
+  `level_energy()`, the drop track's p95 - p5 is 0.478 against its 0.45 target, so it reports
+  XPASS(strict) either way. With #63 it is 0.659. The marker was left alone (not part of this
+  change); it can be removed.
+- **Tests:** `backend/tests/test_gain_free_brightness.py`:
+  - the input is quieter dB for dB, and the send is learned exactly the fader's step apart;
+  - the same level and the same per-fixture intensities at every gain, section by section;
+  - silence after the set is exactly dark, a cold start is exactly the raw level, and under the
+    floor is 0 at any send;
+  - the drop after the breakdown raises the rig at every gain;
+  - an effect step's off fixture is exactly 0.0, and DMX 0 on the wire;
+  - no added latency, at the meter and on the drop's landing.
 
 ## How to try it
 
