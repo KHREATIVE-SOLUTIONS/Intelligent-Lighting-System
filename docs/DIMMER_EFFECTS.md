@@ -2073,7 +2073,7 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     (`tests/musical/metrics.py`) passes them, as `main.py` does, and its contracts all hold.
   - `tests/unit/test_drop_anticipation.py::test_a_prediction_that_never_confirms_returns_the_rig_to_the_build_level`
     failed before #61 (0.00523 against 0.00471) and fails the same way after; it is not part of this
-    change.
+    change. Fixed in #62 (below).
 - **Tests:** `backend/tests/test_energy_gain_free.py`:
   - the four-gain sweep: sections, tiers, D5 looks, tier energy, the reference, the drop hit and the
     top tiers;
@@ -2082,6 +2082,56 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   - cuts between records;
   - fader moves on the same music, and the music never taken for one;
   - the meter alone: exact scale invariance, zero under the floor, release on silence, and the status.
+
+## Drop dip recovery (task #62: a called-off drop never out-jumps the build)
+
+- **Symptom:** `test_drop_anticipation.py::test_a_prediction_that_never_confirms_returns_the_rig_to_the_build_level`
+  failed on #59 and later. Recovering from a drop dip that never confirmed was the steepest rise
+  the rig made: 0.00523 per frame, against the build's own 0.00471.
+- **Root cause:** the dip was given back at a fixed rate (full depth over one bar). The rig under
+  the dip is `look * (1 - dip)`, so each frame rises by `look_step * (1 - dip) + look * release`.
+  On the look's own rising edge the two terms add. The bug is older than #59; #59 only removed
+  what hid it. The test's feed has no periodic onsets. Before #59 the beat clock locked on it anyway,
+  at 126.4 BPM (a peak of the tempo prior, the same false lock #59 fixed at 174 BPM). The build then
+  flashed on every beat, a 0.115 step, so "no larger than the build's biggest jump" was trivially
+  true. With #59 the clock rightly stays unlocked, the build is a smooth pulse, and the stacking
+  shows. Measured by swapping the pre-#59 `effects_engine.py` into a probe run.
+- **What changed** (`effects_engine.py`):
+  - At the end of every rebuild frame, `_drop_dip_observe_rig` records the look under the dip:
+    the rig's mean level divided by `1 - dip`. It keeps the look's last two steps and its steepest
+    rise, remembered for `_DROP_DIP_RISE_MEMORY_S` (8 s).
+  - `_drop_dip_release` sizes each frame's give-back so the rig rises no faster than that steepest
+    rise, with `_DROP_DIP_RELEASE_MARGIN` (5%) held in hand. The release is decided before the
+    frame renders, so the slope is projected from the last two frames, with a guard band.
+  - The dip comes back fastest where the look is flat or falling, at most
+    `_DROP_DIP_RELEASE_MAX_RATE` (1.5x) the one-bar fade, so it stays under the test's 0.01 per
+    frame snap bound.
+  - On a still look the allowance is the plain one-bar fade, so the release behaves as before #62.
+  - After `_DROP_DIP_RELEASE_TIMEOUT_BARS` (2) bars of releasing, the plain fade is the floor, so
+    a dip over a swell always lets go.
+  - The onset limiter, the commit's instant release and the drop-section zeroing are unchanged.
+  - Result on the test's build: the dip is gone by 9.5 s (1.5 s after the projected instant), and
+    the steepest rise in the release window is 0.00460 against the build's 0.00471.
+- **The test is unchanged.** Its bound is right: #59 made it meaningful.
+- **New tests** (`tests/unit/test_drop_anticipation.py`), both driving `_drop_dip_observe` /
+  `_drop_dip_release` over scripted looks:
+  - a sine-pulsed build released from eight phases never rises faster than the look alone (the
+    old fixed fade fails: 0.00766 vs 0.00669);
+  - a swell still lets go, and a still look keeps the one-bar fade.
+- **How to try it:** from `backend/`, run
+  `venv/Scripts/python.exe -m pytest -q tests/unit/test_drop_anticipation.py`.
+  Live: play a build whose drop never comes (a fade-out or a false build), with the busking
+  renderer in auto. The dip before the projected bar line should fade back inside the build's own
+  pulse, not as a ramp laid on top of it.
+- **Known limits:**
+  - Operator-owned fixtures are not dipped. Dividing the whole rig by `1 - dip` over-estimates the
+    look there, which only slows the release.
+  - The look's slope is read one frame late. The guard band and margin cover a smooth pulse, but a
+    look that steps up on the very frame the dip is releasing can still exceed its recent max rise
+    for that frame.
+  - On a still look any release is, strictly, larger than the look's zero motion. That is the
+    plain one-bar fade, by design.
+  - A look rising steadily for over two bars gets the plain fade on top of its rise.
 
 ## How to try it
 
