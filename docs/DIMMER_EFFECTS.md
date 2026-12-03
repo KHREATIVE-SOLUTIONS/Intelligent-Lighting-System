@@ -2370,16 +2370,35 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
 
   The pre-#63 arc's second drop reads 0.429 here against 0.437 in the before table: the
   detector's unclipped input applies on that path too.
+
+  **The first bars of a first play** (a record heard once, the LIV case), rig mean from the drop's
+  downbeat, pre-#63 then #64 at 0 dB:
+
+  | play | 0-2 s | 0-4 s | 0-8 s | 8-16 s |
+  |---|---|---|---|---|
+  | the arc from a cold start | 0.852 / 0.848 | 0.832 / 0.823 | 0.658 / 0.636 (-3%) | 0.343 / 0.346 |
+  | the arc after a dynamic record (weight 0, send learned) | 0.508 / 0.507 | 0.657 / 0.654 | 0.540 / 0.505 (-6%) | 0.379 / 0.388 |
+
+  #63's send dims during the build before the weight has evidence (the correction reaches -4.5 dB
+  4 s into the drop, back to -0.6 dB at 8 s). The opening hit saturates either way, so the first
+  4 s are within 1%.
+
+  **Reference renders that read as loud masters are lifted** (one pass, as the musical suite plays
+  them, pre-#63 then #64 at 0 dB): the song render (7.34 dB, peaks at -9 dBFS) from mid-track at
+  +9.1 dB, rig mean 0.100 / 0.158, p95 0.165 / 0.340; the DJ mix on the ramp (weight 0.18 to 0.53,
+  +1.1 to +3.6 dB), rig mean 0.092 / 0.110, p95 0.152 / 0.192. Gain free, a compressed record
+  peaking at -9 dBFS is a loud master played 9 dB down, so it renders as at full level.
 - **Known limits:**
   - **The mapping is fitted to the harness, not a law.** The reference renders peak at -9 dBFS
     and read 9.2 to 12 dB, so the weight has to be 0 there. The club arc reads 6.9, so the
     dead zone between 7.5 and 8.75 dB is narrow. A real record on the ramp gets a part lift
-    (the synthetic DJ mix reads 8.0 to 8.5: weight 0.2 to 0.6, about 2 to 6 dB, peaking at
-    -9 dBFS). Weights on the ramp follow the reading continuously, so gains agree as closely as
-    the readings do, but this is not tested.
+    (the synthetic DJ mix reads 8.0 to 8.5: weight 0.18 to 0.53, +1.1 to +3.6 dB). On the ramp
+    the weight is steep in the reading (0.8 per dB), and the song and DJ mix readings differed
+    by 0.04 to 0.05 dB between 0 and -18 dB, which the ramp turns into roughly 0.4 dB of
+    correction. Not tested.
   - **A record mastered with peaks far under full scale and read as a loud master** is lifted by
-    that distance. The song and dense renders (7.4 dB, peaks at -9 dBFS) would get about +9 dB
-    once learned. The dense render is never trusted inside its 24 s, and no musical test changed.
+    that distance (measured above: the song render +9.1 dB). The dense render (7.4 dB) would be
+    too, but is never trusted inside its 24 s. No musical test changed.
   - **The weight holds across records**, like the send. A dynamic record straight after a loud
     master starts on the loud master's rendering: measured at most 1.58 dB over the brighter of
     #63 and pre-#63, for about 15 s, until its own loud part is heard. A quiet trio after the arc
@@ -2404,8 +2423,10 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
      to the same brightness.
   4. Play a quiet or dynamic record: `master_weight` falls to 0 once its loud part has been heard,
      and it renders as #63 does.
-- **Older tests:** none changed. The two strict xfails (the drop track's dynamic range, the
-  sparse track's contrast) still xfail.
+- **Older tests:** no assertion, tolerance or marker changed. The two strict xfails (the drop
+  track's dynamic range, the sparse track's contrast) still xfail. The musical harness's mapping
+  (`tests/musical/metrics.py::analysis_to_engine_kwargs`, which mirrors main.py) gained the
+  `detector_energy` argument; the look bench scripts use that mapping and get it too.
 - **Tests:** `backend/tests/test_loud_drop_brightness.py` (look seed 64): the drop within 10% of
   pre-#63 at 0 dB (two masters) and at -18 dB once learned; no section past its old level, and
   contrast kept; the reading and weight the same at 0 and -18 dB; a dynamic record (ridden so it
