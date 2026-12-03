@@ -213,18 +213,33 @@ class GainFreeEnergy:
     # known the rig renders exactly as before (correction 1), and both stay
     # as they were.
     #
-    # NOMINAL_REF_DBFS is where the reference settles on the reference renders
-    # the look and the drop contracts were tuned on (tests/musical, peak 0.35:
-    # -16.4 to -18.9 dBFS, measured). A hotter send renders as that one: the
-    # one number that sets how bright the loud part of a track is.
-    NOMINAL_REF_DBFS = -17.5
+    # NOMINAL_REF_DBFS is where the reference settles on the render the drop
+    # contracts were tuned on (tests/musical's intro/build/drop track, peak
+    # 0.35: -18.42 dBFS, measured; the other reference renders settle between
+    # -16.4 and -18.9), so that track renders as it always did. A hotter send
+    # renders as that one: the one number that sets how bright the loud part
+    # of a track is.
+    NOMINAL_REF_DBFS = -18.4
     RAW_SCALE = 2.0
     # Learning towards a louder reference (dimming) is safe early; towards a
     # quieter one (brightening) waits for evidence: a build can make the track
-    # "heard loud" while its loud part is still to come (measured: trusted at
-    # -28 dB for a few seconds on the harness's intro/build/drop).
+    # "heard loud" while its loud part is still to come (measured: trusted from
+    # 18 s at -28 dB on the harness's intro/build/drop, whose drop then rendered
+    # 3.4 dB bright when brightening had no hold). So the trusted reference has
+    # to stay under the send for SEND_DOWN_HOLD_S (a build is shorter) first.
     SEND_UP_TAU_S = 6.0
-    SEND_DOWN_TAU_S = 20.0
+    SEND_DOWN_HOLD_S = 15.0
+    # Brightening by more than SEND_SETTLED_DB (a send well under the nominal
+    # one, after the hold) converges on SEND_DOWN_TAU_S. The last
+    # SEND_SETTLED_DB brightens on the slower SEND_SETTLED_TAU_S with no hold
+    # (a drop's reference still climbing from just under the send: measured,
+    # a 3 s constant brightened the harness's drop track by 0.34 dB). With 10 s
+    # for both, a -18 dB send on the club arc was still 0.21 dB off when the
+    # breakdown stopped the reference being trusted, and kept that offset
+    # through the next pass.
+    SEND_DOWN_TAU_S = 5.0
+    SEND_SETTLED_DB = 1.0
+    SEND_SETTLED_TAU_S = 10.0
     SEND_TRUST_HEADROOM_DB = 0.05
     SEND_CORRECTION_MAX_DB = 24.0
 
@@ -278,6 +293,7 @@ class GainFreeEnergy:
         # Backlog #63: the send (see NOMINAL_REF_DBFS) and the level the rig renders at.
         self.send_ref_db = self.NOMINAL_REF_DBFS
         self.send_learned = False
+        self._send_below_s = 0.0
         self.send_correction_db = 0.0
         self.level_energy = 0.0
 
@@ -475,9 +491,25 @@ class GainFreeEnergy:
                    and not pending and not self.level_jump)
         if trusted:
             target = float(self.reference_db)
-            tau = self.SEND_UP_TAU_S if target > self.send_ref_db else self.SEND_DOWN_TAU_S
-            self.send_ref_db = self._ema(self.send_ref_db, target, dt, tau)
             self.send_learned = True
+            if target >= self.send_ref_db:
+                # Dimming is safe at once.
+                self._send_below_s = 0.0
+                self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_UP_TAU_S)
+            elif target >= self.send_ref_db - self.SEND_SETTLED_DB:
+                # Settled: the last dB brightens slowly with no hold, and the
+                # hold starts again, so a later dip waits for it at every send
+                # alike (whichever side each send converged from).
+                self._send_below_s = 0.0
+                self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_SETTLED_TAU_S)
+            else:
+                # More than SEND_SETTLED_DB under the send: brightening waits
+                # until the reference has stayed there for the hold, then
+                # converges briskly. Untrusted stretches (a breakdown
+                # re-seeded, a step weighed) pause the hold.
+                self._send_below_s += dt
+                if self._send_below_s >= self.SEND_DOWN_HOLD_S:
+                    self.send_ref_db = self._ema(self.send_ref_db, target, dt, self.SEND_DOWN_TAU_S)
         correction = self.NOMINAL_REF_DBFS - self.send_ref_db
         correction = max(-self.SEND_CORRECTION_MAX_DB, min(self.SEND_CORRECTION_MAX_DB, correction))
         self.send_correction_db = correction
