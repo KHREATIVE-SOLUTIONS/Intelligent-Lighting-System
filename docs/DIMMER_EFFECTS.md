@@ -2432,6 +2432,7 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   (`test_move_in_black.py::test_what_d10_adds_to_a_200_head_frame_stays_under_50_ms` and
   `test_movement_link.py::test_the_automatic_build_links_through_the_engine_and_a_unison_look_never_makes_it_solid`:
   the hand-driven engine never reaches a linked chase). Neither is in the `-k` selection.
+  #65 traced both to #59, below.
 - **Tests:** `backend/tests/test_loud_drop_brightness.py` (look seed 64): the drop within 10% of
   pre-#63 at 0 dB (two masters) and at -18 dB once learned; no section past its old level, and
   contrast kept; the reading and weight the same at 0 and -18 dB; a dynamic record (ridden so it
@@ -2439,6 +2440,27 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   record after a loud master handed back to #63; silence dark with the weight held; a real
   quiet-to-loud change; a build cannot brighten its drop; off is 0.0; no added latency at the
   meter or on the landing.
+
+## Two D10 engine tests after #59 (task #65: a flat test feed no longer locks the clock)
+
+- **Cause:** #59 (`5a27818`, `_CLOCK_ACQUIRE_MIN_CONTRAST` and `_clock_is_peak`) stopped the beat
+  clock taking a tempo from a feed with no comb peak. Before it, a flat level "locked" at the
+  tempo prior's ~124.9 BPM. Two D10 tests drive the engine with a flat hand-set level, so since #59
+  their clock never locks. In `test_movement_link.py::test_the_automatic_build_links_through_the_engine_and_a_unison_look_never_makes_it_solid`
+  D5 engages only on a locked clock (`_auto_dimmer_playing`), so the build never linked. In
+  `test_move_in_black.py::test_what_d10_adds_to_a_200_head_frame_stays_under_50_ms`, unlocked,
+  the D12 change governor moves every two bars instead of on phrase lines. A position change at
+  bar 3 held 100 heads in black again, and the run ended on `holding`, not `linked`. Measured:
+  with the pre-#59 acquire put back in memory, both pass unchanged. Not timing, test order or the
+  look library (both already seed `look_seed=1`).
+- **Fix:** test setup only. Both loops hold `engine._clock_locked = True` each frame, as a playing
+  show has it (the same as `test_dimmer_auto._play` and the other engine tests that drive levels by
+  hand). The engine, and #59's refusal to lock on a flat feed, are unchanged. No assertion,
+  tolerance or time budget changed.
+- **Tests:** `tests/unit/test_move_in_black.py` 9 passed, `tests/unit/test_movement_link.py` 12
+  passed, `tests/test_loud_drop_brightness.py` 17 passed, `tests/test_gain_free_brightness.py` 17
+  passed, `tests/unit/test_drop_anticipation.py` 31 passed (each file run on its own). The 200-head
+  timing test passed three times (alone, with the other fixed test, and in its whole file).
 
 ## How to try it
 
