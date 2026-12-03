@@ -210,9 +210,7 @@ In order of show impact:
    heads never go fully dark keeps its gobo until the music stops or the clock locks.
 4. **(h) Stage mode on the legacy renderer.** Only the live (rebuild) renderer fades and floors today.
 5. **(f) A per-night component of the budget.** It currently counts per song.
-   **(f) A level-independent tier.** The tier reads the engine's raw energy, which follows the input gain,
-   while the section detector and the accent governor measure against the programme's own level. A rig
-   fed at a low gain never reaches the high tier, so the snare strobe stays closed outside a drop. Key the
-   tier on the programme level if that shows up in a venue.
+   **(f) A level-independent tier:** done in task #61. The tier, D5, D11 and the restraint budget read the
+   energy against the track itself, not the input level (DIMMER_EFFECTS.md, "Energy normalisation").
 6. **(d) 8-bar song-phrase commits** for section changes. Low impact; the bar-line commit was chosen
    deliberately.
