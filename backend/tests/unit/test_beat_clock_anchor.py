@@ -121,6 +121,21 @@ def test_an_untrusted_analyser_does_not_anchor_the_clock(monkeypatch):
     assert abs(float(np.median(late)) / 120.0 - 1.0) < 0.04, np.median(late)
 
 
+def test_a_brief_confident_read_the_comb_does_not_hear_moves_nothing(monkeypatch):
+    # In a breakdown at -6 dB the analyser published 60.3 on a 128 BPM set at
+    # full confidence, decayed to 0 within 1.5 s, and kept naming it. The comb
+    # still heard 128, so the clock stays there.
+    kicks = [(i * 60.0 / 128.0, 0.7) for i in range(int(30.0 * 128.0 / 60.0) + 1)]
+    frames, adopts = run_feed(
+        monkeypatch, kicks, 30.0,
+        lambda t: 128.0 if t < 20.0 else 60.3,
+        lambda t: 1.0 if t < 21.0 else (0.5 if t < 21.5 else 0.0))
+    late = [(t, b) for t, b in frames if t > 10.0]
+    assert all(b is not None and abs(b / 128.0 - 1.0) <= 0.02 for t, b in late), \
+        [(round(t, 2), b and round(b, 1)) for t, b in late if b is None or abs(b / 128.0 - 1.0) > 0.02][:5]
+    assert [t for t in adopts if t > 10.0] == []
+
+
 # ------------------------------------- the engine, fed by the real analyser
 
 

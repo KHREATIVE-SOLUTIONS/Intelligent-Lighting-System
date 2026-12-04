@@ -3018,8 +3018,18 @@ class EffectsEngine:
                        and _clock_is_peak(score, best))
             if release:
                 challenger = best
+            elif (at_anchor or (tempo_confidence or 0.0) < _CLOCK_ANCHOR_TRUST
+                  or not _clock_relative(best_bpm, anchor)):
+                # Holding rests on the remembered trust; moving the clock to
+                # the anchor needs the analyser confident now, and the comb's
+                # own best at the anchor or a metrical level of it. In a
+                # breakdown of a 128 BPM set at -6 dB the analyser published
+                # 60.3 at full confidence for a second (decayed to 0 in 1.5 s)
+                # while the comb still heard 128: followed, the clock sat at
+                # 60 for 14 s.
+                challenger = None
             else:
-                challenger = None if at_anchor else self._beat_clock_anchor_bin(here, score, anchor)
+                challenger = self._beat_clock_anchor_bin(here, score, anchor)
         elif corrected != here:
             challenger = corrected
         elif (not same_tempo_other_level
