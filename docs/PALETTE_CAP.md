@@ -85,6 +85,9 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
 - **Changing the setting:** a new N, or switching back on, starts afresh with the section's palette at
   once. Switching off leaves no trace.
 
+- **#72 role:** `lead` (default) or `follow`, saved in the same `palettes.json`. In follow, a change lands on
+  the VJ app's colours under the same rules: see [SHOWSTATE_LINK.md](SHOWSTATE_LINK.md).
+
 ## Limits
 
 - **The designed look shows 2 colours** (beams and bed), even with a cap of 3. A cap of 3 lets the scheme
