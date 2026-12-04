@@ -1513,6 +1513,8 @@ export interface PaletteStatus {
   defaults: { colour: string; gobo: string; position: string; cap?: string };
   /** #71: the palette cap; absent on an older backend. */
   cap?: PaletteCapStatus;
+  /** #73: where the palette's colours and the tiers' energy come from; absent on an older backend. */
+  source?: ColourSourceStatus;
   colour: {
     mode: 'designed' | 'library';
     scheme: string | null;
@@ -1559,7 +1561,46 @@ export interface PaletteCapStatus {
   last_change: { kind: string; section: string; palette: string; ago_s: number } | null;
 }
 
-/** D12b and #71: the palette settings, saved on the backend in palettes.json. */
+/** #73: where the rig palette's colours come from. */
+export type ColourSourceSetting = 'lead' | 'follow_vj' | 'follow_external' | 'manual';
+/** #73: what the energy tiers lean toward. */
+export type EnergySourceSetting = 'local' | 'follow_source';
+
+/** #73: one capture adapter of follow_external (Spout, NDI, Resolume OSC). */
+export interface ColourSourceAdapter {
+  name: 'spout' | 'ndi' | 'resolume_osc' | string;
+  kind: 'frames' | 'osc';
+  enabled: boolean;
+  reason: string | null;
+  running: boolean;
+  error: string | null;
+  detail: string | null;
+  received: number;
+  age_s: number | null;
+}
+
+/** #73: the colour and energy source modes, and the external capture adapters. */
+export interface ColourSourceStatus {
+  colour_source: ColourSourceSetting;
+  energy_source: EnergySourceSetting;
+  choices?: { colour_source: string[]; energy_source: string[] };
+  manual_colours: string[];
+  following: boolean;
+  keys: number[][] | null;
+  source_level: number | null;
+  energy_following: boolean;
+  external: {
+    active: boolean;
+    following: boolean;
+    via: string | null;
+    keys: number[][] | null;
+    level: number | null;
+    age_s: number | null;
+    adapters: ColourSourceAdapter[];
+  };
+}
+
+/** D12b, #71 and #73: the palette settings, saved on the backend in palettes.json. */
 export const palettesApi = {
   status: async (): Promise<PaletteStatus> => (await api.get('/effects/palettes')).data,
   set: async (body: {
@@ -1567,6 +1608,9 @@ export const palettesApi = {
     gobo?: string;
     position?: string;
     cap?: PaletteCapSetting;
+    colour_source?: ColourSourceSetting;
+    energy_source?: EnergySourceSetting;
+    manual_colours?: string[];
   }): Promise<PaletteStatus & { status: string }> => (await api.post('/effects/palettes', body)).data,
 };
 

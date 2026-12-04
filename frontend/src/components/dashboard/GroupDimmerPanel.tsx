@@ -28,6 +28,7 @@ import MoveLinkStatusView from './MoveLinkStatus';
 import SmartHitsStatusView from './SmartHitsStatus';
 import BuskingStatusView from './BuskingStatus';
 import PaletteCapView from './PaletteCapControl';
+import ColourSourceView from './ColourSourceControl';
 
 export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
@@ -243,6 +244,7 @@ export default function GroupDimmerPanel() {
       <SmartHitsStatusView status={status?.hits} />
       <BuskingStatusView status={status?.busking} />
       <PaletteCapView cap={status?.busking?.palettes?.cap} onChange={(cap) => act(palettesApi.set({ cap }))} />
+      <ColourSourceView source={status?.busking?.palettes?.source} onChange={(body) => act(palettesApi.set(body))} />
       <Box component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="Group" value={chosen} onChange={(e) => setGroup(e.target.value)} sx={{ minWidth: 140 }}>
           {groups.map((name) => (
