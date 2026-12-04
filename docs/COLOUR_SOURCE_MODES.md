@@ -246,8 +246,8 @@ the end.
 
 ## Open questions for Alexander
 
-These were meant for `.grok-team/QUESTIONS.md` under "#73 colour source modes", but that file was outside
-this session's reach. Each names the placeholder now in the code.
+These are also in `.grok-team/QUESTIONS.md` under "#73 colour source modes". Each names the placeholder now
+in the code.
 
 1. **Manual and the no-repeat rule.**
    - Placeholder: a manual palette is held through every section change (no library scheme swapped in),
