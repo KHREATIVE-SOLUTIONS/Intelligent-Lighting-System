@@ -870,8 +870,9 @@ class EffectsEngine:
         self.palette_cap = palette_cap.PaletteCap()
         self._palette_slots: Dict[str, int] = {}
         self._palette_cap_section: Optional[str] = None   # the legacy renderer's section, as last seen
-        # While the idle look has the rig: the music's palette and turn, to come back to.
-        self._palette_cap_resume: Optional[Tuple[Any, int]] = None
+        # While the idle look has the rig: the music's palette, its turn and its
+        # section, to come back to (the latest the music asked for).
+        self._palette_cap_resume: Optional[Tuple[Any, int, Optional[str]]] = None
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -4300,8 +4301,12 @@ class EffectsEngine:
             return
         self._palette_cap_sync(n)
         cap = self.palette_cap
-        if self._palette_cap_resume is not None:
-            return          # the idle look has the rig; the music's palette comes back after it
+        resume = self._palette_cap_resume
+        if change_kind == busking.COLOUR and resume is not None:
+            # The idle look has the rig: the palette to come back to takes the turn.
+            pal, turn, at = resume
+            self._palette_cap_resume = (pal, turn + 1, at)
+            return
         if change_kind == busking.COLOUR and cap.palette is not None:
             cap.request_turn(section, float(self.time))
             return
@@ -4313,6 +4318,12 @@ class EffectsEngine:
             beams = (held.r, held.g, held.b)
             keys = (beams, live_roles.secondary_colour(held.r, held.g, held.b, section))
             name, label, turn = f"designed_{section}", f"designed {section}", 0
+        if resume is not None:
+            # The idle look has the rig (fading in or out): this is the palette
+            # the music comes back to, not the one from before the silence.
+            pal = palette_cap.CapPalette(name, label, palette_cap.distinct_keys(keys, n))
+            self._palette_cap_resume = (pal, turn, section)
+            return
         cap.request_palette(section, tier, keys, drop=section == "drop", now=float(self.time),
                             turn=turn, name=name, label=label)
 
@@ -4363,7 +4374,14 @@ class EffectsEngine:
         idle = self._idle_mix > 0.0
         if idle and self._palette_cap_resume is None:
             pal = cap.palette
-            self._palette_cap_resume = (pal, cap.turn) if pal is not None else (None, 0)
+            # A section still waiting for its downbeat is the palette to come back to.
+            p = cap.pending
+            if p is not None and p.kind in ("section", "drop") and p.keys:
+                pal = palette_cap.CapPalette(p.name or "section", p.label or p.name or "section",
+                                             palette_cap.distinct_keys(p.keys, cap.n))
+                self._palette_cap_resume = (pal, int(p.turn or 0), p.section)
+            else:
+                self._palette_cap_resume = (pal, cap.turn, None)
             _, spec = self._idle_look_spec()
             rgb = spec["rgb"]
             if rgb is None:
@@ -4372,10 +4390,10 @@ class EffectsEngine:
             cap.request_palette("idle", 0, (tuple(rgb),), drop=False, now=now, name="idle",
                                 label="idle look", kind="idle")
         elif not idle and self._palette_cap_resume is not None:
-            pal, turn = self._palette_cap_resume
+            pal, turn, section = self._palette_cap_resume
             self._palette_cap_resume = None
             if pal is not None:
-                section = (self._rebuild_section or "verse").lower()
+                section = section or (self._rebuild_section or "verse").lower()
                 cap.request_palette(section, 1, pal.keys, drop=False, now=now, turn=turn,
                                     name=pal.name, label=pal.label, kind="resume")
 

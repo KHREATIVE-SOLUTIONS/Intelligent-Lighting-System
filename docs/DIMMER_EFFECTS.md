@@ -1740,7 +1740,7 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
     - `gobo`: palette, how many texture fixtures, how many wait for black, changes made dark and on a
       phrase start;
     - `position`: palette, the room targets in use.
-  - `POST /api/effects/palettes` takes any of `{"colour", "gobo", "position"}`. A bad value or an unknown
+  - `POST /api/effects/palettes` takes any of `{"colour", "gobo", "position"}`, and since #71 `"cap"`. A bad value or an unknown
     field is a 422, and nothing changes (not even the valid half). A setting only: nothing fires.
   - `GET /group-dimmer/busking` carries the same block as `palettes`.
 - **UI** (read only): one line under "Reserve" on the Group Dimmer Effect card. It has no buttons,

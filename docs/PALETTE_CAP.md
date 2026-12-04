@@ -54,8 +54,9 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
   at once.
 - **The idle look.** After a minute of silence the idle look's one colour (warm by default) becomes the
   palette at once, since silence has no downbeat. When it fades out, the music's palette comes back on the
-  next downbeat. Neither is a musical change, so neither is held to the no-repeat rule, and section
-  requests made during the idle look are not taken.
+  next downbeat. A section the music asks for while the idle look still has the rig (fading in or out) is
+  the palette it comes back to, not the one from before the silence. Neither change is musical, so
+  neither is held to the no-repeat rule.
 
 ## The crossfade rule
 
@@ -94,7 +95,12 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
 - **Move in black (D10).** A head held in black keeps its *position* until it is dark, but its colour
   crossfades with its slot. Holding the old colour would put a second palette on stage.
 - **Colour wheels are not driven by the engine** (they sit at their profile home). A wheel-only fixture
-  is not capped, and none of the rigs have one. Amber, UV, lime and indigo emitters are not driven either.
+  is not capped, and none of the rigs have one.
+- **Extra emitters.** The cap rewrites red, green and blue only.
+  - UV, lime and indigo are not driven by the show.
+  - Amber and white are set only by the idle and ambient looks (`_IDLE_LOOKS`), and the warm looks pair
+    amber with a warm palette.
+  - An amber emitter under a cool palette would still add warmth. No test counts emitter hues.
 - **Without a locked clock** a change lands on the analyser's beat one, which can be off the true bar
   line.
 - **Cost:** the cap itself takes 0.8 ms median and 1.8 ms at the 95th percentile on 200 moving heads
@@ -108,7 +114,11 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
   - the previs agreeing with the wire;
   - the teeth check (off shows more than 3 hues; on changes no byte but colour);
   - changes only on section and drop downbeats, never repeating;
-  - the crossfade rule on its own.
+  - the crossfade rule on its own;
+  - the idle look's own colour, and music returning in a new section taking that section's palette with
+    the cap held on every frame (a mutant that kept the pre-silence palette was caught);
+  - the legacy renderer capped at 2;
+  - the choke point timed alone on 200 heads.
 - `backend/tests/integration/test_api_palettes.py`: the round trip of 2, 3 and off, its persistence, and
   a 422 that changes nothing.
 - `frontend/src/__tests__/PaletteCapControl.test.tsx`: the wording, the three choices, and that the

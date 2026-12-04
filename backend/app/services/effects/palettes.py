@@ -33,6 +33,9 @@ database like the venue style. The defaults are the show as it was before:
 colour `designed` (the palette and mood colour with the hue-turned bed),
 gobo `off` (the wheels stay at their home), position `looks` (the look
 library's own positions). A missing or unreadable file is the defaults.
+#71 adds `cap` (2, 3 or off; default 3) to the same file: how many key colours
+the rig shows at once (palette_cap.py). With the cap off the defaults are the
+show before #71.
 """
 
 from __future__ import annotations

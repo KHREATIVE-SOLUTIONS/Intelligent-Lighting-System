@@ -355,6 +355,89 @@ def test_the_idle_look_brings_its_own_colour_at_once_and_the_music_palette_retur
     assert cap.palette.keys == music and cap.history[-1].kind == "resume"   # not refused as a repeat
 
 
+def _state_hue_count(engine):
+    """Distinct hues on the fixtures' own state (what the DMX frame and previs are built
+    from): lit fixtures only, chroma of at least MIN_CHROMA in bytes."""
+    hues = []
+    for f in engine.fixtures.fixtures.values():
+        if f.dimmer <= 0.0:
+            continue
+        r, g, b = (max(0.0, min(1.0, float(c))) * 255.0 for c in (f.red, f.green, f.blue))
+        if max(r, g, b) - min(r, g, b) >= MIN_CHROMA:
+            hues.append(_hue(r, g, b))
+    return count_hues(hues)
+
+
+def test_music_returning_after_the_idle_look_takes_the_new_sections_palette():
+    """A section the music asks for while the idle look has the rig (fading in or
+    out) is the palette it comes back to, not the one from before the silence;
+    and the cap holds on every frame of the way."""
+    from tests.musical import metrics as M
+
+    engine = M.build_engine()
+    engine.set_palettes(cap="3")
+
+    def run(seconds, energy, section, check=True):
+        counts = []
+        for i in range(int(seconds * FPS)):
+            engine._force_section(section, 1e9)
+            if i % 3 == 0:
+                engine.update_audio(energy=energy, bass=energy, mid=energy, high=energy * 0.6,
+                                    is_beat=energy > 0 and (i // 3) % 10 == 0, beat_number=i // 30,
+                                    bpm=128.0, programme_level=0.5 if energy > 0 else 0.0)
+            engine.update(DT)
+            if check:
+                counts.append(_state_hue_count(engine))
+        return counts
+
+    run(6.0, 0.5, "verse")
+    before = engine.palette_cap.palette
+    assert before is not None and before.name == "designed_verse"
+    run(62.0, 0.0, "verse", check=False)
+    assert engine.idle_look_active and engine.palette_cap.palette.name == "idle"
+    counts = run(10.0, 0.9, "drop")
+    assert max(counts) <= 3, max(counts)
+    landed = engine.palette_cap.history[-1]
+    assert landed.kind == "resume" and landed.section == "drop", landed
+    assert engine.palette_cap.palette.name == "designed_drop"
+    assert not engine.idle_look_active
+
+
+def test_the_legacy_renderer_is_capped_too():
+    manager, _ = create_venue_rig("club_night")
+    show = TrackShow(manager)
+    engine = show.engine
+    engine._rebuild_busker_enabled = False
+    engine.set_palettes(cap="2")
+    worst = []
+    for section, energy, bass, bars in TRACK[:5]:
+        for _ in range(int(bars * BAR_S * FPS)):
+            show.step(section, energy=energy, bass=bass)
+            worst.append(count_hues([h for hs in wire_hues(engine, show.wires).values() for h in hs]))
+    assert max(worst) <= 2, max(worst)
+    assert engine.palette_cap.palette is not None
+    assert not engine._palette_slots                      # no slots: nearest key
+
+
+def test_the_cap_itself_costs_well_under_50_ms_on_200_heads():
+    import time
+
+    from .test_palette_libraries import _mover_rig
+
+    show = Show(_mover_rig(200))
+    show.engine.set_palettes(colour="library", cap="3")
+    for _ in range(int(2 * BAR_S * FPS)):
+        show.step("chorus", energy=0.7)
+    took = []
+    for _ in range(200):
+        t0 = time.perf_counter()
+        show.engine._apply_palette_cap()
+        took.append(time.perf_counter() - t0)
+    took.sort()
+    assert took[len(took) // 2] < 0.010, took[len(took) // 2]   # about 1 ms here
+    assert took[int(0.95 * len(took))] < 0.050                  # the added-latency rule
+
+
 def test_off_is_the_show_before_the_cap():
     manager, _ = create_venue_rig("club_night")
     a, b = Show(manager), Show(create_venue_rig("club_night")[0])
