@@ -54,16 +54,40 @@ RGBt = Tuple[float, float, float]
 COLOUR_DESIGNED, COLOUR_LIBRARY = "designed", "library"
 GOBO_OFF, GOBO_AUTO = "off", "auto"
 POSITION_LOOKS, POSITION_FOCUS = "looks", "focus"
+# #71: how many key colours the rig may show at once (palette_cap.py); off is the show before #71.
+CAP_2, CAP_3, CAP_OFF = "2", "3", "off"
+CAP_CHOICES: Tuple[str, ...] = (CAP_2, CAP_3, CAP_OFF)
 CHOICES: Dict[str, Tuple[str, ...]] = {
     "colour": (COLOUR_DESIGNED, COLOUR_LIBRARY),
     "gobo": (GOBO_OFF, GOBO_AUTO),
     "position": (POSITION_LOOKS, POSITION_FOCUS),
+    "cap": CAP_CHOICES,
 }
-DEFAULTS: Dict[str, str] = {"colour": COLOUR_DESIGNED, "gobo": GOBO_OFF, "position": POSITION_LOOKS}
+DEFAULTS: Dict[str, str] = {"colour": COLOUR_DESIGNED, "gobo": GOBO_OFF, "position": POSITION_LOOKS,
+                            "cap": CAP_3}
 FILENAME = "palettes.json"
 
 
+def parse_cap(value: Any) -> str:
+    """#71: '2', '3' or 'off' (2 and 3 may come as numbers). Raises ValueError."""
+    if isinstance(value, bool):
+        raise ValueError("cap must be one of 2, 3, off")
+    if isinstance(value, (int, float)) and float(value).is_integer():
+        value = str(int(value))
+    choice = str(value if value is not None else "").strip().lower()
+    if choice not in CAP_CHOICES:
+        raise ValueError("cap must be one of 2, 3, off")
+    return choice
+
+
+def cap_count(setting: str) -> Optional[int]:
+    """#71: the number of key colours, or None when the cap is off."""
+    return None if setting == CAP_OFF else int(setting)
+
+
 def parse_choice(name: str, value: Any) -> str:
+    if name == "cap":
+        return parse_cap(value)
     choice = str(value or "").strip().lower()
     if name == "colour" and choice in ("default", "designed_bed"):
         choice = COLOUR_DESIGNED
@@ -73,13 +97,20 @@ def parse_choice(name: str, value: Any) -> str:
 
 
 class PaletteSettings:
-    """Which palette libraries the automatic show recalls. All off by default."""
+    """Which palette libraries the automatic show recalls (all off by default),
+    and #71's cap on how many key colours the rig shows at once (3 by default)."""
 
     def __init__(self) -> None:
         self.persist_dir: Optional[Path] = None   # None (every test): nowhere
         self.colour = DEFAULTS["colour"]
         self.gobo = DEFAULTS["gobo"]
         self.position = DEFAULTS["position"]
+        self.cap = DEFAULTS["cap"]
+
+    @property
+    def cap_colours(self) -> Optional[int]:
+        """#71: 2 or 3 key colours, or None when the cap is off."""
+        return cap_count(self.cap)
 
     @property
     def colour_library(self) -> bool:
@@ -94,7 +125,7 @@ class PaletteSettings:
         return self.position == POSITION_FOCUS
 
     def as_dict(self) -> Dict[str, str]:
-        return {"colour": self.colour, "gobo": self.gobo, "position": self.position}
+        return {"colour": self.colour, "gobo": self.gobo, "position": self.position, "cap": self.cap}
 
     def set(self, **changes: Any) -> Dict[str, str]:
         """Validates every value first: one bad value and nothing changes (ValueError)."""
@@ -143,6 +174,7 @@ class PaletteSettings:
         except Exception as e:
             logger.warning("Ignoring unreadable palette settings at %s: %s", path, e)
         self.colour, self.gobo, self.position = values["colour"], values["gobo"], values["position"]
+        self.cap = values["cap"]
         self.persist_dir = Path(data_dir)
 
 

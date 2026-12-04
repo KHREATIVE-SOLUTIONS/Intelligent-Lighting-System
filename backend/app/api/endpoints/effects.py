@@ -7,7 +7,7 @@ import copy
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from enum import Enum
 
 from ...services.effects import (
@@ -773,6 +773,8 @@ class PaletteSettingsBody(BaseModel):
     colour: Optional[str] = Field(None, description="designed (default) | library")
     gobo: Optional[str] = Field(None, description="off (default) | auto")
     position: Optional[str] = Field(None, description="looks (default) | focus")
+    # #71: how many key colours the rig shows at once. 2 and 3 may come as numbers.
+    cap: Optional[Union[int, str]] = Field(None, description="2 | 3 (default) | off")
 
 
 @router.get("/palettes")
@@ -789,7 +791,8 @@ async def palettes_set(body: PaletteSettingsBody, request: Request):
     only: nothing fires, and the choice lands at the next change point."""
     engine = _engine_for(request)
     try:
-        status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position)
+        status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position,
+                                     cap=body.cap)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"status": "ok", **status}

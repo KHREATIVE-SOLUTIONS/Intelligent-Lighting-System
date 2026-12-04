@@ -42,7 +42,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palettes
+from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palette_cap, palettes
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import fixture_dimmer_curve, strobe_drive_channel
@@ -864,6 +864,12 @@ class EffectsEngine:
         self._position_palette: Optional[str] = None
         self._focus_anchors: Optional[Dict[str, Any]] = None
         self._library_movement: Optional[str] = None    # the look library's own movement
+        # #71: the palette cap, applied once in `_emit_dmx` (palette_cap.py).
+        # Each fixture's colour slot (beams 0, bed 1, bars 2) as this frame's
+        # renderer gave it; the legacy renderer gives none (nearest key).
+        self.palette_cap = palette_cap.PaletteCap()
+        self._palette_slots: Dict[str, int] = {}
+        self._palette_cap_section: Optional[str] = None   # the legacy renderer's section, as last seen
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -2076,6 +2082,7 @@ class EffectsEngine:
             # The colour settles on the mood as it was at this change, and holds
             # there until the next colour change: it no longer drifts with the mood.
             self._rebuild_colour_target = held_colour
+            self._palette_cap_request(change_kind, section, tier, held_colour)
         if change_kind == busking.SECTION:
             # D12: the look this section opened with, for when it returns.
             target = self._rebuild_colour_target or self._rebuild_base_color
@@ -2214,6 +2221,8 @@ class EffectsEngine:
                 )
 
         snapshot = []
+        slots = self._palette_slots
+        slots.clear()
         for i, fixture in enumerate(all_fixtures):
             ftype = str(getattr(fixture, "fixture_type", "") or "").lower()
             is_mover = _is_motion_capable(fixture)
@@ -2328,10 +2337,14 @@ class EffectsEngine:
                 # The bed takes the second colour; beams and bars take the first.
                 if role in (live_roles.WASH, live_roles.BED):
                     cr, cg, cb = bed_color
+                    slots[str(fixture.id)] = palette_cap.BED
                 elif role == live_roles.BAR and bar_color is not None:
                     cr, cg, cb = bar_color
+                    slots[str(fixture.id)] = palette_cap.BARS
                 else:
                     cr, cg, cb = base_color.r, base_color.g, base_color.b
+                    # #71: the bars show the beams' colour in the designed look.
+                    slots[str(fixture.id)] = palette_cap.BARS if role == live_roles.BAR else palette_cap.BEAMS
                 fixture.red = max(0.0, min(1.0, cr * (1.0 - white_accent) + white_accent))
                 fixture.green = max(0.0, min(1.0, cg * (1.0 - white_accent) + white_accent))
                 fixture.blue = max(0.0, min(1.0, cb * (1.0 - white_accent) + white_accent))
@@ -4273,6 +4286,92 @@ class EffectsEngine:
         if not self.palette_settings.gobo_auto and gate.at_home:
             gate.reset()      # home again: the engine stops commanding the wheels
 
+    # --- #71: the palette cap ---------------------------------------------------------
+
+    def _palette_cap_request(self, change_kind: Optional[str], section: str, tier: int, held: RGB) -> None:
+        """A recolour asks the cap for its palette: a section change (or a drop)
+        for the section's keys - the scheme in library mode, else the designed
+        beams colour and its bed - and a colour change point for a turn. Either
+        lands on the next downbeat (`palette_cap.PaletteCap.step`)."""
+        n = self.palette_settings.cap_colours
+        if n is None:
+            return
+        self._palette_cap_sync(n)
+        cap = self.palette_cap
+        if change_kind == busking.COLOUR and cap.palette is not None:
+            cap.request_turn(section, float(self.time))
+            return
+        if self._scheme_roles is not None and self._scheme in palettes.SCHEMES_BY_NAME:
+            scheme = palettes.SCHEMES_BY_NAME[self._scheme]
+            keys = scheme.colours
+            name, label, turn = scheme.name, scheme.label, self._scheme_turn
+        else:
+            beams = (held.r, held.g, held.b)
+            keys = (beams, live_roles.secondary_colour(held.r, held.g, held.b, section))
+            name, label, turn = f"designed_{section}", f"designed {section}", 0
+        cap.request_palette(section, tier, keys, drop=section == "drop", now=float(self.time),
+                            turn=turn, name=name, label=label)
+
+    def _apply_palette_cap(self) -> None:
+        """#71, the one choke point: every fixture's colour onto the active palette,
+        on the fixtures the DMX frame is rendered from and on the previs rows, so
+        the console and the previs agree. Hues only: no dimmer is touched."""
+        n = self.palette_settings.cap_colours
+        cap = self.palette_cap
+        if n is None:
+            if cap.palette is not None or cap.pending is not None:
+                cap.reset()
+                self._palette_cap_section = None
+            return
+        try:
+            fixtures = list(self.fixtures.fixtures.values())
+            if not fixtures:
+                return
+            self._palette_cap_sync(n)
+            now = float(self.time)
+            if not (self.config.auto_mode and self._rebuild_busker_enabled):
+                self._palette_slots.clear()      # the legacy renderer gives no slots
+                self._palette_cap_observe_legacy(fixtures, n, now)
+            if cap.palette is None and cap.pending is None:
+                # Nothing asked yet (switched on mid-song): the section's palette, now.
+                section = (self._rebuild_section or "verse").lower()
+                cap.request_palette(section, int(getattr(self.busk_energy, "tier", 1) or 1),
+                                    palette_cap.frame_keys(fixtures, n), drop=False, now=now)
+            bars = self._beat_clock_bars() if self._clock_locked else None
+            beat_number = int(getattr(self.audio_state, "beat_number", 0) or 0) or None
+            cap.step(now, bars, float(self._clock_period or 0.5), beat_number)
+            changed = cap.apply(fixtures, self._palette_slots, now)
+            if changed:
+                for row in self._fixture_state_snapshot or ():
+                    rgb = changed.get(str(row.get('id')))
+                    if rgb is not None:
+                        row.update(r=rgb[0], g=rgb[1], b=rgb[2])
+        except Exception:
+            logger.exception("Could not apply the palette cap on this frame")
+
+    def _palette_cap_sync(self, n: int) -> None:
+        """A new N (or the cap switched back on) starts afresh: the next palette lands at once."""
+        cap = self.palette_cap
+        if cap.n != n:
+            cap.n = n
+            cap.reset()
+            self._palette_cap_section = None
+
+    def _palette_cap_observe_legacy(self, fixtures: List[Fixture], n: int, now: float) -> None:
+        """The legacy renderer gives no slots and no change points: a change of
+        the section manager's section asks for the frame's own main hues."""
+        try:
+            section = str(self.section_manager.current_section.value or "verse").lower()
+        except Exception:
+            return
+        if section != self._palette_cap_section:
+            self._palette_cap_section = section
+            self.palette_cap.request_palette(section, 1, palette_cap.frame_keys(fixtures, n),
+                                             drop=section == "drop", now=now)
+
+    def palette_cap_status(self) -> Dict:
+        return self.palette_cap.status(self.palette_settings.cap, float(self.time))
+
     def _scheme_partner_of(self, colour: Tuple[float, float, float]):
         """The (bed, bars) that went with a scheme's beam colour, or None (a designed colour).
         Matched within a hair, not on exact floats, so a held colour always finds its bed."""
@@ -4328,6 +4427,7 @@ class EffectsEngine:
                 "label": position.label if (position and settings.position_focus) else None,
                 "room_targets": sorted(self._focus_anchors or {}),
             },
+            "cap": self.palette_cap_status(),
         }
 
     def set_palettes(self, **changes: Any) -> Dict:
@@ -4492,6 +4592,9 @@ class EffectsEngine:
 
     def _emit_dmx(self):
         """Send one DMX frame per universe that currently holds fixtures."""
+        # #71: last on every frame, from every renderer, before anything reads the
+        # fixtures: the console bytes and the previs rows take the same colours.
+        self._apply_palette_cap()
         self._finish_strobe_frame()
         self._sync_output_stage()
         callback = self._dmx_callback

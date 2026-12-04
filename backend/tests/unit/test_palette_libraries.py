@@ -38,13 +38,14 @@ def _play(show, plan, bars=8, at_bar=1, probe=None):
 
 def test_palette_settings_default_to_the_show_as_it_was_validate_and_are_remembered(tmp_path):
     s = P.PaletteSettings()
-    assert s.as_dict() == {"colour": "designed", "gobo": "off", "position": "looks"}
+    # #71: the cap (3 key colours) is on by default; the libraries stay off.
+    assert s.as_dict() == {"colour": "designed", "gobo": "off", "position": "looks", "cap": "3"}
     s.load(tmp_path)                                   # no file: the defaults
     assert s.as_dict() == P.DEFAULTS
     s.set(colour="library", gobo="auto", position="focus")
     again = P.PaletteSettings()
     again.load(tmp_path)
-    assert again.as_dict() == {"colour": "library", "gobo": "auto", "position": "focus"}
+    assert again.as_dict() == {"colour": "library", "gobo": "auto", "position": "focus", "cap": "3"}
     # One bad value and nothing changes.
     with pytest.raises(ValueError):
         again.set(colour="designed", gobo="sometimes")
@@ -52,7 +53,7 @@ def test_palette_settings_default_to_the_show_as_it_was_validate_and_are_remembe
     (tmp_path / P.FILENAME).write_text('{"colour": "plaid", "gobo": "auto"}')
     third = P.PaletteSettings()
     third.load(tmp_path)
-    assert third.as_dict() == {"colour": "designed", "gobo": "auto", "position": "looks"}
+    assert third.as_dict() == {"colour": "designed", "gobo": "auto", "position": "looks", "cap": "3"}
     (tmp_path / P.FILENAME).write_text("not json")
     fourth = P.PaletteSettings()
     fourth.load(tmp_path)
