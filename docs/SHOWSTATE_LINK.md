@@ -129,11 +129,18 @@ sends moves them, so the two apps cannot feed each other.
   or `calm`.
 - **A drop** is `peak` for as long as `drop` is true. The level's own tier is tracked underneath, so when
   the drop ends the tier is the level's at once.
-- The tier follows `level` message by message. It is not averaged over a bar.
-- A big change crosses several tiers in one message.
-- The tier's memory moves only when a message is built (a connected socket, or a
-  `GET /api/effects/showstate`). After a gap with no reader, a level inside a band can report the tier
-  held from the last read; a level outside the band is right at once.
+- The tier follows `level` frame by frame. It is not averaged over a bar.
+- A big change crosses several tiers in one frame.
+- **The tier's memory moves on the engine's frames (#76), not on reads.** Every engine frame
+  (`EffectsEngine.update`) moves it from the level, whether or not anyone is reading.
+  - The socket, `GET /api/effects/showstate` and the OSC relay only read it. Building a message never
+    changes it.
+  - Readers at any rate see the same tier for the same moment. A first read after a long gap reports the
+    tier the level is in, not one held from the last read.
+  - Each message's tier is read from that message's own `level` against the memory, so the two always
+    agree: outside a band the tier is the level's own, inside a band it is the tier the frames last held.
+  - If the engine loop is stopped, the memory stops with it. The tier is then still right for any level
+    outside a band.
 
 These are the published tiers only. The automatic dimmer and the look engine keep their own three tiers
 (`busking.EnergyTier`: the mean of each bar, up at 0.45 and 0.70, down at 0.35 and 0.58). Those are what
@@ -141,7 +148,9 @@ follow biases (see "Lead and follow"), and they show as the governor's `energy_t
 `GET /api/effects/group-dimmer/busking`, not here. So in
 follow the lights can run a tier up while the published `tier` stays the local one.
 
-Code: `showstate.classify_tier` and `showstate.ShowTier` (held by the engine as `showstate_tier`).
+Code: `showstate.classify_tier` and `showstate.ShowTier` (held by the engine as `showstate_tier`):
+`ShowTier.advance` is the frame's step, called once in `EffectsEngine.update`, and `ShowTier.read` is
+what `build_message` asks.
 
 ### Section and drop
 
@@ -301,7 +310,18 @@ is `/showstate`, with one string argument: the message's JSON, as above, so it c
   - **Follow input:** `peak` is taken at 0.90; each tier's level sits in its own band; a bad tier is
     refused with every valid tier named.
   - **OSC:** the relay's packet carries the same message and tier.
+  - **The frame's tick (#76):**
+    - `advance` moves the memory exactly as the classifier does, over sweeps, random levels and bad ones.
+    - After a stretch with no reader where the level left a tier and came back inside its band, the
+      message reports the tier the level is in.
+    - Twin engines read every frame, every seventh frame and never hold the same memory and publish the
+      same tier.
+    - Building 40 messages on new audio with no frame leaves the memory as it was; `read` changes
+      nothing; a drop is peak on top and the level's tier underneath.
+    - 100 000 ticks take under 20 microseconds each (a generous bound) and keep no memory.
 - `backend/tests/integration/test_api_showstate.py`:
+  - #76: a GET after a stretch with no reader reports the tier the level is in; a GET never moves the
+    memory; a socket that connects late and a GET agree.
   - The role round-trips through the API and `palettes.json`; a 422 changes nothing.
   - `GET /api/effects/showstate`, and (#75) its tier at each level and held going down.
   - The socket streams and takes a VJ message after three refused ones without closing.
