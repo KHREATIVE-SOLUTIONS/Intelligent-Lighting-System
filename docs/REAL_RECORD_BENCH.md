@@ -592,9 +592,10 @@ hits) and the same pre-drop blackouts, on the same beats. Fixed in the hits' bui
     -1.5%. All five are inside #63's tolerance now: Exit the Premises' strict xfail in
     `tests/test_real_record_cold_start.py` passed, and its marker was removed (the assertion is
     unchanged).
-- **Cause.** Measured on the #69 loop, the club arc and these records: every audio value D11
-  reads reaches it identical at both gains, block for block (the level against the track since
-  #61, the bands as shares of the spectrum, the flux as a ratio, the programme level). The
+- **Cause.** Measured on the #69 loop, the club arc and these records: the audio values D11
+  reads reach it identical at both gains on every block with sound (the level against the
+  track since #61, the bands as shares of the spectrum, the flux as a ratio, the programme
+  level), with two exceptions listed under the limits, neither of which moves a hit here. The
   "raw bass, mid and high" named in #69 were not the cause. The build watch was: it compared
   bars on the level against the track, whose reference moves by itself. On a flat record the
   cold-start headroom (#61) fades over 40 s and that level climbs 8 dB, about 3% a bar: exactly
@@ -622,6 +623,12 @@ hits) and the same pre-drop blackouts, on the same beats. Fixed in the hits' bui
     a second rising bar, anchored the build a bar early (beat 61 against the predictor's 65),
     and failed three contracts (the speculative dip's floor, the commit step, playback down).
 - **What holds:**
+  - With the fix switched off (`_hit_trend_level` returning None, the watch reading `energy` as
+    before), 2 of the 22 tests below and in `test_cold_start_level.py` fail: the #69 loop (0 dB
+    drains the rig) and the per-fixture gain test with D11 on (rig mean 0.207 against 0.197).
+    The club arc comparison passes either way: its build is a real step, and its accents match
+    through the replayed level. The pure `BuildWatch` tests pass `level` themselves and pin the
+    watch's side of the change.
   - `tests/unit/test_d11_gain_free.py` (8 tests, about 40 s):
     - the build watch: a drifting reference over a flat raw level is no build; a real build
       anchors on the same bar with the same confidence at 0, -18 and -30 dB; quiet material is
@@ -641,12 +648,13 @@ hits) and the same pre-drop blackouts, on the same beats. Fixed in the hits' bui
     four are strict xfails with the measured causes below.
   - Off fixtures read exactly 0, onset debounce and the hits' latency (one frame from the onset
     block) are unchanged: `tests/unit/test_dimmer_smart_hits.py` passes as it was.
-- **Known limits** (each a strict xfail in the opt-in test, with these numbers):
-  - **The beat clock.** Exit the Premises' clock counts one beat apart between the gains for the
-    whole play (133.99 / 132.99 beats at 60 s), so the bar line is voted on a different 1 and its
-    one blackout lands 2 beats apart. Electrodoodle's clock wanders between 80 and 120 BPM,
-    differently at each gain (6.4 beats apart by 60 s), so its bars are not the same bars. The
-    downbeat vote keys on the analyser's own beat count, whose gate is absolute (#69 limits).
+- **Known limits.** The first three are strict xfails in the opt-in test, with these numbers.
+  - **The beat clock.** Exit the Premises' engine clock counts one beat apart between the gains
+    for the whole play (133.99 / 132.99 beats at 60 s, 304.61 / 303.61 at 140 s), with the hits'
+    inputs differing only on the first 3 blocks (digital silence), so its bar line is on a
+    different 1 and its one blackout lands 2 beats apart. Why the count starts a beat apart was
+    not traced. Electrodoodle's clock wanders between 80 and 120 BPM, differently at each gain
+    (6.4 beats apart by 60 s), so its bars are not the same bars.
   - **The flash ledger watches the rendered rig.** On Raving Energy D11's inputs are identical
     and the clocks within 0.01 beat, but the ledger grants two more accents at -18 dB: the rig's
     levels differ by a few thousandths frame by frame (#69), and an accent at the edge of the
@@ -658,10 +666,18 @@ hits) and the same pre-drop blackouts, on the same beats. Fixed in the hits' bui
     record whose level does climb about 3% a bar, a few ms of clock can still tip the rising
     edge: Pixelland anchors a bar apart (blackouts for beats 184 and 188, and one for 216 at
     0 dB only). See "tried and taken out" above.
+  - **The programme level's gate is absolute.** The analyser's `normalized_energy` (D11's
+    `programme`) is scaled to 0 by an rms gate between -74 and -62 dBFS. At -18 dB a record's
+    quietest blocks fall into it: on Electrodoodle 95 of 3229 blocks read lower at -18 dB (the
+    references themselves are exactly 18 dB apart). All of them read 0.44 or less at 0 dB, under
+    the drop confirmation's 0.60, so no confirmation changes; a louder record with near-silent
+    gaps could differ. The gate also feeds the section detector's drop gate, so it was left as it
+    is. The band shares differ only on digital-silence blocks (-120 dBFS and below), where the
+    share's epsilon dominates and every level reads 0.
   - **A pad after silence.** The section detector calls a steady bed's arrival a buildup at both
-    gains, and the build watch then watches it. On a pad there is no downbeat to vote the bar line
-    on, and at -18 dB the clock locked about a second later. At -18 dB only, the watch briefly
-    projected a drop it never drained for. No hit and no blackout either way.
+    gains, and the build watch then watches it. At -18 dB only, the watch's bar 5 held a few
+    more blocks and a few more high-band steps (4 against 1), its confidence reached the 0.55
+    gate, and it briefly projected a drop it never drained for. No hit and no blackout either way.
   - **The build watch still builds on any rise.** A record whose level really climbs bar after
     bar over busy hats still reads as a build (1-4 false blackouts in 150 s on four of these
     records). Each glides back unconfirmed (the anticipation contract: only ever less light).

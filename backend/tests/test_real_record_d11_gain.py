@@ -40,8 +40,10 @@ needs_records = pytest.mark.skipif(
 )
 
 # Records whose remaining difference was measured and explained, as strict
-# xfails: if one starts to pass, the marker goes. D11's inputs reach it identical
-# at both gains on all of them. docs/REAL_RECORD_BENCH.md, #70 limits.
+# xfails: if one starts to pass, the marker goes. D11's inputs reach it
+# identical at both gains on every block with sound, except the programme level
+# on Electrodoodle's quietest blocks, all far under the drop confirmation's line.
+# docs/REAL_RECORD_BENCH.md, #70 limits.
 KNOWN = {
     "Electrodoodle": (
         "#70 limit, the beat clock: it wanders between 80 and 120 BPM on this record and differently "
@@ -49,14 +51,16 @@ KNOWN = {
         "events on the same beat; before #70 2 of 9 / 10)."),
     "Pixelland": (
         "#70 limit, D11's bar placement: each block falls wholly in the bar of the frame that reads "
-        "it, the gains' clocks settle a few ms apart, and on this record's slow climb one block "
+        "it, the gains' clocks can settle a few ms apart (#69), and on this record's slow climb one block "
         "tips the build watch's 3% rising edge, so it anchors a bar apart (blackouts for beats 184 "
         "and 188, and one for 216 at 0 dB only; 5 of 8 / 7 events on the same beat; before #70 8 of "
         "10 / 10, with 6 blackouts at each gain). Sharing blocks across the bar line fixed it but "
         "anchored the musical contracts' build a bar early, and was taken out."),
     "Exit the Premises": (
-        "#70 limit, the beat clock's bar line: its beat count is one beat apart between the gains "
-        "for the whole play (133.99 / 132.99 at 60 s), so the bar line is voted on a different 1 and "
+        "#70 limit, the beat clock's bar line: the engine clock's beat count is one beat apart "
+        "between the gains from the start (133.99 / 132.99 at 60 s, 304.61 / 303.61 at 140 s; the "
+        "hits' inputs differ only on the first 3 blocks, digital silence), so the bar line is on a "
+        "different 1 and "
         "the one blackout D11 plans lands 2 beats apart (65 of 66 / 66 on the same beat; before #70 "
         "61 of 67 / 66)."),
     "Raving Energy": (
