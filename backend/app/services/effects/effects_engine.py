@@ -281,6 +281,25 @@ _CLOCK_LEVEL_MATCH = 0.06
 # The comb must hear at least this share of its strongest pulse at the level the
 # analyser names before the clock takes its phase from there.
 _CLOCK_LEVEL_MIN_SHARE = 0.25
+# #68: on real records the loudness comb's best peak is often not the beat. It
+# re-took 160 and 107 (5:4 and 5:6) on a 128 BPM record whose analyser said
+# 128 at full confidence, and 120, 150 and 180 on an 80 BPM one, 55-83 times
+# in 150 s: none of those are relatives a ratio list could refuse. So once a
+# drum-aware analyser has been trusted on a tempo (its confidence reached
+# this since it last named it), that tempo anchors the clock: no comb
+# challenger is taken while the clock holds it, and away from it the only
+# challenger is the anchor itself. The trust is remembered while the analyser
+# names the same tempo, through stretches where its confidence reads 0 (20 s
+# and more on the 80 BPM record), as the tracker itself holds the tempo then.
+# A real change is followed when the analyser publishes it, about 3-4 s after
+# it: measured before #68 with the real analyser, the clock also re-locked a
+# 128 <-> 174 change only then (4.0-4.5 s), never on the comb first.
+_CLOCK_ANCHOR_TRUST = 0.35
+# Within this (natural log, about 2%) of the anchor the clock is at it: the
+# trim and the phase loop may move the rate only inside it. The analyser's
+# tempo is good to 0.1 BPM on real records; the comb's peak near a slow
+# tempo can be a slope, and adopting its edge parked 80 at 77 or 82.
+_CLOCK_ANCHOR_BAND = 0.02
 
 
 def _finite_or_none(value) -> Optional[float]:
@@ -638,6 +657,8 @@ class EffectsEngine:
         self._clock_bar_offset = 0
         self._clock_bar_votes = [0.0, 0.0, 0.0, 0.0]
         self._reported_tempo_confidence: Optional[float] = None
+        self._clock_anchor_bpm: Optional[float] = None
+        self._clock_anchor_trust = 0.0
         self._clock_bar_moved_at = -1.0e9
         self._clock_last_beat_number: Optional[int] = None
 
@@ -2798,6 +2819,22 @@ class EffectsEngine:
         self._clock_evidence = 0.0
         self._clock_challenge = 0.0
         self._clock_prev_loudness = 0.0
+        self._clock_anchor_bpm = None
+        self._clock_anchor_trust = 0.0
+
+    def _beat_clock_anchor(self, reported: float) -> Optional[float]:
+        """The tempo a trusted drum-aware analyser names, or None (see `_CLOCK_ANCHOR_TRUST`)."""
+        confidence = self._reported_tempo_confidence
+        if confidence is None or not (40.0 <= reported <= 260.0):
+            self._clock_anchor_bpm, self._clock_anchor_trust = None, 0.0
+            return None
+        previous = self._clock_anchor_bpm
+        if previous is None or abs(math.log(reported / previous)) >= _CLOCK_SAME_TEMPO_LOG:
+            self._clock_anchor_trust = float(confidence)
+        else:
+            self._clock_anchor_trust = max(self._clock_anchor_trust, float(confidence))
+        self._clock_anchor_bpm = reported
+        return reported if self._clock_anchor_trust >= _CLOCK_ANCHOR_TRUST else None
 
     def _beat_clock_observe(self, energy: float, bpm: float, is_beat: bool, beat_number: int):
         """Fold one analysis block into the musical clock.
@@ -2869,6 +2906,7 @@ class EffectsEngine:
 
         self._clock_conf = abs(self._clock_zp) / max(1e-9, self._clock_zp_norm)
         self._beat_clock_align_bar(is_beat, beat_number)
+        anchor = self._beat_clock_anchor(float(bpm))
 
         if self._clock_comb_norm < 1e-6 or self._clock_evidence < 0.2:
             return
@@ -2937,7 +2975,13 @@ class EffectsEngine:
         analyser_holds = (tempo_confidence is not None and 40.0 <= reported <= 260.0
                           and self._clock_comb_norm < _CLOCK_WEAK_COMB * self._clock_norm_peak
                           and abs(math.log(held_bpm / reported)) < _CLOCK_SAME_TEMPO_LOG)
-        if corrected != here:
+        at_anchor = anchor is not None and abs(math.log(held_bpm / anchor)) < _CLOCK_LEVEL_MATCH
+        if anchor is not None:
+            # A trusted analyser owns the tempo (#68): held at it, nothing the
+            # comb names moves the clock; away from it, only the anchor does,
+            # and only where the comb hears a pulse to take the phase from.
+            challenger = None if at_anchor else self._beat_clock_anchor_bin(here, score, anchor)
+        elif corrected != here:
             challenger = corrected
         elif (not same_tempo_other_level
               and not analyser_holds
@@ -2951,32 +2995,58 @@ class EffectsEngine:
             challenger = best
         else:
             challenger = None
-        if challenger is not None and challenger != corrected and not _clock_is_peak(score, challenger):
+        if (challenger is not None and anchor is None and challenger != corrected
+                and not _clock_is_peak(score, challenger)):
             challenger = None
         if challenger is not None:
             self._clock_challenge += hop
             if self._clock_challenge >= _CLOCK_CHALLENGE_S:
                 self._clock_challenge = 0.0
-                self._beat_clock_adopt(challenger, t, snap=False, score=score)
+                if anchor is not None:
+                    self._beat_clock_adopt(challenger, t, snap=False, score=score, bpm=anchor)
+                else:
+                    self._beat_clock_adopt(challenger, t, snap=False, score=score)
                 return
         else:
             self._clock_challenge = max(0.0, self._clock_challenge - hop)
 
-        self._beat_clock_trim(here, score, hop)
+        if at_anchor:
+            # The slow trim follows the analyser's tempo, not the comb's peak
+            # near it (a slope on a polyrhythm, which pinned 80 at 81.6).
+            f_held = 1.0 / self._clock_period
+            f = f_held + (anchor / 60.0 - f_held) * min(1.0, hop / _CLOCK_TRIM_TAU_S)
+            self._clock_period = 1.0 / f
+        else:
+            self._beat_clock_trim(here, score, hop)
 
         gain =(self._clock_conf - _CLOCK_CONF_MIN) / max(1e-6, _CLOCK_CONF_GOOD - _CLOCK_CONF_MIN)
         gain = max(0.0, min(1.0, gain))
-        if gain <= 0.0:
-            return
+        if gain > 0.0:
+            error = -math.atan2(self._clock_zp.imag, self._clock_zp.real) / (2.0 * math.pi)
+            error = (error + 0.5) % 1.0 - 0.5
+            loop = gain * min(1.0, hop / self._clock_period)
+            self._clock_pending -= error * _CLOCK_KP * loop
+            since_adopt = max(0.0, now - self._clock_adopted_at)
+            ki = _CLOCK_KI + _CLOCK_KI_PULL_IN * math.exp(-since_adopt / _CLOCK_KI_PULL_IN_TAU_S)
+            period = self._clock_period * (1.0 + ki * error * loop)
+            self._clock_period = min(60.0 / _CLOCK_MIN_BPM, max(60.0 / _CLOCK_MAX_BPM, period))
 
-        error = -math.atan2(self._clock_zp.imag, self._clock_zp.real) / (2.0 * math.pi)
-        error = (error + 0.5) % 1.0 - 0.5
-        loop = gain * min(1.0, hop / self._clock_period)
-        self._clock_pending -= error * _CLOCK_KP * loop
-        since_adopt = max(0.0, now - self._clock_adopted_at)
-        ki = _CLOCK_KI + _CLOCK_KI_PULL_IN * math.exp(-since_adopt / _CLOCK_KI_PULL_IN_TAU_S)
-        period = self._clock_period * (1.0 + ki * error * loop)
-        self._clock_period = min(60.0 / _CLOCK_MIN_BPM, max(60.0 / _CLOCK_MAX_BPM, period))
+        if at_anchor:
+            # Rate only, never the phase: the trim and the loop keep their
+            # say inside the band, and the band is the analyser's tempo.
+            lo, hi = (60.0 / anchor) * math.exp(-_CLOCK_ANCHOR_BAND), (60.0 / anchor) * math.exp(_CLOCK_ANCHOR_BAND)
+            self._clock_period = min(hi, max(lo, self._clock_period))
+
+    def _beat_clock_anchor_bin(self, here: int, score: np.ndarray, anchor: float) -> Optional[int]:
+        """The comb bin to take the anchor's phase from, or None when the comb hears too little there."""
+        window = np.abs(_CLOCK_LOG_CAND - math.log(anchor)) < _CLOCK_TEMPO_WIDTH
+        if not np.any(window):
+            return None
+        candidates = np.flatnonzero(window)
+        peak = int(candidates[np.argmax(score[candidates])])
+        if score[peak] < _CLOCK_LEVEL_MIN_SHARE * score[here]:
+            return None
+        return peak
 
     def _beat_clock_level(self, index: int, score: np.ndarray, reported: float) -> int:
         """The comb peak at the relative of `index` the analyser counts, if any.
@@ -3002,19 +3072,24 @@ class EffectsEngine:
             return peak
         return index
 
-    def _beat_clock_adopt(self, index: int, t: float, snap: bool, score: Optional[np.ndarray] = None):
+    def _beat_clock_adopt(self, index: int, t: float, snap: bool, score: Optional[np.ndarray] = None,
+                          bpm: Optional[float] = None):
         """Take tempo and phase from the comb's best hypothesis.
 
         The tempo is the comb's peak between its bins, not the bin itself:
         the bins are 0.6% apart, and taking the bin left a steady 128 BPM
         input held at 126.74 or 129.03 (the bins either side) for as long as
-        the phase loop was too unsure to trim it.
+        the phase loop was too unsure to trim it. Or `bpm`, when a trusted
+        analyser names it (#68); the phase is still the bin's.
         """
         f = float(_CLOCK_CAND_F[index])
         arg = math.atan2(self._clock_comb[index].imag, self._clock_comb[index].real)
         # The phase is the bin's own: its comb sum is what measured it.
         target = (f * t + arg / (2.0 * math.pi)) % 1.0
-        self._clock_period = 1.0 / self._beat_clock_peak_f(index, score)
+        if bpm is not None and _CLOCK_MIN_BPM <= bpm <= _CLOCK_MAX_BPM:
+            self._clock_period = 60.0 / bpm
+        else:
+            self._clock_period = 1.0 / self._beat_clock_peak_f(index, score)
         here = self._clock_beats + (t - float(self.time)) / self._clock_period
         delta = (target - here + 0.5) % 1.0 - 0.5
         if snap:
