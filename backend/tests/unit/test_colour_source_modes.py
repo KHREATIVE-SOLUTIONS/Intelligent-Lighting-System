@@ -438,6 +438,35 @@ def test_the_resolume_listener_receives_on_localhost_and_never_sends():
     assert not adapter.running and adapter._sock is None
 
 
+def test_leaving_follow_external_does_not_stall_the_frame_and_it_restarts_at_once():
+    """ensure(False) runs on the engine's frame thread: it must not wait out the listener's timeout."""
+    clock = {"t": 1.0}
+    adapter = CS.ResolumeOscAdapter(port=0)
+    src = CS.ExternalSource(clock=lambda: clock["t"], adapters=[adapter])
+    try:
+        src.ensure(True)
+        old = adapter._thread
+        assert old is not None and old.is_alive()
+        time.sleep(0.05)                                   # the listener is blocked in recvfrom
+        t0 = time.perf_counter()
+        src.ensure(False)
+        assert time.perf_counter() - t0 < CS.Adapter.STOP_WAIT_S + 0.03
+        old.join(timeout=0.2)
+        assert not old.is_alive(), "closing the socket did not wake the listener"
+        # Straight back on: a new listener, and an old thread can never clear its flag.
+        src.ensure(True)
+        assert adapter.running and adapter.bound_port
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+            tx.sendto(osc("/composition/layers/1/video/effects/colorize/effect/color", (255, 0, 0, 255)),
+                      ("127.0.0.1", adapter.bound_port))
+            deadline = time.monotonic() + 5.0
+            while src.follow_keys(clock["t"]) is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert src.follow_keys(clock["t"]) is not None and adapter.running and adapter.error is None
+    finally:
+        src.ensure(False)
+
+
 def test_a_port_in_use_is_a_reason_not_a_crash():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held:
         held.bind(("127.0.0.1", 0))

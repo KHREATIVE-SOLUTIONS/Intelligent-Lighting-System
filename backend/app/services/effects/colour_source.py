@@ -362,31 +362,39 @@ class Adapter:
     def start(self, source: "ExternalSource") -> None:
         if self.running or self.check() is not None:
             return
-        self._stop.clear()
+        # A new event per run: a thread left over from the last run still sees its own stop.
+        self._stop = threading.Event()
         self.error = None
         self.running = True
-        self._thread = threading.Thread(target=self._guarded, args=(source,), name=f"colour-source-{self.name}",
-                                        daemon=True)
+        self._thread = threading.Thread(target=self._guarded, args=(source, self._stop),
+                                        name=f"colour-source-{self.name}", daemon=True)
         self._thread.start()
+
+    # Stopping runs on the engine's frame thread: it never waits longer than this
+    # (each loop wakes within ~50 ms of the stop event; a daemon thread left over
+    # finishes on its own).
+    STOP_WAIT_S = 0.04
 
     def stop(self) -> None:
         self._stop.set()
         t = self._thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=1.0)
+            t.join(timeout=self.STOP_WAIT_S)
         self._thread = None
         self.running = False
 
-    def _guarded(self, source: "ExternalSource") -> None:
+    def _guarded(self, source: "ExternalSource", stop: threading.Event) -> None:
         try:
-            self.run(source)
+            self.run(source, stop)
         except Exception as e:                                   # never take the show down
-            self.error = f"{type(e).__name__}: {str(e)[:160]}"
-            logger.warning("Colour source adapter %s stopped: %s", self.name, self.error)
+            if not stop.is_set():
+                self.error = f"{type(e).__name__}: {str(e)[:160]}"
+                logger.warning("Colour source adapter %s stopped: %s", self.name, self.error)
         finally:
-            self.running = False
+            if self._stop is stop:                               # not a newer run's flag
+                self.running = False
 
-    def run(self, source: "ExternalSource") -> None:
+    def run(self, source: "ExternalSource", stop: threading.Event) -> None:
         raise NotImplementedError
 
     def detail(self) -> Optional[str]:
@@ -428,7 +436,7 @@ class SpoutAdapter(Adapter):
     def detail(self) -> Optional[str]:
         return f"sender {self.sender!r}" if self.sender else "the active Spout sender"
 
-    def run(self, source: "ExternalSource") -> None:                       # pragma: no cover - needs Spout
+    def run(self, source: "ExternalSource", stop: threading.Event) -> None:  # pragma: no cover - needs Spout
         import array
 
         import numpy as np
@@ -438,7 +446,7 @@ class SpoutAdapter(Adapter):
         with SpoutGL.SpoutReceiver() as receiver:
             receiver.setReceiverName(self.sender)
             buf, width, height = None, 0, 0
-            while not self._stop.is_set():
+            while not stop.is_set():
                 result = receiver.receiveImage(buf, self.GL_RGBA, False, 0)
                 if receiver.isUpdated():
                     width, height = receiver.getSenderWidth(), receiver.getSenderHeight()
@@ -447,7 +455,7 @@ class SpoutAdapter(Adapter):
                 if buf is not None and result and width and height:
                     frame = np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 4)
                     source.feed_frame(frame[..., :3], adapter=self.name)
-                self._stop.wait(period)
+                stop.wait(period)
 
 
 class NdiAdapter(Adapter):
@@ -477,15 +485,15 @@ class NdiAdapter(Adapter):
             return f"source {self.connected!r}"
         return f"looking for {self.source_name!r}" if self.source_name else "the first NDI source found"
 
-    def run(self, source: "ExternalSource") -> None:                       # pragma: no cover - needs NDI
+    def run(self, source: "ExternalSource", stop: threading.Event) -> None:  # pragma: no cover - needs NDI
         import numpy as np
         import NDIlib as ndi  # type: ignore[import-not-found]
 
         finder = ndi.find_create_v2()
         try:
             chosen = None
-            while chosen is None and not self._stop.is_set():
-                ndi.find_wait_for_sources(finder, 1000)
+            while chosen is None and not stop.is_set():
+                ndi.find_wait_for_sources(finder, 50)
                 for s in ndi.find_get_current_sources(finder) or []:
                     if not self.source_name or self.source_name.lower() in str(s.ndi_name).lower():
                         chosen = s
@@ -499,8 +507,8 @@ class NdiAdapter(Adapter):
             self.connected = str(chosen.ndi_name)
             period, last = 1.0 / ANALYSE_HZ, 0.0
             try:
-                while not self._stop.is_set():
-                    kind, video, audio, meta = ndi.recv_capture_v2(receiver, 200)
+                while not stop.is_set():
+                    kind, video, audio, meta = ndi.recv_capture_v2(receiver, 50)
                     if kind == ndi.FRAME_TYPE_VIDEO:
                         if time.monotonic() - last >= period:
                             last = time.monotonic()
@@ -562,27 +570,29 @@ class ResolumeOscAdapter(Adapter):
         super().start(source)
 
     def stop(self) -> None:
-        super().stop()
+        # Close first: a thread blocked in recvfrom wakes at once instead of at its timeout.
+        self._stop.set()
         rx, self._sock = self._sock, None
         if rx is not None:
             try:
                 rx.close()
             except OSError:
                 pass
+        super().stop()
         self.bound_port = None
 
-    def run(self, source: "ExternalSource") -> None:
+    def run(self, source: "ExternalSource", stop: threading.Event) -> None:
         rx = self._sock
         if rx is None:
             return
-        while not self._stop.is_set():
+        while not stop.is_set():
             try:
                 data, _addr = rx.recvfrom(65535)
             except socket.timeout:
                 continue
             except OSError:
-                if self._stop.is_set():
-                    return
+                if stop.is_set():
+                    return                                 # closed by stop(): done
                 raise
             try:
                 messages = parse_osc(data)

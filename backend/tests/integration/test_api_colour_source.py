@@ -55,9 +55,10 @@ class TestColourSourceApi:
         assert s.manual_colours == ("#ff0000", "#00ff00", "#0000ff")
         saved = json.loads((tmp_path / P.FILENAME).read_text())
         assert saved["colour_source"] == "follow_vj" and saved["role"] == "follow"
-        # Each adapter reports itself, disabled ones with why.
-        adapters = (await client.get("/api/effects/palettes")).json()["source"]["external"]["adapters"]
-        assert adapters == []
+        # The adapters the engine has (none here, so nothing listens) are listed in the external block;
+        # their disabled reasons are tested in tests/unit/test_colour_source_modes.py.
+        external = (await client.get("/api/effects/palettes")).json()["source"]["external"]
+        assert external["adapters"] == [] and external["active"] is False
 
     @pytest.mark.asyncio
     async def test_the_old_role_still_works_and_maps_to_the_sources(self, client: AsyncClient, source_engine,
