@@ -877,6 +877,9 @@ class EffectsEngine:
         # #72: the show-state link with the VJ app (showstate.py): what it last
         # sent, followed only when the role (a palette setting) is follow.
         self.showstate_link = showstate.ShowStateLink()
+        # #75: the published show-state tier's memory (calm / mid / high / peak). Only the
+        # message reads it; the dimmer and the look engine keep `busk_energy`.
+        self.showstate_tier = showstate.ShowTier()
         # #73: follow_external's capture adapters (Spout, NDI, Resolume OSC) and the
         # frame analyser. Nothing opens until the colour source is follow_external.
         self.external_source = colour_source.ExternalSource(clock=lambda: float(self.time))
