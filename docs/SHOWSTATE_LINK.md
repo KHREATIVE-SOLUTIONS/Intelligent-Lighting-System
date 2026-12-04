@@ -314,11 +314,11 @@ is `/showstate`, with one string argument: the message's JSON, as above, so it c
     - `advance` moves the memory exactly as the classifier does, over sweeps, random levels and bad ones.
     - After a stretch with no reader where the level left a tier and came back inside its band, the
       message reports the tier the level is in.
-    - Twin engines read every frame, every seventh frame and never hold the same memory and publish the
-      same tier.
+    - Three twin engines (read every frame, every seventh frame, not at all) hold the same memory and
+      publish the same tier.
     - Building 40 messages on new audio with no frame leaves the memory as it was; `read` changes
       nothing; a drop is peak on top and the level's tier underneath.
-    - 100 000 ticks take under 20 microseconds each (a generous bound) and keep no memory.
+    - 100 000 ticks take under 20 microseconds each (a generous bound) and allocate nothing.
 - `backend/tests/integration/test_api_showstate.py`:
   - #76: a GET after a stretch with no reader reports the tier the level is in; a GET never moves the
     memory; a socket that connects late and a GET agree.

@@ -176,7 +176,8 @@ class ShowTier:
     def advance(self, level: Any) -> None:
         """#76: one engine frame. Moves the level's memory exactly as `observe`
         does, with plain comparisons and nothing built. The drop is not needed
-        here: it never moves the memory, and `read` puts its peak on top."""
+        here: it never moves the memory, and `read` puts its peak on top.
+        `tier` and `name` are `observe`'s last answer and are left alone."""
         try:
             v = float(level)
         except (TypeError, ValueError):
