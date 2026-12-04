@@ -139,7 +139,8 @@ from app.services.room_scan.outline_edit import (
 )
 from app.services.room_scan.suggest import TAG_SCAN_HINT, turned_rotation
 from app.services.room_scan.undo import (
-    pillar_words as undo_pillar_words, plan_undo, record_moves, restore, undo_count, undo_message,
+    pillar_words as undo_pillar_words, plan_undo, record_moves, recorded_slides, restore, slides_put_back_words,
+    undo_count, undo_message,
 )
 from app.services.venue_import.apply import SOURCE_TEMPLATE, is_unconfirmed, with_position_source
 
@@ -363,9 +364,10 @@ async def import_room_scan(
             moved.append(entry)
 
     # Slice 49: the fixtures standing inside a pillar of this room, slid clear of it. Places only: no
-    # tag is changed (a confirmed fixture stays confirmed). They are not in the scan's undo record:
-    # that undo only ever puts back a template guess (undo.movable), and these are the fixtures the
-    # suggestion does not move. Each is listed, with where it was, in `pillar_slides`.
+    # tag is changed (a confirmed fixture stays confirmed). Each is listed, with where it was, in
+    # `pillar_slides`. Backlog #74: they are kept in the scan's undo record under their own key (not
+    # among its `moves`, which only ever put back a template guess, undo.movable), and the scan's
+    # Undo puts them back to `from` as the room's own Undo puts back a pillar's slides (put_back).
     if slides:
         if locate_running(rig.id):
             raise HTTPException(status_code=409, detail=LOCATE_RUNNING.format(then="apply the scan"))
@@ -389,7 +391,7 @@ async def import_room_scan(
     rig.room_shell_undo = None
     # Where each moved fixture stood, so the move can be undone. An apply that
     # moved nothing leaves an earlier record standing.
-    rig.room_scan_undo = record_moves(rig.room_scan_undo, moved, filename)
+    rig.room_scan_undo = record_moves(rig.room_scan_undo, moved, filename, slides)
     await db.flush()
 
     preview["applied"] = {
@@ -445,28 +447,52 @@ async def import_room_scan(
     return preview
 
 
-def _undo_moves(rig: Rig, keep_clear_of_pillars: bool = True) -> Dict[str, Any]:
+def _undo_moves(rig: Rig, keep_clear_of_pillars: bool = True, put_back_slides: bool = True) -> Dict[str, Any]:
     """Put back what the rig's undo record says a scan moved, and spend the record.
 
     A place to go back to inside a pillar of the stored room is slid clear of
     it (slice 48), unless the room is on its way off the rig.
+
+    Backlog #74: with `put_back_slides`, the fixtures the scan slid out of its
+    pillars go back to exactly where they stood before it (`from`), as the
+    room's own Undo puts back a pillar's slides (carry.put_back), unless one has
+    been moved since. They go back first: a template guess an earlier scan moved
+    and a later one slid then stands where the earlier scan left it again.
+    Taking the room off with its fixtures (DELETE .../room-shell) does not ask
+    for this, so that answer is what it was before #74.
     """
-    plan = plan_undo(rig.fixtures, rig.room_scan_undo, rig.room_shell if keep_clear_of_pillars else None)
-    if plan.restores and locate_running(rig.id):
+    shell = rig.room_shell if keep_clear_of_pillars else None
+    slides = recorded_slides(rig.room_scan_undo) if put_back_slides else []
+    if (slides or plan_undo(rig.fixtures, rig.room_scan_undo, shell).restores) and locate_running(rig.id):
         raise HTTPException(status_code=409, detail=LOCATE_RUNNING.format(then="undo the room scan moves"))
+    slid_back, slides_skipped = put_back(rig.fixtures, slides)
+    plan = plan_undo(rig.fixtures, rig.room_scan_undo, shell)
     restored = [item.to_dict() for item in plan.restores]
     restore(plan)
     # Spent whether or not anything was skipped: what was skipped is what a
     # person has placed since, and that is not the scan's to take back later.
     rig.room_scan_undo = None
-    return {
+    words = [*undo_pillar_words(plan)]
+    if slides:
+        # A record of pillar slides alone is not "no room scan moves to undo".
+        if restored or plan.skipped:
+            words.insert(0, undo_message(len(restored), len(plan.skipped)))
+        words.append(slides_put_back_words(len(slid_back), len(slides_skipped)))
+    else:
+        words.insert(0, undo_message(len(restored), len(plan.skipped)))
+    answer: Dict[str, Any] = {
         "rig_id": rig.id,
         "restored": len(restored),
         "skipped": len(plan.skipped),
         "restored_fixtures": restored,
         "skipped_fixtures": plan.skipped,
-        "message": " ".join([undo_message(len(restored), len(plan.skipped)), *undo_pillar_words(plan)]),
+        "message": " ".join(words),
     }
+    # Said only where the record held pillar slides, so every other answer is as it was.
+    if slides:
+        answer["pillar_slides_restored"] = slid_back
+        answer["pillar_slides_skipped"] = slides_skipped
+    return answer
 
 
 @router.get("/rigs/{rig_id}/room-scan/undo")
@@ -475,13 +501,19 @@ async def preview_room_scan_undo(rig_id: int, db: AsyncSession = Depends(get_db)
     rig = await _rig_with_fixtures(db, rig_id)
     plan = plan_undo(rig.fixtures, rig.room_scan_undo, rig.room_shell)
     record = rig.room_scan_undo or {}
-    return {
+    answer = {
         "rig_id": rig.id,
         "available": undo_count(rig.room_scan_undo),
         "file": record.get("file"),
         "applied_at": record.get("applied_at"),
         **plan.to_dict(),
     }
+    # Backlog #74: the fixtures the scan slid out of its pillars, which the undo puts back to `from`.
+    # Said only where the record holds some, so every other answer is as it was.
+    slides = recorded_slides(rig.room_scan_undo)
+    if slides:
+        answer["pillar_slides"] = slides
+    return answer
 
 
 @router.post("/rigs/{rig_id}/room-scan/undo")
@@ -519,7 +551,7 @@ async def remove_room_shell(
     answer: Dict[str, Any] = {"rig_id": rig.id, "removed": had}
     if restore_fixtures:
         # The room is going, and its pillars with it: every place is put back exactly.
-        undone = _undo_moves(rig, keep_clear_of_pillars=False)
+        undone = _undo_moves(rig, keep_clear_of_pillars=False, put_back_slides=False)
         answer.update({
             "fixtures_restored": undone["restored"],
             "fixtures_skipped": undone["skipped"],

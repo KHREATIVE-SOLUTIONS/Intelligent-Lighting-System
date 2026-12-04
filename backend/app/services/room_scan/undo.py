@@ -42,6 +42,9 @@ ROTATION_AFTER = "rotation_y_after"
 # Two headings closer than this are the same heading.
 SAME_TURN_DEG = 0.01
 
+# Backlog #74: the fixtures an apply slid out of its pillars, beside `moves` in the record.
+PILLAR_SLIDES = "pillar_slides"
+
 SOURCE_WORDS = {
     "tap": "it was tapped or dragged into place since",
     "confirmed": "its position was confirmed since",
@@ -72,10 +75,37 @@ def _same_place(a: Point, b: Point) -> bool:
     return all(abs(x - y) <= SAME_PLACE_M for x, y in zip(a, b))
 
 
+def _merged_slides(
+    previous: Optional[Dict[str, Any]], slides: Optional[Sequence[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Backlog #74: the pillar slides of this apply over those an earlier one recorded.
+
+    Each is the apply answer's `pillar_slides` entry (carry.py's shape:
+    rig_fixture_id, name, from, to, clear_of). A fixture both slid keeps the
+    place it stood before either (the earlier `from`) and where it stands now
+    (the later `to`), so one undo takes it all the way back.
+    """
+    earlier = {
+        entry.get("rig_fixture_id"): entry
+        for entry in ((previous or {}).get(PILLAR_SLIDES) or [])
+        if isinstance(entry, dict)
+    }
+    entries: List[Dict[str, Any]] = []
+    for slide in slides or []:
+        before = earlier.pop(slide.get("rig_fixture_id"), None)
+        entry = dict(slide)
+        if before and isinstance(before.get("from"), dict):
+            entry["from"] = dict(before["from"])
+        entries.append(entry)
+    entries.extend(earlier.values())
+    return entries
+
+
 def record_moves(
     previous: Optional[Dict[str, Any]],
     moved: Sequence[Dict[str, Any]],
     file: str,
+    slides: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The undo record after an apply that moved `moved`.
 
@@ -86,9 +116,15 @@ def record_moves(
     both moved keeps the place it stood before any scan, so one undo takes it
     all the way back, and a fixture only the first moved keeps its entry. An
     apply that moved nothing leaves the record as it was.
+
+    `slides` (backlog #74) are the fixtures the apply slid out of its pillars
+    (`pillar_slides`): kept under their own key, as they are not template
+    guesses and are put back as the room's own Undo puts them (carry.put_back).
+    A record with none has no such key, so it is what it was before #74.
     """
-    if not moved:
+    if not moved and not slides:
         return previous
+    merged_slides = _merged_slides(previous, slides)
     earlier = {
         entry.get("rig_fixture_id"): entry
         for entry in ((previous or {}).get("moves") or [])
@@ -117,16 +153,25 @@ def record_moves(
             entry[ROTATION_AFTER] = move.get(ROTATION_AFTER, (before or {}).get(ROTATION_AFTER))
         entries.append(entry)
     entries.extend(earlier.values())
-    return {
+    record: Dict[str, Any] = {
         "file": file,
         "applied_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "moves": entries,
     }
+    if merged_slides:
+        record[PILLAR_SLIDES] = merged_slides
+    return record
+
+
+def recorded_slides(record: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The pillar slides a record holds (backlog #74): none for a record from before #74."""
+    slides = (record or {}).get(PILLAR_SLIDES)
+    return [entry for entry in slides if isinstance(entry, dict)] if isinstance(slides, list) else []
 
 
 def undo_count(record: Optional[Dict[str, Any]]) -> int:
-    """How many fixture moves a record holds."""
-    return len((record or {}).get("moves") or [])
+    """How many fixture moves a record holds, pillar slides (backlog #74) among them."""
+    return len((record or {}).get("moves") or []) + len(recorded_slides(record))
 
 
 @dataclass
@@ -283,6 +328,25 @@ def restore(plan: UndoPlan) -> int:
         # A new list: the column is plain JSON, so a change in place is never written.
         fixture.tags = list(item.tags)
     return len(plan.restores)
+
+
+def slides_put_back_words(restored: int, skipped: int) -> str:
+    """One sentence on the fixtures the scan slid out of its pillars, for its undo (backlog #74)."""
+    def lights(n: int) -> str:
+        return f"{n} fixture{'' if n == 1 else 's'}"
+
+    parts = []
+    if restored:
+        parts.append(
+            f"{lights(restored)} the scan slid out of a pillar put back where "
+            f"{'it' if restored == 1 else 'they'} stood before it."
+        )
+    if skipped:
+        parts.append(
+            f"{lights(skipped)} the scan slid out of a pillar left alone, because "
+            f"{'it has' if skipped == 1 else 'they have'} been moved since."
+        )
+    return " ".join(parts)
 
 
 def undo_message(restored: int, skipped: int) -> str:
