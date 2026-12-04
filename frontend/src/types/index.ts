@@ -179,6 +179,14 @@ export interface RoomScanUndoRecord {
     from: { x: number; y: number; z: number };
     to: { x: number; y: number; z: number };
   }> | null;
+  /** Backlog #74: the fixtures the scan slid out of its pillars, which its Undo puts back to `from`. */
+  pillar_slides?: Array<{
+    rig_fixture_id: number;
+    name?: string;
+    from: { x: number; y: number; z: number; rotation_y?: number | null };
+    to: { x: number; y: number; z: number; rotation_y?: number | null };
+    clear_of?: string;
+  }> | null;
 }
 
 /**

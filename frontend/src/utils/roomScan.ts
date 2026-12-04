@@ -452,6 +452,9 @@ export interface RoomScanUndoResult {
     clear_of?: string; inside_pillar?: string;
   }>;
   skipped_fixtures: RoomScanSkipped[];
+  /** Backlog #74: the fixtures the scan slid out of its pillars, put back to `from`. Only where it slid any. */
+  pillar_slides_restored?: Array<{ rig_fixture_id: number; name: string; from: RoomScanPoint; to: RoomScanPoint }>;
+  pillar_slides_skipped?: RoomScanSkipped[];
   message: string;
 }
 
@@ -467,9 +470,14 @@ export interface RoomShellRemoved {
   message?: string;
 }
 
-/** How many fixture moves the rig's undo record holds. */
-export function undoCount(rig: { room_scan_undo?: { moves?: unknown[] | null } | null } | null | undefined): number {
-  return rig?.room_scan_undo?.moves?.length ?? 0;
+/**
+ * How many fixture moves the rig's undo record holds, with the fixtures the scan slid out of
+ * its pillars (backlog #74): the Undo puts those back too, so a scan that only slid still has one.
+ */
+export function undoCount(
+  rig: { room_scan_undo?: { moves?: unknown[] | null; pillar_slides?: unknown[] | null } | null } | null | undefined,
+): number {
+  return (rig?.room_scan_undo?.moves?.length ?? 0) + (rig?.room_scan_undo?.pillar_slides?.length ?? 0);
 }
 
 export function roomScanPath(rigId: number): string {
@@ -698,7 +706,9 @@ export function skippedText(skipped: RoomScanSkipped[] | undefined): string {
 
 /** What an undo did, in the server's words, with the fixtures it left alone named. */
 export function undoResultText(result: RoomScanUndoResult): string {
-  return [result.message, skippedText(result.skipped_fixtures)].filter(Boolean).join(' ');
+  // Backlog #74: a fixture the scan slid out of a pillar and someone has moved since is named too.
+  const skipped = [...(result.skipped_fixtures ?? []), ...(result.pillar_slides_skipped ?? [])];
+  return [result.message, skippedText(skipped)].filter(Boolean).join(' ');
 }
 
 /** What removing the stored room did, with or without putting fixtures back. */
