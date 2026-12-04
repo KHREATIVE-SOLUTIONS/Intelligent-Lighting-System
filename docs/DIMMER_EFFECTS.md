@@ -2243,7 +2243,10 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
     From the second pass on, every gain renders the same.
   - **A wall-to-wall record from a cold start** is trusted only when the prior headroom has faded
     (59.7 s on a 150 s dense track), and a quieter send waits 15 s more. At -18 dB the correction
-    is +11.2 dB at 80 s and within 0.1 dB of 0 dB's (18.0 dB apart) by 120 s.
+    is +11.2 dB at 80 s and within 0.1 dB of 0 dB's (18.0 dB apart) by 120 s. Task #69 takes the
+    send from the window once, after 20 s of real music over a flat window, so such a record is
+    learned 18.0 dB apart from 20 s (docs/REAL_RECORD_BENCH.md, #69). A record that shows its
+    contrast first still follows this path.
   - **A quiet record after a loud one at the same send stays quiet** until its own loud part is
     trusted; then it is measured against itself, like any gain-free reading.
   - **A noise over the floor after a low send has been learned** is lifted with the music. A

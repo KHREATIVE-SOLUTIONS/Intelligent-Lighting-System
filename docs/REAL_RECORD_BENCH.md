@@ -153,7 +153,8 @@ between the corrections in dB.
 
 ## What looks wrong
 
-1. **A quiet booth send makes the first 1.5 to 2 minutes of a real record dim.**
+1. **A quiet booth send makes the first 1.5 to 2 minutes of a real record dim.** (Fixed by #69
+   from 20 s; see the #69 section.)
    - From a cold start, the send is trusted 60-90 s in. The correction reaches within 0.5 dB of
      the 18 dB step at 90-130 s.
    - Until then, the -18 dB play renders on the old send at about 1/8 of the 0 dB brightness
@@ -240,7 +241,8 @@ with numbers, for its own backlog item.
 
 The test file's brightness check (`test_real_record_minus_18_db_is_as_bright_as_0_db_after_30_s`)
 asserts the #63 tolerance as asked and is a strict xfail carrying the measured numbers. It will
-fail as XPASS the day the send is learned fast enough on a real record.
+fail as XPASS the day the send is learned fast enough on a real record. (That day was #69: it now
+passes, and its marker is gone.)
 
 ## #67: no false song changes inside one record
 
@@ -448,6 +450,113 @@ analyser's tempo tracker (`tempo_tracker.py`).
     as before #68), not shown on recorded music.
   - Before the analyser first publishes (13.3 s on Exit the Premises), the comb chatters as
     before.
+
+## #69: a quiet send is learned within 30 s
+
+Finding 1 (the dim cold start), fixed in the gain-free meter
+(`backend/app/services/audio/energy_reference.py`, `GainFreeEnergy._seed_send`).
+
+- **Before / after at -18 dB** (this bench, five records, 150 s, 0 and -18 dB; one run each side,
+  3-4 Dec 2026). "Level matched" is when the two send corrections come within 0.25 dB of the
+  fader's 18 dB and stay there. It comes from the meter replayed on each play's own analyser
+  inputs, and matches the bench's `send learned` column. "Rig" is the bench's -18 dB rig mean
+  after 30 s against 0 dB's, and its 10 s windows inside #63's tolerance (first, and the first
+  from which every later window is).
+
+  | record | send learned s, before -> after | level matched from s, before -> after | rig after 30 s, before -> after | 10 s windows within: first / all from, before -> after |
+  |---|---|---|---|---|
+  | Electrodoodle | 59.8 -> 20.0 | 101.0 -> 20.0 | -43.2% -> +3.1% (within: 0.0011 under #63's 0.002 floor) | 80 / never -> 70 / never |
+  | Exit the Premises | 61.1 -> 21.3 | 100.6 -> 21.3 | -40.8% -> +4.6% (missed) | 120 / never -> 30 / never |
+  | Pixelland | 59.8 -> 20.0 | 102.2 -> 20.0 | -26.7% -> +0.7% | 90 / 90 -> 40 / 60 |
+  | Raving Energy | 59.8 -> 20.0 | 101.7 -> 20.0 | -34.7% -> -0.4% | 100 / 100 -> 30 / 70 |
+  | Rhinoceros | 59.8 -> 20.0 | 101.2 -> 20.0 | -50.7% -> -1.5% | 100 / 140 -> 30 / 140 |
+
+  - From 30 s the correction gap reads 18.00 dB in every 10 s window of every record (before: 0.0
+    until about 60 s, then climbing to 18 by 100-130 s).
+  - The end state is unchanged: the final corrections are the same to 0.01 dB on all ten plays
+    (for example Electrodoodle -7.30 and +10.70).
+  - At 0 dB the first 20 s still render on the raw level, as before. From the seed they render on
+    the learned send, 0.4 to 6.5 dB dimmer than the raw level (the records sit that far over the
+    nominal send). Before #69 that happened at 60-75 s.
+  - No song changes in any play (#67 holds). Tempo, sections and D5 timelines are as before.
+- **Cause.** #63 learns the send only from a trusted reference, with the prior headroom gone.
+  A record that never shows 9 dB of contrast keeps the headroom for #61's 20 s hold plus its 40 s
+  fade. None of the five does: their window spread stays under 4 dB, and they are trusted at
+  59.8-61.1 s. The send starts at the nominal one, an absolute level, so a quieter send then also
+  waits for #63's 15 s brightening hold and converges on a 5 s constant: matched at about 100 s.
+- **Fix.** Once, while the send has never been learned, after `SEED_MUSIC_S` (20 s, #61's
+  `PRIOR_HOLD_S`) of real music over a flat window, the send is taken from the window itself:
+  - `send_ref_db` from the window's loud part, with no headroom;
+  - #64's `peak_send_db` and `master_weight` from its peaks and mastering reading, so a steady
+    loud master is not dimmed until the weight wakes.
+  - "Real music" means music blocks with an onset within 4 s. Silence, room tone and a steady hum
+    never count, and a release (silence, a level jump) starts the count again.
+  - The seed waits while a level step is being weighed.
+  - It is taken exactly, not eased from the nominal send. Every input is the record measured
+    against itself, so a -18 dB copy takes the 0 dB copy's values 18 dB down, on the same block.
+    #63's rules are relative from then on and keep the two together.
+  - Nothing else changed: the reference, the tiers, #63's trust, its hold and time constants, and
+    #64's gate.
+- **What still holds** (`tests/unit/test_cold_start_level.py`; replays of every synthetic capture
+  before and after):
+  - silence and room tone never seed, and the level under the floor is exactly 0;
+  - an intro under a louder part (the club arc, the drop-contract track, the loud master) shows
+    its contrast before 20 s and is not seeded. Their corrections are identical to the bit, so
+    #63's hold and the drop-contract track's strict xfail are untouched;
+  - a loud master at 0 dB renders within 10% of its raw level from the seed (#64);
+  - a dynamic record is exactly on #63;
+  - a quiet record is never lifted past the level #63 itself settles it at (the sparse trio: +14.26
+    dB at the seed; #63 reaches +14.26 at 110 s when it is played long enough);
+  - a section change after the seed steps the level on the same block (no latency added);
+  - effect steps that are off read 0.0.
+- **What moved, at 0 dB, from 20 s:** the musical suite's renders that are flat for 20 s are now
+  measured against themselves 40 s sooner. This is #63's own end state, reached earlier:
+  - click and drum renders: +0.9 to +1.5 dB;
+  - the song and the DJ mix: the same end corrections as before, earlier;
+  - the sparse trio: +14.4 dB for the last 4 s of its 24 s render. #63 would give it that once
+    trusted.
+
+  The musical suite passes unchanged (43 passed, 5 xfailed).
+- **Tests:**
+  - `tests/unit/test_cold_start_level.py` (14, about 35 s). Ten of them fail with the seed
+    disabled.
+  - `tests/test_real_record_cold_start.py` (opt in). On each record both sends are taken by
+    30 s, and the corrections are 18 dB apart within 0.1 dB on every block after it (5 pass). The
+    rig mean after 30 s is within #63's tolerance on 4 records; Exit the Premises is a strict xfail
+    (below).
+  - The bench test's strict xfail `test_real_record_minus_18_db_is_as_bright_as_0_db_after_30_s`
+    (Pixelland) now passes. Its marker was removed, which tightens the test; the assertion is
+    unchanged.
+- **Known limits:**
+  - **Exit the Premises misses on the rig, not the level.** Its corrections are 18.00 dB apart
+    from 21.3 s, but D5 picks a different look timeline by gain: 11 picks at 0 dB against 8 at
+    -18 dB, a chorus at 28.6 against 28.1 s, a sine wave from 73.8 against 75.0 s. That timeline is
+    the same before and after #69. So -18 dB renders 4.6% brighter after 30 s, against #63's 3%.
+    Electrodoodle passes only on #63's absolute floor (+3.1%).
+  - **Other decisions that are not gain free now show.** Before #69, -18 dB was dim until 60 s+,
+    which hid them. The synthetic loops measured them:
+    - D11's build watch reads the analyser's raw bass, mid and high. On a seamless loud master it
+      planned two pre-drop blackouts (40 and 56 s) at 0 dB only, identical from 60 s.
+    - The analyser's beat gate is absolute. A drum loop whose loud part sits at -30 dBFS at -18 dB
+      counted 56 beats where 0 dB counted 79, so bar-clocked looks diverged.
+    - After any lead-in (zeros or -70 dB noise) the beat clock settles a few ms apart between
+      gains. Pulsing looks then differ by about 0.002 frame by frame, with the level identical.
+
+    The unit test compares the rig with D11 off and the music from 0 s for these reasons. With D11
+    on, the rig mean and level still agree; the pre-drop blackouts do not.
+  - **Twenty seconds at the old send.** Until the seed, the rig renders on the raw level as before,
+    so a -18 dB send is dim for the first 20 s of the first record.
+  - **A record that shows its contrast first** (an intro, then a build) is learned by #63's path
+    as before. From cold at -18 dB that is still slow: the club arc matches at 56 s.
+  - **The seed is one decision on the first 20 s of music.**
+    - A record whose first 20 s are a steady quiet intro (flat, with a beat) is taken as its own
+      loud part. When the louder part arrives, the send follows it up (dimming is learned at
+      once), so that intro renders brighter than #63 would have rendered it.
+    - The send is not re-seeded after a release or a track change. It is the booth's level and
+      holds across records, as in #63.
+  - **The floor is still absolute.** At -18 dB a sparse record with blocks under -48 dBFS seeds a
+    few blocks later than at 0 dB (the house drum loop: 0.74 s, a 17.93 dB gap, about 1% of
+    brightness).
 
 ## Known limits
 
