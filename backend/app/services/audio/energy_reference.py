@@ -292,6 +292,34 @@ class GainFreeEnergy:
     # 2 dB of the peak anchor anyway, so the weight is what keeps material that
     # peaks well under full scale (the reference renders, a quiet trio) from
     # being lifted by the distance to full scale.
+    # -- a cold start (backlog #69) ---------------------------------------------
+    # The send starts at the nominal one, an absolute level, and #63 trusts the
+    # reference only once the prior headroom has gone. A real record seldom
+    # shows the 9 dB of contrast that lifts it at once (the five CC BY records
+    # in docs/REAL_RECORD_BENCH.md never do), so the headroom took its full
+    # PRIOR_HOLD_S + PRIOR_FADE_S, and a quieter send then waited
+    # SEND_DOWN_HOLD_S more: a -18 dB line-in rendered the first 60-130 s of
+    # the first record at about 1/8 of 0 dB's brightness.
+    #
+    # So, once, while the send has never been learned: after SEED_MUSIC_S of
+    # real music (onsets within ONSETLESS_S, so a steady hum or room tone never
+    # counts; silence never counts; a release starts the count again) over a
+    # window that is still flat (spread under SPREAD_FLAT_DB: no intro under a
+    # louder part yet) and with no step being weighed, the send is taken from
+    # the window itself: `send_ref_db` the window's loud part (no headroom),
+    # and #64's `peak_send_db` and `master_weight` from its peaks and
+    # mastering. Taken exactly, not eased from the nominal send: an easing
+    # from an absolute start leaves each gain a different remainder, and #63's
+    # learner then treats them differently (its SEND_SETTLED_DB line). Every
+    # input is the music measured against itself, so a -18 dB copy takes
+    # exactly the 0 dB copy's values 18 dB down, on the same block, and #63's
+    # rules (all relative from then on) keep the two together. SEED_MUSIC_S is
+    # PRIOR_HOLD_S: the moment #61 itself starts to believe that a record that
+    # has not got louder is its own loud part. A record that has shown its
+    # contrast by then (an intro, a build) is not seeded: #63's heard-loud
+    # path, and its brightening hold, learn it as before.
+    SEED_MUSIC_S = 20.0
+
     PLR_MIN_SAMPLES = 40
     NOMINAL_PEAK_DBFS = 0.0
     MASTER_PLR_LOUD_DB = 7.5
@@ -363,6 +391,12 @@ class GainFreeEnergy:
         self.peak_send_db = self.NOMINAL_PEAK_DBFS
         self._peak_below_s = 0.0
         self.master_weight = 0.0
+        # Backlog #69: real music heard since the window started, the window's
+        # loud part and spread, and whether the send was taken from a cold start.
+        self._seed_music_s = 0.0
+        self._loud_db: Optional[float] = None
+        self._spread_db = 0.0
+        self.send_seeded = False
 
     @property
     def level_jump(self) -> bool:
@@ -389,6 +423,9 @@ class GainFreeEnergy:
         self._below_s = 0.0
         self._above_s = 0.0
         self._jump_pow = None
+        self._seed_music_s = 0.0
+        self._loud_db = None
+        self._spread_db = 0.0
         self.releases += 1
         self.last_release = reason
 
@@ -588,6 +625,22 @@ class GainFreeEnergy:
             send = self._ema(send, target, dt, self.SEND_DOWN_TAU_S)
         return send, below_s
 
+    def _seed_send(self) -> None:
+        """Backlog #69: take the send from the window, once, on a cold start (see SEED_MUSIC_S).
+
+        Exactly, not eased: every value is the music against itself, so each
+        gain lands on its own send on the same block, the fader's step apart.
+        """
+        self.send_ref_db = float(self._loud_db)
+        self._send_below_s = 0.0
+        if self._peak_db is not None:
+            self.peak_send_db = float(self._peak_db)
+            self._peak_below_s = 0.0
+        if self.plr_db is not None:
+            span = self.MASTER_PLR_DYNAMIC_DB - self.MASTER_PLR_LOUD_DB
+            self.master_weight = min(1.0, max(0.0, (self.MASTER_PLR_DYNAMIC_DB - self.plr_db) / span))
+        self.send_learned = self.send_seeded = True
+
     def _update_send(self, rms: float, dt: float, pending: bool) -> None:
         """Backlog #63: learn the send from a trusted reference; set `level_energy`.
 
@@ -597,6 +650,10 @@ class GainFreeEnergy:
         """
         trusted = (self.reference_db is not None and self.headroom_db <= self.SEND_TRUST_HEADROOM_DB
                    and not pending and not self.level_jump)
+        if (not trusted and not self.send_learned and self._loud_db is not None
+                and self._seed_music_s >= self.SEED_MUSIC_S and self._spread_db < self.SPREAD_FLAT_DB
+                and not pending and not self.level_jump):
+            self._seed_send()
         if trusted:
             self.send_learned = True
             self.send_ref_db, self._send_below_s = self._learn(
@@ -668,6 +725,8 @@ class GainFreeEnergy:
         onset = block_db - short_db >= self.ONSET_JUMP_DB
         self._onset_rate = self._ema(self._onset_rate, (1.0 / dt) if onset else 0.0, dt, self.CUE_TAU_S)
         self._since_onset = 0.0 if onset else self._since_onset + dt
+        if self._since_onset < self.ONSETLESS_S:
+            self._seed_music_s += dt          # real music, not a steady hum (#69)
         if centroid is not None:
             self._centroid = self._ema(self._centroid, centroid, dt, self.CUE_TAU_S)
         density = min(1.0, self._onset_rate / self.ONSETS_FULL_PER_S)
@@ -703,6 +762,8 @@ class GainFreeEnergy:
             self._peak_db = float(np.percentile(np.fromiter(self._peak_window, float), self.PERCENTILE))
             self.plr_db = self._peak_db - loud_db
         spread = loud_db - quiet_db
+        if len(self._window) >= self.MIN_SAMPLES:
+            self._loud_db, self._spread_db = loud_db, spread
         if spread >= self.SPREAD_KNOWN_DB:
             self._heard_loud = True
         if self._heard_loud:
@@ -797,6 +858,7 @@ class GainFreeEnergy:
             "level_energy": round(self.level_energy, 4),
             "send_ref_db": round(self.send_ref_db, 2),
             "send_learned": bool(self.send_learned),
+            "send_seeded": bool(self.send_seeded),
             "send_correction_db": round(self.send_correction_db, 2),
             "plr_db": round(self.plr_db, 2) if self.plr_db is not None else None,
             "peak_send_db": round(self.peak_send_db, 2),
