@@ -535,15 +535,17 @@ Finding 1 (the dim cold start), fixed in the gain-free meter
     Electrodoodle passes only on #63's absolute floor (+3.1%).
   - **Other decisions that are not gain free now show.** Before #69, -18 dB was dim until 60 s+,
     which hid them. The synthetic loops measured them:
-    - D11's build watch reads the analyser's raw bass, mid and high. On a seamless loud master it
-      planned two pre-drop blackouts (40 and 56 s) at 0 dB only, identical from 60 s.
+    - D11 planned two pre-drop blackouts (40 and 56 s) on a seamless loud master at 0 dB only,
+      identical from 60 s. (Put down here to the raw bands; #70 measured the cause: the bands
+      reach D11 as spectrum shares, identical at both gains, and the build watch read the meter's
+      drifting reference as a build. Fixed in #70, below.)
     - The analyser's beat gate is absolute. A drum loop whose loud part sits at -30 dBFS at -18 dB
       counted 56 beats where 0 dB counted 79, so bar-clocked looks diverged.
     - After any lead-in (zeros or -70 dB noise) the beat clock settles a few ms apart between
       gains. Pulsing looks then differ by about 0.002 frame by frame, with the level identical.
 
-    The unit test compares the rig with D11 off and the music from 0 s for these reasons. With D11
-    on, the rig mean and level still agree; the pre-drop blackouts do not.
+    The unit test compared the rig with D11 off and the music from 0 s for these reasons. Since
+    #70 it runs with D11 on, inside the same tolerances.
   - **Twenty seconds at the old send.** Until the seed, the rig renders on the raw level as before,
     so a -18 dB send is dim for the first 20 s of the first record.
   - **A record that shows its contrast first** (an intro, then a build) is learned by #63's path
@@ -557,6 +559,113 @@ Finding 1 (the dim cold start), fixed in the gain-free meter
   - **The floor is still absolute.** At -18 dB a sparse record with blocks under -48 dBFS seeds a
     few blocks later than at 0 dB (the house drum loop: 0.74 s, a 17.93 dB gap, about 1% of
     brightness).
+
+## #70: D11's automatic hits do not depend on the input gain
+
+The same record at -18 dB and at 0 dB should fire the same D11 hits (accents, impacts, pops, drop
+hits) and the same pre-drop blackouts, on the same beats. Fixed in the hits' build watch
+(`backend/app/services/effects/dimmer_hits.py`, `BuildWatch`; the level it reads comes from
+`EffectsEngine._hit_trend_level`).
+
+- **Before / after** (this bench, five records, 150 s, 0 and -18 dB, 4 Dec 2026). From 30 s,
+  when both sends are learned (#69). "Events" are D11's hits and its pre-drop blackouts; the
+  bench now records blackouts too (`Play.blackouts`), because a blackout whose drop never
+  confirms is no hit. "Same beat" is the bench's `compare_hits` (now printed per record): the
+  same kind within a quarter beat, as matched / events at 0 dB / events at -18 dB. None of the
+  five has a drop, so every blackout here is a false one.
+
+  | record | blackouts 0 / -18 dB, before -> after | accents 0 / -18 dB, before -> after | on the same beat, before -> after |
+  |---|---|---|---|
+  | Electrodoodle | 5 / 3 -> 2 / 3 | 4 / 7 -> 6 / 7 | 2 of 9 / 10 -> 2 of 8 / 10 |
+  | Exit the Premises | 3 / 2 -> 1 / 1 | 64 / 64 -> 65 / 65 | 61 of 67 / 66 -> 65 of 66 / 66 |
+  | Pixelland | 6 / 6 -> 4 / 3 | 4 / 4 -> 4 / 4 | 8 of 10 / 10 -> 5 of 8 / 7 |
+  | Raving Energy | 4 / 4 -> 0 / 0 | 71 / 73 -> 76 / 78 | 70 of 75 / 77 -> 76 of 76 / 78 |
+  | Rhinoceros | 4 / 4 -> 1 / 1 | 41 / 41 -> 41 / 41 | 45 of 45 / 45 -> **42 of 42 / 42** |
+
+  - False pre-drop blackouts: 22 at 0 dB and 19 at -18 dB before, 8 and 8 after.
+  - Accents changed a little (more where the rig was no longer drained). They were already
+    gain free in D11's reads; where they differ, the flash ledger or the clock is why (limits).
+  - Tempo, sections and D5's picks are as before. The rig after 30 s is a little brighter
+    (fewer drains; Pixelland 0.0393 -> 0.0397 at 0 dB, Rhinoceros 0.0596 -> 0.0621), and the
+    -18 dB / 0 dB comparison moved with it: Electrodoodle +3.1% -> +0.5%, Exit the Premises
+    +4.6% -> +3.3%, Pixelland +0.7% -> +1.7%, Raving Energy -0.4% -> 0.0%, Rhinoceros -1.5% ->
+    -1.5%. All five are inside #63's tolerance now: Exit the Premises' strict xfail in
+    `tests/test_real_record_cold_start.py` passed, and its marker was removed (the assertion is
+    unchanged).
+- **Cause.** Measured on the #69 loop, the club arc and these records: every audio value D11
+  reads reaches it identical at both gains, block for block (the level against the track since
+  #61, the bands as shares of the spectrum, the flux as a ratio, the programme level). The
+  "raw bass, mid and high" named in #69 were not the cause. The build watch was: it compared
+  bars on the level against the track, whose reference moves by itself. On a flat record the
+  cold-start headroom (#61) fades over 40 s and that level climbs 8 dB, about 3% a bar: exactly
+  the build watch's "rising" step. A steady master read as a build, and the watch projected
+  drops and drained the rig for them. Whether it did at a given gain came down to that 3% edge,
+  which the two gains' beat clocks (a few ms apart, #69) tipped differently: on the #69 loop it
+  anchored at bar 15 at 0 dB (a drained blackout) and 14 at -18 dB (a projection already past).
+- **Fix.** `AudioBlock.level`: the raw level, unclipped, with the fader moves the analyser
+  recognised taken out (`EffectsEngine._hit_trend_level`). It is linear in the signal, so every
+  bar-over-bar ratio is the same at any gain, and nothing in it moves by itself. The build
+  watch's rise tests read it.
+  - The quiet-material floor (`ABS_ENERGY_FLOOR`) still reads the level against the track, and
+    so do the onsets and the drop confirmation, which compare against their own recent past.
+  - It reuses the #61 and #64 machinery (the unclipped detector level, the fader offset): there
+    is no second normaliser. Without a gain-free meter (the demo, hand-driven tests) it is None
+    and the watch reads `energy` exactly as before.
+  - Nothing else changed: onset gates, debounce, spacing, caps, the drop plan and its
+    confirmation, the flash ledger, the engine's drop anticipation (already on ratios and shares)
+    and the section detector. No latency is added: the block is read on the next frame, as
+    before.
+  - **Tried and taken out:** sharing a block across a bar line by its overlap, so that a bar line
+    a few ms elsewhere moves a bar's mean by a sliver instead of a whole block. It made Pixelland
+    agree (7 of 7 / 7) and Rhinoceros stay so, but at a section step it leaks the louder bar's
+    first block into the bar before. On the musical contracts' build-without-drop that read as
+    a second rising bar, anchored the build a bar early (beat 61 against the predictor's 65),
+    and failed three contracts (the speculative dip's floor, the commit step, playback down).
+- **What holds:**
+  - `tests/unit/test_d11_gain_free.py` (8 tests, about 40 s):
+    - the build watch: a drifting reference over a flat raw level is no build; a real build
+      anchors on the same bar with the same confidence at 0, -18 and -30 dB; quiet material is
+      still no build; with no trend level it reads exactly as before;
+    - the club arc at 0 and -18 dB through the analyser and the venue engine: the same accents,
+      the pre-drop blackout and the drop hit (on the drop, within 0.1 s) on the same beats, and
+      nothing at one gain only. The -18 dB play renders the rig at the 0 dB play's send-corrected
+      level, as #63 gives once learned (on this contrast-first arc about 55 s in); everything D11
+      reads is its own;
+    - #69's loop: no drain, blackout or drop at either gain;
+    - silence and a steady quiet bed: no hit, no drain, no blackout, and the hits are not
+      engaged in silence.
+  - `tests/unit/test_cold_start_level.py`: the per-fixture gain test now runs with D11 on, in
+    its unchanged tolerances.
+  - `tests/test_real_record_d11_gain.py` (opt in, like the other real-record tests, about 4
+    minutes): Rhinoceros fires every event on the same beat at both gains from 30 s; the other
+    four are strict xfails with the measured causes below.
+  - Off fixtures read exactly 0, onset debounce and the hits' latency (one frame from the onset
+    block) are unchanged: `tests/unit/test_dimmer_smart_hits.py` passes as it was.
+- **Known limits** (each a strict xfail in the opt-in test, with these numbers):
+  - **The beat clock.** Exit the Premises' clock counts one beat apart between the gains for the
+    whole play (133.99 / 132.99 beats at 60 s), so the bar line is voted on a different 1 and its
+    one blackout lands 2 beats apart. Electrodoodle's clock wanders between 80 and 120 BPM,
+    differently at each gain (6.4 beats apart by 60 s), so its bars are not the same bars. The
+    downbeat vote keys on the analyser's own beat count, whose gate is absolute (#69 limits).
+  - **The flash ledger watches the rendered rig.** On Raving Energy D11's inputs are identical
+    and the clocks within 0.01 beat, but the ledger grants two more accents at -18 dB: the rig's
+    levels differ by a few thousandths frame by frame (#69), and an accent at the edge of the
+    flash budget goes one way or the other. The ledger mirrors the output stage's flash limit, so
+    it has to watch what is really sent. For the same reason, before the send is learned (the
+    first 20 s after #69, or about 55 s on a record that shows its contrast first, like the club
+    arc) a -18 dB rig renders dimmer and D11 is granted more accents there.
+  - **D11's bar placement.** Each block falls wholly in the bar of the frame that reads it. On a
+    record whose level does climb about 3% a bar, a few ms of clock can still tip the rising
+    edge: Pixelland anchors a bar apart (blackouts for beats 184 and 188, and one for 216 at
+    0 dB only). See "tried and taken out" above.
+  - **A pad after silence.** The section detector calls a steady bed's arrival a buildup at both
+    gains, and the build watch then watches it. On a pad there is no downbeat to vote the bar line
+    on, and at -18 dB the clock locked about a second later. At -18 dB only, the watch briefly
+    projected a drop it never drained for. No hit and no blackout either way.
+  - **The build watch still builds on any rise.** A record whose level really climbs bar after
+    bar over busy hats still reads as a build (1-4 false blackouts in 150 s on four of these
+    records). Each glides back unconfirmed (the anticipation contract: only ever less light).
+    Real-record drop detection is still owed (see below).
 
 ## Known limits
 

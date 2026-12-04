@@ -69,16 +69,12 @@ def test_the_level_is_the_faders_step_apart_from_30_s(plays, name):
     assert np.max(np.abs(gap - STEP_DB)) <= STEP_TOL_DB, (name, float(gap.min()), float(gap.max()))
 
 
-BRIGHT = [
-    pytest.param(name, id=name, marks=[pytest.mark.xfail(strict=True, reason=(
-        "#69 limit: the level is gain free from 21.3 s (corrections exactly 18.00 dB apart), but D5 "
-        "picks a different look timeline by gain on this record, the same before and after #69 "
-        "(11 picks at 0 dB against 8 at -18 dB; chorus 28.6 against 28.1 s, a sine wave from 73.8 "
-        "against 75.0 s), so -18 dB renders 4.6% brighter after 30 s (0.0531 against 0.0508; "
-        "#63's tolerance is 3%). Before #69: 40.8% dimmer. See docs/REAL_RECORD_BENCH.md, #69."))]
-                 if name == "Exit the Premises" else [])
-    for name in NAMES
-]
+# Exit the Premises was a strict xfail here after #69 (-18 dB 4.6% brighter
+# after 30 s: D5 picks a different look timeline by gain). Since #70 D11 no
+# longer drains the rig for false builds at one gain only, and the record reads
+# 0.0538 against 0.0521 (+3.3%, inside #63's 0.002 floor), so the marker was
+# removed; the assertion is unchanged. docs/REAL_RECORD_BENCH.md, #70.
+BRIGHT = [pytest.param(name, id=name) for name in NAMES]
 
 
 @needs_records
