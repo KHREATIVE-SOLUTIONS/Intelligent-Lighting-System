@@ -1670,9 +1670,11 @@ setting and the gobo gate), wired into `_update_fixtures_rebuild` and `_apply_go
     - `gobo`: `off` (the default) or `auto`;
     - `position`: `looks` (the default) or `focus`.
   - A missing or unreadable file, or a bad value in it, means that setting's default.
-  - **With the defaults the output is byte-identical** to D12. Six scripted songs were compared frame by
-    frame on the wire: four rigs, stage style and an unlocked clock. A test checks that every gobo and
-    prism byte stays at its profile home.
+  - **With the library defaults the output was byte-identical** to D12. Six scripted songs were compared
+    frame by frame on the wire: four rigs, stage style and an unlocked clock. A test checks that every
+    gobo and prism byte stays at its profile home.
+    - Since #71 the colour cap (below) is on by default and moves hues. With `cap` off, the D12 comparison
+      holds as before.
   - A change of setting fires nothing. It lands at the next change point the governor gives.
 - **Colour schemes** (`COLOUR_SCHEMES`, colour = library):
   - Nine designed schemes, all pairs or triads, never a single colour. Examples: deep blue / violet,
@@ -2465,6 +2467,23 @@ and at 0 dB: the same sections, the same energy tiers, the same D5 looks, the sa
   passed, `tests/test_loud_drop_brightness.py` 17 passed, `tests/test_gain_free_brightness.py` 17
   passed, `tests/unit/test_drop_anticipation.py` 31 passed (each file run on its own). The 200-head
   timing test passed three times (alone, with the other fixed test, and in its whole file).
+
+## Palette cap (#71: 2 or 3 colours at a time)
+
+Full write-up: `docs/PALETTE_CAP.md`. In short:
+
+- **The cap.** The rig shows at most N key colours at once: N = 2 or 3, default 3. White and black do not
+  count.
+- **Where it is applied.** One choke point, `EffectsEngine._emit_dmx`. The DMX bytes and the previs rows
+  are rewritten there together.
+- **What it changes.** Each fixture keeps its level and saturation, and takes the hue of its slot's key
+  (beams, bed or bars). Dimmer, position, wheel and shutter bytes are never touched.
+- **When the palette changes.** Only on a section change or a drop, on the downbeat, and never to the
+  palette just shown. A colour change point inside a section only turns the slots.
+- **The crossfade.** It lasts one beat. Each slot crosses as one, so the old and new palettes never
+  overlap and no frame exceeds N.
+- **The setting.** `cap` in `PaletteSettings` (`2`, `3` or `off`), saved in `palettes.json`. It is
+  `POST /api/effects/palettes {"cap": ...}`, and the "Colours at once" select on the Group Dimmer card.
 
 ## How to try it
 
