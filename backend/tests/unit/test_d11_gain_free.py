@@ -3,19 +3,21 @@
 D11 (smart hits) reads the level against the track (#61), the bands as shares
 of the spectrum and the programme level against its own reference: on the same
 record at -18 dB and at 0 dB every one of those reaches D11 identical, block for
-block. What still split the two plays was the build watch:
+block. What still split the two plays was the build watch: it compared bars on
+the level against the track, whose reference moves on its own (on a flat record
+the #61 cold-start headroom fades and the level climbs 8 dB over 40 s). That
+read as a build on a steady master, decided on a 3% bar-over-bar edge that the
+two gains' beat clocks (a few ms apart) tipped differently: #69's pre-drop
+blackouts at 0 dB only. It now compares bars on the raw level with the fader
+moves taken out, whose ratios are the same at any gain and which nothing moves
+by itself.
 
-- it compared bars on the level against the track, whose reference moves on its
-  own (on a flat record the #61 cold-start headroom fades and the level climbs
-  8 dB over 40 s). That read as a build on a steady master: #69's pre-drop
-  blackouts at 0 dB only. It now compares bars on the raw level with the fader
-  moves taken out, whose ratios are the same at any gain and which nothing moves
-  by itself;
-- it put each block wholly in one bar, the bar of the frame that read it. The
-  two gains' beat clocks settle a few ms apart, so a block on a bar line fell in
-  different bars, and one kick's block moved a bar's mean by 2-5% against a 3%
-  "rising" edge. A block is now placed where it was played and shared across a
-  bar line by its overlap.
+(Each block still falls wholly in the bar of the frame that reads it, so on a
+record whose level does climb about 3% a bar the clocks' few ms can still tip
+that edge: docs/REAL_RECORD_BENCH.md, #70 limits. Sharing a block across the
+bar line by its overlap was tried and taken out: at a section step it leaks the
+louder bar's first block into the bar before, which read as a second rising bar
+and anchored the musical contracts' build a bar early.)
 
 Synthetic numpy audio through the real analyser and the venue engine, from a
 cold boot, nothing downloaded.
@@ -123,29 +125,22 @@ def unmatched(a, b) -> Tuple[list, list]:
 
 
 # ---------------------------------------------------------------------------
-# The build watch itself: ratios of the trend level, blocks shared by overlap
+# The build watch itself: ratios of the trend level, not the moving reference
 # ---------------------------------------------------------------------------
 
 
-def _watch(levels: List[float], energies: List[float], scale: float, rolls: bool = True,
-           shift: float = 0.0, share: bool = True) -> H.BuildWatch:
+def _watch(levels: List[float], energies: List[float], scale: float, rolls: bool = True) -> H.BuildWatch:
     """Feed a BuildWatch 40 blocks a bar: `levels` is each bar's trend level
     (times `scale`, the fader), `energies` each bar's level against the track.
-    The last block of each bar is a kick's, three times the level, ending on the
-    bar line. Blocks sit on fractional bar positions moved by `shift` bars (a bar
-    line voted a little elsewhere); `share=False` gives no span, so each block
-    falls wholly in one bar, as before #70."""
+    Every 10th block is a kick's, at twice the bar's level."""
     watch = H.BuildWatch()
     t = 0.0
-    span = 1.0 / 40.0
     for bar, (lv, en) in enumerate(zip(levels, energies)):
         for i in range(40):
             # A snare roll: the high band steps up on every 8th block.
             high = 0.30 if (rolls and i % 8 == 0) else 0.10
-            kick = 3.0 if i == 39 else 0.9
-            pos = bar + (i + 1) * span + shift
-            watch.observe(H.AudioBlock(t=t, energy=en, high=high, level=lv * kick * scale), pos, "verse",
-                          span if share else 0.0)
+            kick = 2.0 if i % 10 == 0 else 0.9
+            watch.observe(H.AudioBlock(t=t, energy=en, high=high, level=lv * kick * scale), bar, "verse")
             t += 0.047
     return watch
 
@@ -172,25 +167,6 @@ def test_a_real_build_anchors_on_the_same_bar_with_the_same_confidence_at_any_ga
         assert other.rise == pytest.approx(ref.rise, abs=1e-9), db
 
 
-def test_a_bar_line_a_few_ms_elsewhere_moves_a_bar_by_a_sliver_not_a_kick():
-    """A kick's block ends on the bar line, and the bar line moves 10 ms (about
-    a fifth of a block at 128 BPM) between two plays. Shared by overlap, each
-    bar's mean moves by about 1%; placed whole, as before #70, the kick's block
-    changes bars and moves them by over 3%, the edge that reads as "rising"."""
-    levels = [0.2, 0.32] * 3          # bars that differ, so their kicks do too
-    early, late = -0.1 / 40.0, 0.1 / 40.0
-
-    def moved(share: bool) -> float:
-        a = _watch(levels, [0.2] * 6, 1.0, shift=early, share=share)
-        b = _watch(levels, [0.2] * 6, 1.0, shift=late, share=share)
-        pairs = [(sa, sb) for (ba, sa), (bb, sb) in zip(a.history, b.history) if ba == bb and ba >= 1]
-        assert len(pairs) >= 3
-        return max(abs(sb.mean_level() / sa.mean_level() - 1.0) for sa, sb in pairs)
-
-    assert moved(share=True) < 0.015
-    assert moved(share=False) > H.BUILD_RISING_STEP - 1.0
-
-
 def test_quiet_material_is_still_no_build():
     """The quiet floor still reads the level against the track: a rising bed under it anchors nothing."""
     levels = [0.2 * 1.08 ** i for i in range(12)]
@@ -198,10 +174,9 @@ def test_quiet_material_is_still_no_build():
     assert watch.anchor is None
 
 
-def test_without_a_trend_level_or_a_span_the_build_watch_reads_as_before():
+def test_without_a_trend_level_the_build_watch_reads_energy_as_before():
     """A source with no gain-free meter (the demo, hand-driven tests) passes no
-    `level`, and a whole bar number with no span puts the block in that bar:
-    the bars are compared on `energy`, exactly as before #70."""
+    `level`: the bars are compared on `energy`, exactly as before #70."""
     a, b = H.BuildWatch(), H.BuildWatch()
     t = 0.0
     for bar in range(12):

@@ -385,23 +385,10 @@ class _BarStats:
     energy: float = 0.0
     high: float = 0.0
     rolls: int = 0
-    # The blocks' weight in this bar. #70: a block that straddles the bar line
-    # counts in both bars by its overlap, so a bar line a few ms elsewhere (the
-    # beat clock settles a few ms apart at two gains) moves a bar's mean by a
-    # sliver, not by a whole kick's block.
-    blocks: float = 0.0
+    blocks: int = 0
     # #70: the trend level (`AudioBlock.level`), which the bars are compared on.
     # `energy` (against the track) only answers "is this quiet material".
     level: float = 0.0
-
-    def add(self, block: AudioBlock, high: float, weight: float) -> None:
-        if weight <= 0.0:
-            return
-        level = block.energy if block.level is None else block.level
-        self.energy += max(0.0, block.energy) * weight
-        self.level += max(0.0, _finite(level, 0.0)) * weight
-        self.high += high * weight
-        self.blocks += weight
 
     def mean_energy(self) -> float:
         return self.energy / self.blocks if self.blocks else 0.0
@@ -439,11 +426,7 @@ class BuildWatch:
         self.confidence = 0.0
         self.rise = self.riser = self.roll = 0.0
 
-    def observe(self, block: AudioBlock, bar: Optional[float], section: str, span: float = 0.0) -> None:
-        """One block. `bar` is the bar position at the block's end (a bar
-        number, or a fractional position on the clock's bars); `span` is the
-        block's length in bars. With a span, a block across a bar line is shared
-        between the two bars by its overlap; without one it is all in `bar`."""
+    def observe(self, block: AudioBlock, bar: Optional[int], section: str) -> None:
         high = max(0.0, block.high)
         if self._prev_high is not None:
             mean_h = self.current.mean_high() if self.current.blocks else high
@@ -452,27 +435,19 @@ class BuildWatch:
         self._prev_high = high
         if bar is None:
             return
-        pos = float(bar)
-        index = int(math.floor(pos))
-        span = max(0.0, _finite(span, 0.0))
-        before = 0.0
-        if span > 0.0 and pos - span < index:
-            before = min(1.0, (index - (pos - span)) / span)
         if self.bar is None:
-            self.bar = index
-        if index != self.bar:
-            # Only a block crossing into the very next bar has a share in the bar it left.
-            shared = before if index == self.bar + 1 else 0.0
-            if index > self.bar and (self.current.blocks or shared):
-                self.current.add(block, high, shared)
+            self.bar = bar
+        if bar != self.bar:
+            if bar > self.bar and self.current.blocks:
                 self.history.append((self.bar, self.current))
                 self._bar_done(section)
-            self.bar = index
+            self.bar = bar
             self.current = _BarStats()
-            self.current.add(block, high, 1.0 - shared)
-        else:
-            self.current.add(block, high, 1.0)
-        bar = index
+        self.current.energy += max(0.0, block.energy)
+        level = block.energy if block.level is None else block.level
+        self.current.level += max(0.0, _finite(level, 0.0))
+        self.current.high += high
+        self.current.blocks += 1
         building = section == "buildup"
         if building and not self.section_build and self.anchor is None:
             # The detector commits a build a bar or two late: count back the
@@ -731,16 +706,10 @@ class SmartHits:
             self._pending.append((IMPACT, block.t))
         elif snare:
             self._pending.append((ACCENT, block.t))
-        # #70: the block is placed on the clock where it was played (it ends at
-        # `block.t`, up to a frame or, at engagement, a queue's length before
-        # this frame), and shared across a bar line by its overlap.
-        bar, span = None, 0.0
-        if inp.beats is not None and math.isfinite(float(inp.beats)):
-            bpm = _finite(inp.bpm, 120.0) if _finite(inp.bpm, 0.0) > 0.0 else 120.0
-            end_beat = float(inp.beats) - max(0.0, float(inp.now) - block.t) * bpm / 60.0
-            bar = (end_beat - inp.bar_offset) / 4.0
-            span = dt * bpm / 240.0
-        self.build.observe(block, bar, inp.section, span)
+        bar = None
+        if inp.beats is not None:
+            bar = int(math.floor((inp.beats - inp.bar_offset) / 4.0))
+        self.build.observe(block, bar, inp.section)
 
     def _confirm_block(self, block: AudioBlock, energy: float, bass: float, inp: HitInput) -> None:
         """Before the target: follow the build's peak. From just before it: did the drop land?"""
