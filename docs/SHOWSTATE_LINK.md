@@ -32,16 +32,19 @@ names against it; the `version` field exists so either side can change it safely
 - **Nothing is answered.** Messages the client sends are taken or refused silently. The counts and the
   last refusal reason are in `GET /api/effects/showstate`. The socket stays open.
 
-## The message the Lighting app sends (version 1)
+## The message the Lighting app sends (version 1, minor 1)
 
 ```json
 {
   "type": "showstate",
   "version": 1,
+  "version_minor": 1,
   "source": "lighting",
   "seq": 1234,
   "t": 812.4167,
   "role": "lead",
+  "colour_source": "lead",
+  "energy_source": "local",
   "following": false,
   "palette": {"keys": [[156, 97, 125], [156, 108, 97]], "name": "designed_verse", "turn": 0,
               "cap": 3, "crossfading": false, "source": "cap"},
@@ -60,11 +63,21 @@ names against it; the `version` field exists so either side can change it safely
 |---|---|---|
 | `type` | string | Always `"showstate"`. |
 | `version` | integer | The schema version, `1`. A change that breaks a reader raises it. |
+| `version_minor` | integer | #73: `1`. Counts added fields a version 1 reader may ignore. Absent before #73 (read as 0). |
 | `source` | string | Always `"lighting"`. A message with this source is never followed, so an echo is harmless. |
 | `seq` | integer | Counts up by one per message sent, from 0 on each connection. |
 | `t` | seconds | The engine's clock: seconds since the engine started. Use it only for differences. |
-| `role` | `"lead"` \| `"follow"` | The Lighting app's role setting. |
-| `following` | bool | True when the role is follow and a fresh VJ show-state is being followed. |
+| `role` | `"lead"` \| `"follow"` | The Lighting app's role: `follow` while `colour_source` is `follow_vj`, else `lead`. |
+| `colour_source` | `"lead"` \| `"follow_vj"` \| `"follow_external"` \| `"manual"` | #73: where the palette's colours come from ([COLOUR_SOURCE_MODES.md](COLOUR_SOURCE_MODES.md)). |
+| `energy_source` | `"local"` \| `"follow_source"` | #73: whether the tiers lean toward the colour source's energy. |
+| `following` | bool | True when the colour source is `follow_vj` or `follow_external` and that source is fresh (before #73: the role is follow and a fresh VJ show-state is being followed). |
+
+**Versioning.** `version` stays `1`: #73 only added fields, so a version 1 reader keeps working and the
+Lighting app still accepts only `version: 1` from the VJ app. A reader that wants the #73 fields checks
+`version_minor >= 1`.
+
+`palette.name` is `follow` for the VJ app's colours, `external` for a human VJ's (#73) and `manual` for the
+operator's palette (#73).
 
 ### `palette`: the #71 rig palette
 
@@ -145,6 +158,14 @@ message stays in use:
 The role is a setting, `lead` by default. It is saved with the palette settings in `palettes.json`; a
 missing or bad value there means lead.
 
+Since #73 the role is shorthand for two settings ([COLOUR_SOURCE_MODES.md](COLOUR_SOURCE_MODES.md)):
+
+- `follow` is `colour_source` `follow_vj` with `energy_source` `follow_source`;
+- `lead` is `lead` with `local`.
+
+The two can also be set apart, e.g. the VJ's colours with the local energy. Below, "follow" means the colour
+source `follow_vj`; the energy bias applies when the energy source is `follow_source`.
+
 - **API:** `POST /api/effects/palettes {"role": "lead" | "follow"}`.
   - A bad value is a 422 and changes nothing, not even the valid half of the request.
   - `GET /api/effects/palettes` reports it in the `showstate` block, beside `settings`.
@@ -203,13 +224,14 @@ is `/showstate`, with one string argument: the message's JSON, as above.
   when the message arrived, so the two machines' clocks never need to agree.
 - **Not yet:**
   - a hand-over of the beat clock;
-  - a UI control for the role (the API sets it);
-  - the source modes of backlog #73 (follow a human VJ's output, manual palettes).
+  - a UI control named "role": since #73 the Group Dimmer card's Colour source and Energy selects set it
+    (see [COLOUR_SOURCE_MODES.md](COLOUR_SOURCE_MODES.md)).
 
 ## Tests
 
 - `backend/tests/unit/test_showstate_link.py`:
-  - **The message:** every field, the version, plain JSON.
+  - **The message:** every field (with #73's three), the version, plain JSON.
+  - #73's fields and their values: `backend/tests/unit/test_colour_source_modes.py`.
   - **Rate:** 30 a second on an injected clock, with no catch-up burst.
   - **Palette:** equals the #71 palette on every frame of the track at a cap of 2. With the cap off, the
     frame's hues.

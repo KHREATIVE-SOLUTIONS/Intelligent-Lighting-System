@@ -87,6 +87,11 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
 
 - **#72 role:** `lead` (default) or `follow`, saved in the same `palettes.json`. In follow, a change lands on
   the VJ app's colours under the same rules: see [SHOWSTATE_LINK.md](SHOWSTATE_LINK.md).
+- **#73 colour source:**
+  - `lead`, `follow_vj`, `follow_external` (a human VJ's video or Resolume OSC) or `manual`, plus an energy
+    source.
+  - Every mode goes through the same cap and change rule. A manual palette is held through sections. See
+    [COLOUR_SOURCE_MODES.md](COLOUR_SOURCE_MODES.md).
 
 ## Limits
 
