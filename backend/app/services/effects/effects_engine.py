@@ -300,6 +300,24 @@ _CLOCK_ANCHOR_TRUST = 0.35
 # tempo is good to 0.1 BPM on real records; the comb's peak near a slow
 # tempo can be a slope, and adopting its edge parked 80 at 77 or 82.
 _CLOCK_ANCHOR_BAND = 0.02
+# But D6 re-locks a real change within 2 s, and the analyser takes 3-4 s to
+# publish one, its confidence still full on the old tempo. So the comb
+# overrules the anchor when it is unambiguous: a peak this strong (its score
+# over the comb's onset mass), the held tempo fallen under
+# `_CLOCK_RELEASE_HELD_SHARE` of the best, and the new tempo no metrical
+# relative of the anchor (`_CLOCK_LEVEL_RATIOS`), for `_CLOCK_CHALLENGE_S`
+# like any challenge. Measured on the five real records (150 s each) where
+# the old clock challenged: best peaks 0.52 (Raving Energy), 0.60 (Exit the
+# Premises) and 0.75 (Rhinoceros) at most; Electrodoodle's loud 120 grid
+# reaches 1.17 but at relatives of 80, and passed this test once in 150 s
+# (150 at 68.6 s). The musical 128 -> 150 change passes at +1.78 s with a
+# 0.91 peak (the old clock took it at +1.76 s): the margin is thin.
+_CLOCK_RELEASE_STRENGTH = 0.85
+_CLOCK_RELEASE_HELD_SHARE = 0.6
+# After overruling it, the anchor is set aside this long, the time the
+# analyser takes to publish a real change; if it still names the old tempo
+# then, the clock goes back to it.
+_CLOCK_OVERRULE_S = 4.0
 
 
 def _finite_or_none(value) -> Optional[float]:
@@ -659,6 +677,7 @@ class EffectsEngine:
         self._reported_tempo_confidence: Optional[float] = None
         self._clock_anchor_bpm: Optional[float] = None
         self._clock_anchor_trust = 0.0
+        self._clock_overruled: Optional[Tuple[float, float]] = None   # (anchor bpm, until)
         self._clock_bar_moved_at = -1.0e9
         self._clock_last_beat_number: Optional[int] = None
 
@@ -2821,6 +2840,7 @@ class EffectsEngine:
         self._clock_prev_loudness = 0.0
         self._clock_anchor_bpm = None
         self._clock_anchor_trust = 0.0
+        self._clock_overruled = None
 
     def _beat_clock_anchor(self, reported: float) -> Optional[float]:
         """The tempo a trusted drum-aware analyser names, or None (see `_CLOCK_ANCHOR_TRUST`)."""
@@ -2907,6 +2927,12 @@ class EffectsEngine:
         self._clock_conf = abs(self._clock_zp) / max(1e-9, self._clock_zp_norm)
         self._beat_clock_align_bar(is_beat, beat_number)
         anchor = self._beat_clock_anchor(float(bpm))
+        overruled = self._clock_overruled
+        if overruled is not None:
+            if anchor is not None and now < overruled[1] and abs(math.log(anchor / overruled[0])) < _CLOCK_SAME_TEMPO_LOG:
+                anchor = None
+            elif anchor is None or now >= overruled[1] or abs(math.log(anchor / overruled[0])) >= _CLOCK_SAME_TEMPO_LOG:
+                self._clock_overruled = None
 
         if self._clock_comb_norm < 1e-6 or self._clock_evidence < 0.2:
             return
@@ -2976,11 +3002,24 @@ class EffectsEngine:
                           and self._clock_comb_norm < _CLOCK_WEAK_COMB * self._clock_norm_peak
                           and abs(math.log(held_bpm / reported)) < _CLOCK_SAME_TEMPO_LOG)
         at_anchor = anchor is not None and abs(math.log(held_bpm / anchor)) < _CLOCK_LEVEL_MATCH
+        release = False
         if anchor is not None:
-            # A trusted analyser owns the tempo (#68): held at it, nothing the
-            # comb names moves the clock; away from it, only the anchor does,
-            # and only where the comb hears a pulse to take the phase from.
-            challenger = None if at_anchor else self._beat_clock_anchor_bin(here, score, anchor)
+            # A trusted analyser owns the tempo (#68): held at it, only an
+            # unambiguous comb (see `_CLOCK_RELEASE_STRENGTH`) moves the clock;
+            # away from it, only the anchor does, and only where the comb
+            # hears a pulse to take the phase from.
+            best_bpm = float(_CLOCK_CAND_BPM[best])
+            release = (at_anchor
+                       and abs(math.log(best_bpm / held_bpm)) >= _CLOCK_SAME_TEMPO_LOG
+                       and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO
+                       and score[best] >= _CLOCK_RELEASE_STRENGTH
+                       and score[here] <= _CLOCK_RELEASE_HELD_SHARE * top_score
+                       and not _clock_relative(best_bpm, anchor)
+                       and _clock_is_peak(score, best))
+            if release:
+                challenger = best
+            else:
+                challenger = None if at_anchor else self._beat_clock_anchor_bin(here, score, anchor)
         elif corrected != here:
             challenger = corrected
         elif (not same_tempo_other_level
@@ -3002,7 +3041,10 @@ class EffectsEngine:
             self._clock_challenge += hop
             if self._clock_challenge >= _CLOCK_CHALLENGE_S:
                 self._clock_challenge = 0.0
-                if anchor is not None:
+                if release:
+                    self._clock_overruled = (anchor, now + _CLOCK_OVERRULE_S)
+                    self._beat_clock_adopt(challenger, t, snap=False, score=score)
+                elif anchor is not None:
                     self._beat_clock_adopt(challenger, t, snap=False, score=score, bpm=anchor)
                 else:
                     self._beat_clock_adopt(challenger, t, snap=False, score=score)
