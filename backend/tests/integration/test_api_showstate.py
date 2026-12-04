@@ -168,3 +168,63 @@ def test_the_socket_carries_the_approved_tier_and_takes_peak_from_the_vj(open_cl
                 break
         assert msg["energy"]["tier"] == "calm" and msg["energy"]["tier_index"] == 0
     showstate_engine.palette_settings.set(role="lead")
+
+
+# --- #76: the tier's memory moves on the engine's frames; GET and the socket only read it ---------
+
+
+def _audio(engine, level):
+    """New audio with no frame after it."""
+    engine.update_audio(energy=level, bass=0.4, mid=0.4, high=0.3, spectral_flux=0.05, bpm=128,
+                        programme_level=0.6)
+
+
+class TestShowStateTierTick:
+
+    @pytest.mark.asyncio
+    async def test_get_after_a_stretch_with_no_reader_reports_the_tier_the_level_is_in(
+            self, client: AsyncClient, showstate_engine):
+        _feed(showstate_engine, 0.56)
+        assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "high"
+        for _ in range(60):                             # nobody reading: the level leaves high
+            _feed(showstate_engine, 0.40)
+        for _ in range(60):                             # and comes back inside high's band
+            _feed(showstate_engine, 0.53)
+        energy = (await client.get("/api/effects/showstate")).json()["message"]["energy"]
+        assert energy["level"] == pytest.approx(0.53, abs=1e-4)
+        assert energy["tier"] == "mid" and energy["tier_index"] == 1      # not the high from the last GET
+        # The same through peak's band.
+        for level in (0.85, 0.60, 0.78):
+            _feed(showstate_engine, level)
+        assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "high"
+
+    @pytest.mark.asyncio
+    async def test_get_never_moves_the_tiers_memory(self, client: AsyncClient, showstate_engine):
+        _feed(showstate_engine, 0.56)
+        tracker = showstate_engine.showstate_tier
+        before = dict(vars(tracker))
+        assert before["level_tier"] == 2
+        # New audio and no frame: the GET reads the level against the memory and leaves it.
+        _audio(showstate_engine, 0.40)
+        for _ in range(5):
+            assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "mid"
+        assert vars(tracker) == before
+        _audio(showstate_engine, 0.53)
+        assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "high"
+        assert vars(tracker) == before
+
+
+def test_the_socket_and_get_see_the_same_tier_after_a_quiet_stretch(open_client, showstate_engine):
+    """#76: a socket that connects late and a GET read the same memory."""
+    _feed(showstate_engine, 0.56)
+    with open_client.websocket_connect("/ws/showstate") as ws:
+        assert ws.receive_json()["energy"]["tier"] == "high"
+    for level in [0.40] * 30 + [0.53] * 30:              # no reader at all
+        _feed(showstate_engine, level)
+    before = dict(vars(showstate_engine.showstate_tier))
+    with open_client.websocket_connect("/ws/showstate") as ws:
+        streamed = [ws.receive_json()["energy"] for _ in range(5)]
+        got = open_client.get("/api/effects/showstate").json()["message"]["energy"]
+    assert all(e == got for e in streamed), (streamed, got)
+    assert got["tier"] == "mid" and got["tier_index"] == 1
+    assert vars(showstate_engine.showstate_tier) == before

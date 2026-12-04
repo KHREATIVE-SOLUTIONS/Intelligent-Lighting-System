@@ -11,6 +11,9 @@ docs/SHOWSTATE_LINK.md.
 
 import importlib.util
 import json
+import random
+import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -256,3 +259,155 @@ def test_the_osc_relay_carries_the_same_tier():
     assert address == "/showstate" and tags == ",s"
     assert json.loads(text) == msg and json.loads(text)["energy"] == msg["energy"]
     assert "tier peak" in script.line(msg)
+
+
+# --- #76: the tier's memory moves every engine frame, and a reader only reads it ------------------
+
+
+def _step(engine, energy, frames=1):
+    """Frames at `energy`, with new audio on every one and nobody reading."""
+    for _ in range(frames):
+        engine.update_audio(energy=energy, bass=0.4, mid=0.4, high=0.3, spectral_flux=0.05, bpm=128,
+                            programme_level=0.6)
+        engine.update(1.0 / FPS)
+
+
+def _published(engine):
+    return engine.showstate_message()["energy"]["tier"]
+
+
+def test_advance_moves_the_memory_exactly_as_the_classifier_does():
+    rng = random.Random(76)
+    sweep = [i / 1000.0 for i in range(0, 1001)]
+    levels = sweep + sweep[::-1] + [rng.random() for _ in range(5000)]
+    levels += [rng.choice(S.TIER_LINES) + rng.uniform(-0.05, 0.05) for _ in range(5000)]
+    levels += [line + d for line in S.TIER_LINES for d in (-0.03, -0.0300001, -0.0299999, 0.0, -1e-12)]
+    levels += [float("nan"), 0.9, None, 0.9, "x", 0.9, -1.0, 0.9, float("inf"), 0.9, float("-inf"), 7.0, 0.1]
+    ticked, previous = S.ShowTier(), None
+    for level in levels:
+        ticked.advance(level)
+        previous = S.classify_tier(level, False, previous)
+        assert ticked.level_tier == previous, level
+    # And as observe does, so a drop on top changes nothing underneath.
+    ticked, observed = S.ShowTier(), S.ShowTier()
+    for i, level in enumerate(levels[:4000]):
+        ticked.advance(level)
+        assert observed.observe(level, drop=i % 7 == 0) == ticked.read(level, drop=i % 7 == 0)
+        assert observed.level_tier == ticked.level_tier
+
+
+def test_read_changes_nothing_and_puts_a_drops_peak_on_top():
+    tier = S.ShowTier()
+    assert tier.read(0.60) == 2 and tier.level_tier is None      # before the first frame: the plain lines
+    tier.advance(0.56)
+    before = dict(vars(tier))
+    assert [tier.read(0.53) for _ in range(50)] == [2] * 50       # held from high
+    assert tier.read(0.53, drop=True) == 3
+    assert tier.read(0.10) == 0 and tier.read(0.95) == 3
+    assert vars(tier) == before
+
+
+def test_after_a_stretch_with_no_reader_the_tier_is_the_one_the_level_is_in():
+    engine = _energy_engine("lead")
+    _step(engine, 0.56, 30)
+    assert _published(engine) == "high"
+    _step(engine, 0.40, 30)                           # nobody reading: the level leaves high
+    _step(engine, 0.53, 30)                           # and comes back inside high's band
+    msg = engine.showstate_message()
+    assert msg["energy"]["level"] == pytest.approx(0.53, abs=1e-4)
+    assert msg["energy"]["tier"] == "mid"             # not the high held from the last read
+    assert engine.showstate_tier.level_tier == 1
+    # The same going down through peak's band, and up again at the line with no band.
+    _step(engine, 0.85, 5)
+    _step(engine, 0.60, 5)
+    _step(engine, 0.78, 5)
+    assert _published(engine) == "high"
+    _step(engine, 0.80, 1)
+    assert _published(engine) == "peak"
+
+
+def test_readers_at_different_rates_see_the_same_tier():
+    levels = ([0.56] * 20 + [0.40] * 3 + [0.53] * 20 + [0.85] * 9 + [0.60] * 2 + [0.78] * 25
+              + [0.31] * 4 + [0.10] * 2 + [0.28] * 30 + [0.95] * 5 + [0.53] * 11)
+    every, seventh, never = _energy_engine("lead"), _energy_engine("lead"), _energy_engine("lead")
+    seen = set()
+    for i, level in enumerate(levels):
+        for engine in (every, seventh, never):
+            _step(engine, level)
+        fast = every.showstate_message(i)["energy"]
+        if i % 7 == 0:
+            slow = seventh.showstate_message(i)["energy"]
+            assert (slow["tier"], slow["tier_index"], slow["level"]) \
+                == (fast["tier"], fast["tier_index"], fast["level"]), (i, level, slow, fast)
+        assert every.showstate_tier.level_tier == seventh.showstate_tier.level_tier \
+            == never.showstate_tier.level_tier, (i, level)
+        seen.add(fast["tier"])
+    assert seen == set(S.TIERS)
+    assert never.showstate_message()["energy"]["tier"] == every.showstate_message()["energy"]["tier"]
+    # Two readers of one engine, one asking 30 times as often: the same answer.
+    assert {_published(every) for _ in range(30)} == {_published(every)}
+
+
+def test_building_a_message_never_moves_the_tiers_memory():
+    engine = _energy_engine("lead")
+    _step(engine, 0.56, 30)
+    tracker = engine.showstate_tier
+    before = dict(vars(tracker))
+    assert before["level_tier"] == 2
+    # New audio arrives and no frame runs: every message reads, none moves the memory.
+    for level, want in ((0.40, "mid"), (0.53, "high"), (0.10, "calm"), (0.95, "peak"), (0.53, "high")):
+        engine.update_audio(energy=level, bass=0.4, mid=0.4, high=0.3, spectral_flux=0.05, bpm=128,
+                            programme_level=0.6)
+        for seq in range(40):
+            assert engine.showstate_message(seq)["energy"]["tier"] == want, level
+        engine.showstate_status()
+        assert vars(tracker) == before, level
+    assert engine.showstate_tier is tracker
+    # The frame is what moves it.
+    _step(engine, 0.40)
+    assert tracker.level_tier == 1
+
+
+def test_a_drop_never_moves_the_memory_and_is_peak_in_the_message():
+    engine = _energy_engine("lead")
+    _step(engine, 0.40, 30)
+    engine._drop_hit_until = engine.time + 5.0
+    msg = engine.showstate_message()
+    assert msg["drop"] is True and msg["energy"]["tier"] == "peak"
+    assert engine.showstate_tier.level_tier == 1      # the level's own tier, underneath
+    engine._drop_hit_until = -999.0
+    assert _published(engine) == "mid"                # not a held peak
+
+
+def test_the_frames_tick_is_cheap_and_builds_nothing():
+    tier = S.ShowTier()
+    levels = [((i * 37) % 1000) / 1000.0 for i in range(1000)]
+    for level in levels:                              # warm up
+        tier.advance(level)
+    start = time.perf_counter()
+    for _ in range(100):
+        for level in levels:
+            tier.advance(level)
+    per_call = (time.perf_counter() - start) / 100_000
+    # Well under a microsecond here; a 60 Hz frame is 16 667. Generous for a loaded machine.
+    assert per_call < 20e-6, per_call
+
+    tracemalloc.start()
+    try:
+        first = tracemalloc.take_snapshot()
+        for _ in range(20):
+            for level in levels:
+                tier.advance(level)
+        grown = sum(s.size_diff for s in tracemalloc.take_snapshot().compare_to(first, "filename")
+                    if s.traceback[0].filename == S.__file__)
+    finally:
+        tracemalloc.stop()
+    assert grown <= 0, grown                           # 20 000 frames: nothing kept
+
+    # The engine's own call, with its level lookup.
+    engine = _energy_engine("lead")
+    _step(engine, 0.60, 5)
+    start = time.perf_counter()
+    for _ in range(20_000):
+        engine.showstate_tier.advance(engine.show_energy())
+    assert (time.perf_counter() - start) / 20_000 < 50e-6
