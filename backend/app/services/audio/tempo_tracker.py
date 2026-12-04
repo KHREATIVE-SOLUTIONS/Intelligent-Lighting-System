@@ -538,11 +538,21 @@ class TempoTracker:
                     sub = self.estimate(self.MIN_HISTORY_S)
                     if sub[0] is not None and sub[1] >= self.FIRST_MIN_CONFIDENCE:
                         partners.append(sub)
-                for partner in partners:
-                    if self._same_pulse(bpm, partner[0]):
-                        self.bpm, self.confidence = max((bpm, confidence), partner, key=lambda e: e[1])
-                        self._first = None
-                        return
+                agreeing = [p for p in partners if self._same_pulse(bpm, p[0])]
+                if agreeing:
+                    # The level most of the agreeing estimates name, by their
+                    # summed confidence (#68): one long-window read at half
+                    # tempo, paired with two at the tempo, used to win as "the
+                    # more confident" and was published (60.9 on a 122 BPM
+                    # record) for the 8 s a level move takes.
+                    reads = [(bpm, confidence)] + agreeing
+                    self.bpm, self.confidence = max(
+                        reads, key=lambda e: (sum(c for b, c in reads if self._same(b, e[0])), e[1]))
+                    self._first = None
+                    # The level was chosen on 4 s of audio: for a few seconds
+                    # both windows agreeing on another level corrects it.
+                    self._provisional = self.PROVISIONAL_UPDATES
+                    return
             self._first = (bpm, confidence)
             return
 
@@ -556,8 +566,14 @@ class TempoTracker:
         held = self.bpm
         recent, recent_conf = self.estimate(self.RECENT_S)
         if recent is not None and (recent_conf < self.MIN_CONFIDENCE
-                                   or self._recent_has_hole(min(held, recent))
-                                   or self._support(self._last_score, held) >= self.HELD_SUPPORT_MAX):
+                                   or self._recent_has_hole(min(held, recent))):
+            recent = None
+        # What the recent window names, for confirming a level (#68). The
+        # held-support test below counts the held tempo's double and half as
+        # the held tempo, so it vetoed every octave correction it was meant
+        # to confirm (a 61 published on a 122 record, both windows on 122).
+        recent_level = recent
+        if recent is not None and self._support(self._last_score, held) >= self.HELD_SUPPORT_MAX:
             recent = None
 
         # A change to an unrelated tempo, heard on the recent window alone.
@@ -599,7 +615,10 @@ class TempoTracker:
                 self._level_wins += 1
             else:
                 self._level, self._level_wins = bpm, 1
-            confirmed = (octave and self._provisional > 0 and recent is not None and self._same(recent, bpm)
+            # Just after the first tempo or a change, both windows naming the
+            # same other level (an octave, or 3:2 or 4:3: 60 published on an
+            # 80 BPM record) for `CHANGE_UPDATES` in a row corrects it.
+            confirmed = (self._provisional > 0 and recent_level is not None and self._same(recent_level, bpm)
                          and self._level_wins >= self.CHANGE_UPDATES)
             need = self.LEVEL_UPDATES if octave else self.RATIO_LEVEL_UPDATES
             if confirmed or self._level_wins >= need:
