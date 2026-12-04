@@ -3856,6 +3856,22 @@ class EffectsEngine:
             return 0.0
         return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
 
+    def _hit_trend_level(self) -> Optional[float]:
+        """D11's build watch compares bars on this (backlog #70); None: its own `energy`.
+
+        The raw level, unclipped, with the fader moves the analyser recognised
+        taken out: linear in the signal, so a bar's level over the last one's is
+        the same ratio at any input gain, and nothing in it moves by itself. The
+        level against the track (`gain_free_level`) is gain free too, but its
+        reference moves on its own; on a flat record it climbs 8 dB as the cold
+        start headroom fades, which the build watch read as a build. Only with a
+        gain-free source, so a hand-driven engine keeps its own level.
+        """
+        if self._energy_relative is None or self._detector_raw is None:
+            return None
+        value = float(self._detector_raw) * 10.0 ** (-float(self._gain_offset_db) / 20.0)
+        return value if math.isfinite(value) and value > 0.0 else 0.0
+
     def _detector_raw_level(self) -> float:
         """The raw level the section detector reads: unclipped when the analyser gives it (#64)."""
         if self._detector_raw is not None:
@@ -4818,7 +4834,8 @@ class EffectsEngine:
             self.smart_hits.feed(dimmer_hits.AudioBlock(
                 t=float(self.time), energy=float(block_energy), bass=float(bass), mid=float(mid),
                 high=float(high), flux=float(spectral_flux), is_beat=bool(is_beat),
-                programme=float(programme_level) if programme_level is not None else None))
+                programme=float(programme_level) if programme_level is not None else None,
+                level=self._hit_trend_level()))
         except (TypeError, ValueError):
             pass
 

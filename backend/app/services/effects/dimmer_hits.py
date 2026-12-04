@@ -369,6 +369,15 @@ class AudioBlock:
     # Loudness against this material's own reference (0.5 = the reference),
     # or None when the source publishes none.
     programme: Optional[float] = None
+    # Backlog #70: the block's level on a scale with no moving parts, for the
+    # build watch's bar-against-bar comparisons. `energy` is the level against
+    # the track's reference, which moves on its own (on a flat record its cold
+    # start headroom fades over 40 s and the level climbs 8 dB): a build that is
+    # not there, decided on a 3% edge that a few ms of beat clock tip one way
+    # at one gain and the other way at another. This one is linear in the
+    # signal (the raw level, unclipped, recognised fader moves taken out), so
+    # every ratio of it is the same at any input gain. None: `energy`.
+    level: Optional[float] = None
 
 
 @dataclass
@@ -377,9 +386,15 @@ class _BarStats:
     high: float = 0.0
     rolls: int = 0
     blocks: int = 0
+    # #70: the trend level (`AudioBlock.level`), which the bars are compared on.
+    # `energy` (against the track) only answers "is this quiet material".
+    level: float = 0.0
 
     def mean_energy(self) -> float:
         return self.energy / self.blocks if self.blocks else 0.0
+
+    def mean_level(self) -> float:
+        return self.level / self.blocks if self.blocks else 0.0
 
     def mean_high(self) -> float:
         return self.high / self.blocks if self.blocks else 0.0
@@ -429,6 +444,8 @@ class BuildWatch:
             self.bar = bar
             self.current = _BarStats()
         self.current.energy += max(0.0, block.energy)
+        level = block.energy if block.level is None else block.level
+        self.current.level += max(0.0, _finite(level, 0.0))
         self.current.high += high
         self.current.blocks += 1
         building = section == "buildup"
@@ -440,7 +457,7 @@ class BuildWatch:
             for i in range(len(bars) - 1, 0, -1):
                 if back >= 2:
                     break
-                if bars[i][1].mean_energy() >= bars[i - 1][1].mean_energy() * BUILD_RISING_STEP:
+                if bars[i][1].mean_level() >= bars[i - 1][1].mean_level() * BUILD_RISING_STEP:
                     back += 1
                 else:
                     break
@@ -454,9 +471,11 @@ class BuildWatch:
         bars = list(self.history)
         if self.anchor is None and len(bars) >= 3:
             # Two bars of rising level over a snare roll, without the detector.
+            # The rise is measured on the trend level; "not quiet material" on
+            # the level against the track (both gain free, #70).
             (b0, s0), (b1, s1), (b2, s2) = bars[-3:]
-            if (s1.mean_energy() >= s0.mean_energy() * BUILD_RISING_STEP
-                    and s2.mean_energy() >= s1.mean_energy() * BUILD_RISING_STEP
+            if (s1.mean_level() >= s0.mean_level() * BUILD_RISING_STEP
+                    and s2.mean_level() >= s1.mean_level() * BUILD_RISING_STEP
                     and s2.rolls / 4.0 >= 1.0 and s2.mean_energy() > ABS_ENERGY_FLOOR):
                 self.anchor = b1
                 self.phrase_index = 0
@@ -467,8 +486,8 @@ class BuildWatch:
         if not inside:
             return
         first, last = inside[0][1], inside[-1][1]
-        e0, h0 = first.mean_energy(), first.mean_high()
-        self.rise = _clamp01((last.mean_energy() / e0 - 1.0) / BUILD_RISE_FULL) if e0 > 1e-6 else 0.0
+        e0, h0 = first.mean_level(), first.mean_high()
+        self.rise = _clamp01((last.mean_level() / e0 - 1.0) / BUILD_RISE_FULL) if e0 > 1e-9 else 0.0
         self.riser = _clamp01((last.mean_high() / h0 - 1.0) / BUILD_RISER_FULL) if h0 > 1e-6 else 0.0
         self.roll = _clamp01(last.rolls / 4.0 / BUILD_ROLL_FULL)
         lift = max(self.rise, self.riser)
