@@ -1409,6 +1409,17 @@ GET preview's `restores`) carries `clear_of` with the pillar's name, or
 `inside_pillar` where there was no clear place, and the `message` names it.
 `DELETE .../room-shell?restore_fixtures=true` puts every place back exactly.
 
+Since backlog #74 the record also keeps the fixtures a scan slid out of its
+pillars (`room_scan_undo.pillar_slides`, the apply answer's
+`applied.pillar_slides` as they were), and this undo puts each back to exactly
+its `from`, as the room's own Undo puts back a pillar's slides, unless it has
+been moved since. Only where the record held some, the answer adds
+`pillar_slides_restored` and `pillar_slides_skipped` (with a `reason`), the
+`message` a sentence on them, and the GET preview `pillar_slides`;
+`available` and the applied answer's `undo_available` count them. Every other
+answer is as it was. `DELETE .../room-shell?restore_fixtures=true` does not put
+them back (it is as it was before #74; see "What backlog #74 built").
+
 ### `PUT /api/rigs/{rig_id}/fixtures/{fixture_id}/position`
 
 What a drag in the 3D view saves through. Body: `position_x`, `position_z` and
@@ -1645,8 +1656,9 @@ Its place only: its tags, confirmed or tapped, are left as they are. The
 preview lists them in `fixtures.pillar_slides` and adds a line to
 `warnings`; the apply lists the same in `applied.pillar_slides` and adds it
 to the message. Both are there only when something stands in a pillar, so
-every other answer is as it was. These slides are not in the scan's undo
-record, which only ever puts back a template guess; `move_fixtures` false
+every other answer is as it was. Since backlog #74 these slides are kept in
+the scan's undo record beside its moves, and **Undo room scan moves puts them
+back** to where they stood (`pillar_slides[].from`); `move_fixtures` false
 slides nothing.
 
 A moved fixture keeps `position_source:template` and `position_unconfirmed` and
@@ -1983,6 +1995,63 @@ A drag of one fixture reports a position and no height, and no readout is
 drawn. What is new there needs more than one fixture selected: a row can be
 selected and carried on the deck too, held to the deck's edges.
 
+## What backlog #74 built
+
+**The scan's Undo puts back the fixtures the scan slid out of its pillars.**
+Until now a scan applied with its fixtures slid a confirmed or tapped fixture
+standing in one of its pillars clear of it, and nothing could put it back,
+while Edit Room's Undo did put back a pillar's slides.
+
+- **At apply** (`undo.py`, `record_moves` with `slides`): the answer's
+  `applied.pillar_slides` are kept in the rig's `room_scan_undo` under their
+  own key, `pillar_slides`, beside `moves` (not among them: those only ever
+  put back a template guess). A scan that only slid still makes a record. A
+  second scan keeps the first's: a fixture both slid keeps the place it stood
+  before either. A record with no slides has no such key.
+- **At Undo** (`POST .../room-scan/undo`, `_undo_moves`): each goes back to
+  exactly its `from` with `carry.put_back`, the very function Edit Room's
+  Undo uses, unless it has been moved since (then it is left alone and named).
+  Its tags are not touched. The slides go back first, then the moves.
+  The answer adds `pillar_slides_restored` and `pillar_slides_skipped` and a
+  sentence ("1 fixture the scan slid out of a pillar put back where it stood
+  before it."), only where there were any. 409 during a locate walkthrough.
+- **The UI**: `undoCount` counts `pillar_slides` too, so a scan that only slid
+  shows **Undo room scan moves**, and the result names a slid fixture left
+  alone with the rest.
+- **What is as it was**: Edit Room's pillar Undo (`room-shell/undo`) and its
+  slides; `DELETE .../room-shell?restore_fixtures=true`, which still leaves a
+  slid fixture where it was slid (a test pins that, and the question of
+  whether it should is open); and the still-open rule on whether a pillar
+  rename, or any change other than a move or resize, slides a fixture already
+  inside it: untouched and not assumed either way.
+- **A fixture put back stands inside the pillar again.** The room stays after
+  the scan's Undo, so its pillar does too (unlike Edit Room's Undo, which takes
+  the pillar away with it). It goes back exactly to `from`, as asked; the next
+  placement of it slides it clear again.
+
+### How to try it
+
+1. Open a rig with no stored room. In the 3D view drag a fixture (say
+   Spot 1) to where a pillar of your scan stands, so it is confirmed
+   (`position_source:tap`).
+2. Room Scan: choose the scan. The preview's warnings say "Pillar 1: 1
+   fixture standing inside it was slid clear of it: Spot 1." Apply.
+3. Spot 1 now stands beside the pillar, and the dialog and 3D view show
+   **Undo room scan moves (1)** (or more, with the scan's own moves).
+4. Press it, then **Put them back**. The message says "1 fixture the scan slid
+   out of a pillar put back where it stood before it.", and Spot 1 is back
+   where you dragged it, confirmed as before.
+5. To see one left alone: apply again, drag Spot 1 somewhere else, then Undo:
+   it stays and is named "Left alone: Spot 1 (it was moved since)."
+
+Over the API: `POST /api/rigs/{id}/room-scan?apply=true` with the file, note
+`applied.pillar_slides[0].from`, then `POST /api/rigs/{id}/room-scan/undo`
+and read the fixture's place: it is that `from`.
+
+Tests: `backend/tests/integration/test_api_room_scan_undo_slides.py`,
+`backend/tests/unit/test_room_scan_undo_slides.py`,
+`frontend/src/__tests__/RoomScanUndoSlides.test.tsx`.
+
 ## What slice 49 built
 
 **The last pillar leftovers that need no hardware** (backlog #58): a pillar
@@ -2013,7 +2082,8 @@ past the pillars, and a wide wash is no longer cut whole at a thin column.
     undo puts these back**: they are not in the scan's undo record (which
     only ever restores a template guess), and taking the room off leaves
     them where they were slid; `pillar_slides[].from` is the only record of
-    where they stood. The Room Scan dialog sends the fixtures along when the
+    where they stood. (Changed by backlog #74: the scan's Undo now puts them
+    back; see "What backlog #74 built".) The Room Scan dialog sends the fixtures along when the
     preview lists a slide even if the suggestion moves nothing, so the apply
     does what the preview warned of.
   - **A PATCH that changes anything** (a name alone included) asks the
