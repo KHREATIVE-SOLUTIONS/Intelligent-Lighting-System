@@ -2928,9 +2928,11 @@ class EffectsEngine:
         self._beat_clock_align_bar(is_beat, beat_number)
         anchor = self._beat_clock_anchor(float(bpm))
         overruled = self._clock_overruled
+        overruling = False
         if overruled is not None:
             if anchor is not None and now < overruled[1] and abs(math.log(anchor / overruled[0])) < _CLOCK_SAME_TEMPO_LOG:
                 anchor = None
+                overruling = True
             elif anchor is None or now >= overruled[1] or abs(math.log(anchor / overruled[0])) >= _CLOCK_SAME_TEMPO_LOG:
                 self._clock_overruled = None
 
@@ -3009,27 +3011,29 @@ class EffectsEngine:
             # away from it, only the anchor does, and only where the comb
             # hears a pulse to take the phase from.
             best_bpm = float(_CLOCK_CAND_BPM[best])
-            release = (at_anchor
-                       and abs(math.log(best_bpm / held_bpm)) >= _CLOCK_SAME_TEMPO_LOG
-                       and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO
-                       and score[best] >= _CLOCK_RELEASE_STRENGTH
-                       and score[here] <= _CLOCK_RELEASE_HELD_SHARE * top_score
-                       and not _clock_relative(best_bpm, anchor)
-                       and _clock_is_peak(score, best))
+            release = at_anchor and self._beat_clock_unambiguous(best, here, score, total, held_bpm, anchor)
             if release:
                 challenger = best
-            elif (at_anchor or (tempo_confidence or 0.0) < _CLOCK_ANCHOR_TRUST
-                  or not _clock_relative(best_bpm, anchor)):
-                # Holding rests on the remembered trust; moving the clock to
-                # the anchor needs the analyser confident now, and the comb's
-                # own best at the anchor or a metrical level of it. In a
-                # breakdown of a 128 BPM set at -6 dB the analyser published
-                # 60.3 at full confidence for a second (decayed to 0 in 1.5 s)
-                # while the comb still heard 128: followed, the clock sat at
-                # 60 for 14 s.
+            elif at_anchor or not _clock_relative(best_bpm, anchor):
+                # Moving the clock to the anchor needs the comb's own best at
+                # the anchor or a metrical level of it, as the old level
+                # correction did. In a breakdown of a 128 BPM set at -6 dB the
+                # analyser published 60.3 at full confidence for a second
+                # (decayed to 0 in 1.5 s) while the comb still heard 128:
+                # followed, the clock sat at 60 for 14 s. Present confidence
+                # is not required: Electrodoodle's analyser names 80 at 0 for
+                # 20 s at a time, and the clock must come back to it then.
                 challenger = None
             else:
                 challenger = self._beat_clock_anchor_bin(here, score, anchor)
+        elif overruling:
+            # The comb overruled the anchor because it was unambiguous; the
+            # tempo it took is held the same way until the anchor is back,
+            # and only an equally unambiguous comb moves it again. Left to
+            # the old challenge, Electrodoodle's comb flipped 120, 150 and
+            # 180 every half second for the 4 s.
+            challenger = (best if self._beat_clock_unambiguous(best, here, score, total, held_bpm, held_bpm)
+                          else None)
         elif corrected != here:
             challenger = corrected
         elif (not same_tempo_other_level
@@ -3088,6 +3092,22 @@ class EffectsEngine:
             # say inside the band, and the band is the analyser's tempo.
             lo, hi = (60.0 / anchor) * math.exp(-_CLOCK_ANCHOR_BAND), (60.0 / anchor) * math.exp(_CLOCK_ANCHOR_BAND)
             self._clock_period = min(hi, max(lo, self._clock_period))
+
+    @staticmethod
+    def _beat_clock_unambiguous(best: int, here: int, score: np.ndarray, total: np.ndarray,
+                                held_bpm: float, relative_to: float) -> bool:
+        """Whether the comb's best is a new tempo plain enough to overrule an anchor.
+
+        See `_CLOCK_RELEASE_STRENGTH`: a strong peak, the held tempo fallen
+        well behind it, and no metrical level of `relative_to`.
+        """
+        best_bpm = float(_CLOCK_CAND_BPM[best])
+        return (abs(math.log(best_bpm / held_bpm)) >= _CLOCK_SAME_TEMPO_LOG
+                and total[best] > total[here] * _CLOCK_CHALLENGE_RATIO
+                and score[best] >= _CLOCK_RELEASE_STRENGTH
+                and score[here] <= _CLOCK_RELEASE_HELD_SHARE * float(score.max())
+                and not _clock_relative(best_bpm, relative_to)
+                and _clock_is_peak(score, best))
 
     def _beat_clock_anchor_bin(self, here: int, score: np.ndarray, anchor: float) -> Optional[int]:
         """The comb bin to take the anchor's phase from, or None when the comb hears too little there."""
