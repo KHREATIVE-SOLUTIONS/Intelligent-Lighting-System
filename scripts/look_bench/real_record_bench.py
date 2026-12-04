@@ -130,6 +130,9 @@ class Play:
     send_correction_db: np.ndarray = field(default_factory=lambda: np.zeros(0))
     level_energy: np.ndarray = field(default_factory=lambda: np.zeros(0))   # the send-corrected level, per block
     song_changes: List[float] = field(default_factory=list)                 # when the engine called a new song
+    # #70: D11's pre-drop blackouts: (time the rig went black, the planned drop's beat). A
+    # blackout whose drop never confirms is no hit, so `hits` alone does not show it.
+    blackouts: List[Tuple[float, float]] = field(default_factory=list)
 
     @property
     def learned_at(self) -> Optional[float]:
@@ -148,7 +151,8 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
                            "ct", "abpm", "learned", "corr", "lvl")}
     hits: List[Tuple[float, str]] = []
     songs: List[float] = []
-    state = {"engine": None, "analyzer": None, "last_hit": None, "n": 0}
+    blackouts: List[Tuple[float, float]] = []
+    state = {"engine": None, "analyzer": None, "last_hit": None, "n": 0, "black": False}
 
     def on_start(engine, analyzer):
         state["engine"], state["analyzer"] = engine, analyzer
@@ -210,6 +214,11 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
         if last is not None and last is not state["last_hit"]:
             hits.append((round(float(t), 2), str(last.kind)))
         state["last_hit"] = last
+        plan = engine.smart_hits.plan
+        black = plan is not None and plan.phase == "black"
+        if black and not state["black"]:
+            blackouts.append((round(float(t), 2), round(float(plan.target_beat), 2)))
+        state["black"] = black
         state["n"] += 1
 
     res = await LB.run(rig, [track], armed=False, seed=seed,
@@ -223,7 +232,7 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
         analyser_bpm=np.asarray(rec["abpm"], dtype=float),
         send_learned=np.asarray(rec["learned"], dtype=bool),
         send_correction_db=np.asarray(rec["corr"], dtype=float),
-        level_energy=np.asarray(rec["lvl"], dtype=float), song_changes=songs,
+        level_energy=np.asarray(rec["lvl"], dtype=float), song_changes=songs, blackouts=blackouts,
     )
 
 
@@ -329,7 +338,58 @@ def d11_report(p: Play) -> dict:
     kinds: Dict[str, int] = {}
     for _, k in p.hits:
         kinds[k] = kinds.get(k, 0) + 1
-    return {"count": len(p.hits), "by_kind": kinds, "times": [[t, k] for t, k in p.hits]}
+    return {"count": len(p.hits), "by_kind": kinds, "times": [[t, k] for t, k in p.hits],
+            "blackouts": [[t, b] for t, b in p.blackouts]}
+
+
+# #70: two hits are "the same" when they are the same kind within this many beats.
+# The two plays' beat clocks settle a few ms apart (#69 limits), far under it.
+HIT_MATCH_BEATS = 0.25
+
+
+def compare_hits(ref: Play, other: Play, after_s: float = 30.0, tol_beats: float = HIT_MATCH_BEATS) -> dict:
+    """D11 at two gains from `after_s`: hits by kind, and which ones land on the same beat.
+
+    Events are the hits and the pre-drop blackouts (kind "blackout"). Each is
+    matched to an unused event of the same kind in the other play within
+    `tol_beats` at the reference play's tempo there, nearest first.
+    """
+    def events(p: Play) -> List[Tuple[float, str]]:
+        out = [(t, k) for t, k in p.hits if t >= after_s]
+        out += [(t, "blackout") for t, _ in p.blackouts if t >= after_s]
+        return sorted(out)
+
+    def beat_s(t: float) -> float:
+        i = min(len(ref.t) - 1, int(np.searchsorted(ref.t, t)))
+        bpm = ref.clock_bpm[i] if ref.clock_bpm.size and math.isfinite(ref.clock_bpm[i]) else 120.0
+        return 60.0 / bpm
+
+    a, b = events(ref), events(other)
+    used = [False] * len(b)
+    unmatched_ref: List[Tuple[float, str]] = []
+    worst = 0.0
+    for t, k in a:
+        tol = tol_beats * beat_s(t)
+        best = None
+        for j, (u, kk) in enumerate(b):
+            if not used[j] and kk == k and abs(u - t) <= tol + 1e-9 and (best is None or abs(u - t) < abs(b[best][0] - t)):
+                best = j
+        if best is None:
+            unmatched_ref.append((t, k))
+        else:
+            used[best] = True
+            worst = max(worst, abs(b[best][0] - t) / beat_s(t))
+    unmatched_other = [e for e, u in zip(b, used) if not u]
+
+    def by_kind(ev):
+        kinds: Dict[str, int] = {}
+        for _, k in ev:
+            kinds[k] = kinds.get(k, 0) + 1
+        return kinds
+
+    return {"after_s": after_s, "ref": by_kind(a), "other": by_kind(b),
+            "matched": len(a) - len(unmatched_ref), "ref_count": len(a), "other_count": len(b),
+            "only_ref": unmatched_ref, "only_other": unmatched_other, "worst_beats": round(worst, 3)}
 
 
 def off_report(p: Play) -> dict:
@@ -472,6 +532,7 @@ async def bench(paths: Sequence[Path], seconds: Optional[float], rig: str, seed:
                  "plays": [report(plays[g]) for g in gains]}
         if len(gains) > 1:
             entry["gain_comparison"] = compare_gains(plays[gains[0]], plays[gains[-1]])
+            entry["d11_comparison"] = compare_hits(plays[gains[0]], plays[gains[-1]])
         out["records"].append(entry)
     return out
 
@@ -516,6 +577,11 @@ def show(result: dict) -> None:
                 print(f"{'':<18} after both sends learned ({al['from_s']:.0f} s): rig {al['ref_mean']:.4f} / "
                       f"{al['other_mean']:.4f} ({al['rel_diff'] * 100:+.1f}%), "
                       f"#63 tolerance {'met' if al['within_63_tolerance'] else 'MISSED'}")
+        hc = rec.get("d11_comparison")
+        if hc:
+            print(f"{'':<18} D11 after {hc['after_s']:.0f} s: {hc['ref']} against {hc['other']}; "
+                  f"{hc['matched']} of {hc['ref_count']} / {hc['other_count']} on the same beat "
+                  f"(worst {hc['worst_beats']} beat)")
         songs = [f"{r['gain_db']:+.0f} dB at {r['song_changes_at_s']}" for r in rec["plays"] if r["song_changes_at_s"]]
         if songs:
             print(f"{'':<18} engine called a new song: {'; '.join(songs)}")
