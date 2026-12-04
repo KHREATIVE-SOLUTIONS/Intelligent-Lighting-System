@@ -41,6 +41,19 @@ Published state, read by the analyser:
 
 Two records in the same key with similar chords, mixed at the same tempo, read
 as one record, which is no worse than before.
+
+On recorded music (#67, five CC BY records, docs/REAL_RECORD_BENCH.md) two
+things inside one record were called new songs, and are now held:
+
+- The tempo tracker re-reading the record's pulse at half, double or 3:2
+  (60 -> 120, 120 -> 80). Those levels count as the same tempo, and a new tempo
+  found before `MIN_TRACK_S` becomes the reference instead of firing the
+  moment `MIN_TRACK_S` passes.
+- A record modulating late (Pixelland, C major to B flat minor at about two
+  minutes). Its harmony sat between `NOVELTY_LEARN` and `NOVELTY_ON` for 38-40 s
+  before it read as a new key; a blend crosses that zone in 7-18 s (16 and 32
+  bars). Past `MAX_DRIFT_S` the profile learns the new harmony instead. A
+  beatmatched blend much longer than 32 bars is now caught only by tempo.
 """
 
 from collections import deque
@@ -63,11 +76,18 @@ class TrackChangeDetector:
     NOVELTY_LEARN = 0.30       # the profile only learns below this
     CONFIRM_S = 4.0
     MIN_TRACK_S = 30.0         # no change is called sooner than this after the last
+    # A harmony that wandered between NOVELTY_LEARN and NOVELTY_ON for longer
+    # than this before it read as a different key is the record developing (a
+    # late modulation), not a mix: the profile learns it instead (#67).
+    MAX_DRIFT_S = 24.0
     # A window flatter than this has no usable harmony (drums, noise, silence).
     MIN_TONALITY = 0.35
     SILENCE_RMS = 0.003
     TEMPO_JUMP = 0.04
     TEMPO_MIN_CONFIDENCE = 0.5
+    # A tempo tracker re-reading the same pulse at another metrical level (half,
+    # double, or the dotted 3:2 either way) has not heard a new record (#67).
+    TEMPO_METRIC_RATIOS = (1.0, 2.0, 0.5, 1.5, 2.0 / 3.0)
 
     def __init__(self, sample_rate: int = 44100):
         self.sample_rate = int(sample_rate)
@@ -100,6 +120,8 @@ class TrackChangeDetector:
         self._profile_seconds = 0.0
         self._track_start = 0.0
         self._novel_since: Optional[float] = None
+        self._away_since: Optional[float] = None
+        self._drifted = False
         self._pending: List[np.ndarray] = []
         self._tempo_ref: Optional[float] = None
         self._tempo_new: Optional[float] = None
@@ -188,7 +210,7 @@ class TrackChangeDetector:
             and self._tonality(window) >= self.MIN_TONALITY
         )
         settled = (now - self._track_start) >= self.MIN_TRACK_S
-        tempo_jumped = self._tempo_jumped(now, bpm, tempo_confidence)
+        tempo_jumped = self._tempo_jumped(now, bpm, tempo_confidence, settled)
 
         if tempo_jumped and settled:
             self._confirm(now, window if tonal else None)
@@ -212,8 +234,22 @@ class TrackChangeDetector:
             return
 
         self.novelty = self._distance(window, self._profile_sum)
+        if self.novelty < self.NOVELTY_LEARN:
+            self._away_since = None
+            self._drifted = False
+        elif self._away_since is None:
+            self._away_since = now
 
         if self.novelty >= self.NOVELTY_ON and settled:
+            if (self._novel_since is None and not self._drifted
+                    and now - self._away_since > self.MAX_DRIFT_S):
+                # A blend rises through the middle zone in a phrase or two; this
+                # harmony crept there over longer, so it is still this record.
+                self._drifted = True
+            if self._drifted:
+                self._learn(window)
+                self.transition = 0.0
+                return
             if self._novel_since is None:
                 self._novel_since = now
                 self._pending = []
@@ -228,10 +264,11 @@ class TrackChangeDetector:
         self._novel_since = None
         self._pending = []
         self.transition = 0.0
-        if self.novelty < self.NOVELTY_LEARN:
+        if self.novelty < self.NOVELTY_LEARN or self._drifted:
             self._learn(window)
 
-    def _tempo_jumped(self, now: float, bpm: Optional[float], confidence: float) -> bool:
+    def _tempo_jumped(self, now: float, bpm: Optional[float], confidence: float,
+                      settled: bool = True) -> bool:
         try:
             bpm = float(bpm) if bpm is not None else None
             confidence = float(confidence or 0.0)
@@ -244,8 +281,13 @@ class TrackChangeDetector:
         if self._tempo_ref is None:
             self._tempo_ref = bpm
             return False
-        if abs(bpm / self._tempo_ref - 1.0) <= self.TEMPO_JUMP:
-            self._tempo_ref += (bpm - self._tempo_ref) * 0.2
+        # The same pulse read at another metrical level is the same tempo; the
+        # reference moves to the level the tracker now reads, so a later
+        # re-read is measured from there (60 -> 120 -> 80 is one record).
+        level = min(self.TEMPO_METRIC_RATIOS, key=lambda r: abs(bpm / (self._tempo_ref * r) - 1.0))
+        ref = self._tempo_ref * level
+        if abs(bpm / ref - 1.0) <= self.TEMPO_JUMP:
+            self._tempo_ref = ref + (bpm - ref) * 0.2
             self._tempo_new = None
             self._tempo_new_since = None
             return False
@@ -253,7 +295,17 @@ class TrackChangeDetector:
             self._tempo_new = bpm
             self._tempo_new_since = now
             return False
-        return (now - self._tempo_new_since) >= self.CONFIRM_S
+        if (now - self._tempo_new_since) < self.CONFIRM_S:
+            return False
+        if not settled:
+            # Too early in the record to call a new one: this is the tracker
+            # still finding the record's tempo, so it becomes the reference
+            # rather than a change waiting for MIN_TRACK_S to pass (#67).
+            self._tempo_ref = self._tempo_new
+            self._tempo_new = None
+            self._tempo_new_since = None
+            return False
+        return True
 
     def _confirm(self, now: float, window: Optional[np.ndarray]) -> None:
         self.track_id += 1
@@ -266,6 +318,8 @@ class TrackChangeDetector:
         self._profile_seconds = len(heard) * self.UPDATE_S
         self._pending = []
         self._novel_since = None
+        self._away_since = None
+        self._drifted = False
         self._track_start = now
         if self._tempo_new is not None:
             self._tempo_ref = self._tempo_new
