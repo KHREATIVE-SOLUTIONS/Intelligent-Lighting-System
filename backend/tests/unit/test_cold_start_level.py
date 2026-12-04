@@ -109,14 +109,14 @@ TAIL_S = 4.0
 
 
 def _play(x: np.ndarray) -> Dict[str, list]:
-    """One cold boot. D11 (smart hits) is off: its build watch reads the
-    analyser's raw bass, mid and high, which follow the fader, so its drop plans
-    differ by gain whatever the send (measured on this loop: two pre-drop
-    blackouts at 40 and 56 s at 0 dB only, identical from 60 s; with D11 off the
-    rig agrees to 0.0001 per fixture from 30 s). That is a #61 limit of D11, not
-    the level this test is about (docs/REAL_RECORD_BENCH.md, #69 limits)."""
+    """One cold boot, D11 (smart hits) on as in the venue. Until #70 it ran with
+    D11 off: D11's build watch compared bars on the level against the track,
+    whose reference drifts on this flat loop, and read a build there, so 0 dB
+    alone planned two pre-drop blackouts (40 and 56 s). The build watch now
+    compares bars on a level with no moving parts and places blocks on the bar
+    they were played in (docs/REAL_RECORD_BENCH.md, #70)."""
     engine = M.build_venue_engine(look_seed=LOOK_SEED)
-    engine.smart_hits.configure(enabled=False)
+    assert engine.smart_hits.settings.enabled
     trace: Dict[str, list] = {"t": [], "dimmers": [], "level": [], "steps": [], "auto": []}
     inner_update, inner_render, inner_steps = engine.update, engine.auto_dimmer.render, engine.auto_dimmer.fx.render
     frame_auto: Dict[str, float] = {}
