@@ -775,6 +775,17 @@ class PaletteSettingsBody(BaseModel):
     position: Optional[str] = Field(None, description="looks (default) | focus")
     # #71: how many key colours the rig shows at once. 2 and 3 may come as numbers.
     cap: Optional[Union[int, str]] = Field(None, description="2 | 3 (default) | off")
+    # #72: lead (default) or follow the VJ app's show-state on /ws/showstate.
+    role: Optional[str] = Field(None, description="lead (default) | follow")
+
+
+@router.get("/showstate")
+async def showstate_status(request: Request):
+    """#72, read only: the show-state message as /ws/showstate publishes it now, and
+    the link's own status (role, following, what the VJ app last sent, refusals).
+    docs/SHOWSTATE_LINK.md."""
+    engine = _engine_for(request)
+    return {"message": engine.showstate_message(), "link": engine.showstate_status()}
 
 
 @router.get("/palettes")
@@ -792,7 +803,7 @@ async def palettes_set(body: PaletteSettingsBody, request: Request):
     engine = _engine_for(request)
     try:
         status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position,
-                                     cap=body.cap)
+                                     cap=body.cap, role=body.role)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"status": "ok", **status}

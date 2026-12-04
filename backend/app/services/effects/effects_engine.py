@@ -42,7 +42,7 @@ from .decision_engine import (
 )
 from .lfo_engine import LFOEngine
 from . import live_dimmer
-from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palette_cap, palettes
+from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palette_cap, palettes, showstate
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import fixture_dimmer_curve, strobe_drive_channel
@@ -873,6 +873,9 @@ class EffectsEngine:
         # While the idle look has the rig: the music's palette, its turn and its
         # section, to come back to (the latest the music asked for).
         self._palette_cap_resume: Optional[Tuple[Any, int, Optional[str]]] = None
+        # #72: the show-state link with the VJ app (showstate.py): what it last
+        # sent, followed only when the role (a palette setting) is follow.
+        self.showstate_link = showstate.ShowStateLink()
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -1713,7 +1716,8 @@ class EffectsEngine:
         # for two bars. A section change lands the section's whole look - the
         # one it opened with last time, if it has been heard in this song.
         # Backlog #61: the tier reads the energy against the track, not the fader.
-        show_energy = self.show_energy()
+        # #72: in follow, leaning toward the VJ app's energy.
+        show_energy = self.tier_input_energy()
         tier = self.busk_energy.observe(bar_clock, show_energy)
         self.restraint.update(float(delta_time or 0.0), tier=tier, section=section,
                               playing=not self._show_quiet())
@@ -3826,6 +3830,21 @@ class EffectsEngine:
             return 0.0
         return max(0.0, min(1.0, value)) if math.isfinite(value) else 0.0
 
+    def _showstate_following(self) -> bool:
+        return getattr(self.palette_settings, "role", showstate.ROLE_LEAD) == showstate.ROLE_FOLLOW
+
+    def tier_input_energy(self) -> float:
+        """#72: the energy the tiers read. `show_energy()`, except in follow with a
+        fresh VJ energy and music playing: moved part of the way toward the VJ's
+        (`showstate.bias_energy`). Levels, drops and hits never read it."""
+        energy = self.show_energy()
+        if not self._showstate_following():
+            return energy
+        followed = self.showstate_link.follow_level(float(self.time))
+        if followed is None or self._show_quiet():
+            return energy
+        return showstate.bias_energy(energy, followed)
+
     # Backlog #61: the raw level (rms x 2) the loud part of a track reads at on
     # the reference renders the drop and hit constants were tuned on
     # (tests/musical, peak 0.35: drops about 0.2 to 0.25). `gain_free_level`
@@ -4051,8 +4070,9 @@ class EffectsEngine:
             manual = set(fx.owned_fixtures()) if mixer.mode(dimmer_mix.LAYER_OPERATOR) == dimmer_mix.LTP else set()
             # Backlog #61: the look is picked on the energy against the track (gain
             # free). #63: its levels scale on the send-corrected level, like the
-            # rest of the look.
-            energy = self.show_energy()
+            # rest of the look. #72: its tier leans toward the VJ app's in follow,
+            # the same as the look layer's, so the two change tier together.
+            energy = self.tier_input_energy()
             level_energy = self.level_energy()
             if self._auto_quiet_since is not None:
                 energy = level_energy = 0.0  # silence is dark at once
@@ -4354,6 +4374,9 @@ class EffectsEngine:
                 section = (self._rebuild_section or "verse").lower()
                 cap.request_palette(section, int(getattr(self.busk_energy, "tier", 1) or 1),
                                     palette_cap.frame_keys(fixtures, n), drop=False, now=now)
+            # #72, follow: the VJ app's fresh colours, for a change landing on this frame.
+            cap.follow_keys = (self.showstate_link.follow_keys(now)
+                               if self._showstate_following() else None)
             bars = self._beat_clock_bars() if self._clock_locked else None
             beat_number = int(getattr(self.audio_state, "beat_number", 0) or 0) or None
             cap.step(now, bars, float(self._clock_period or 0.5), beat_number)
@@ -4421,6 +4444,19 @@ class EffectsEngine:
     def palette_cap_status(self) -> Dict:
         return self.palette_cap.status(self.palette_settings.cap, float(self.time))
 
+    # --- #72: the show-state link ----------------------------------------------------
+
+    def showstate_message(self, seq: int = 0) -> Dict:
+        """The show-state published on /ws/showstate (docs/SHOWSTATE_LINK.md)."""
+        return showstate.build_message(self, seq)
+
+    def showstate_receive(self, data: Any, size: int = 0) -> bool:
+        """A show-state the VJ app sent. Followed only in follow; never touches the clock."""
+        return self.showstate_link.receive(data, float(self.time), self.palette_settings.role, size)
+
+    def showstate_status(self) -> Dict:
+        return self.showstate_link.status(float(self.time), self.palette_settings.role)
+
     def _scheme_partner_of(self, colour: Tuple[float, float, float]):
         """The (bed, bars) that went with a scheme's beam colour, or None (a designed colour).
         Matched within a hair, not on exact floats, so a held colour always finds its bed."""
@@ -4477,6 +4513,7 @@ class EffectsEngine:
                 "room_targets": sorted(self._focus_anchors or {}),
             },
             "cap": self.palette_cap_status(),
+            "showstate": self.showstate_status(),
         }
 
     def set_palettes(self, **changes: Any) -> Dict:
