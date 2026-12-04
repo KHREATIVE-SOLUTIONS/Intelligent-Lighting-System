@@ -37,8 +37,9 @@ SECONDS = 150.0
 OUTGOING, INCOMING = "Pixelland", "Exit the Premises"
 JOIN_S = 75.0
 # The change must be called within this long of the outgoing record's end.
-# Measured (#67): 17 s with the crossfade, 22 s (-18 dB) and 32 s (0 dB) on the
-# hard cut. These two records share a key (harmonic novelty peaks at 0.36), so
+# Measured (#67): on the hard cut 32.2 s (0 dB) and 22.3 s (-18 dB) after the
+# join, in live plays; with the crossfade 17 s (replayed analyser inputs, not
+# a live play). These two records share a key (harmonic novelty peaks at 0.36), so
 # the call is on tempo (115 -> 128), and the detector takes about 5 s once the
 # analyser trusts the new tempo; the rest is the analyser withholding tempo
 # for up to 20 s after the cut, longer at 0 dB than at -18 dB.

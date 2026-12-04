@@ -268,35 +268,64 @@ Finding 2, fixed in `TrackChangeDetector` (`backend/app/services/audio/track_cha
   - What differs is how long the harmony sits between `NOVELTY_LEARN` (0.30) and `NOVELTY_ON`
     (0.65) before reading as a new key: 38-40 s on Pixelland, 7 s and 18 s on the 16 and 32 bar
     synthetic blends.
-  - Fix: past `MAX_DRIFT_S` (24 s) the profile learns the new harmony instead of calling.
+  - Fix: any harmony that first reads as new after more than `MAX_DRIFT_S` (24 s) away from home
+    is learned into the profile instead of called. A modulation straight from home is still
+    called a new song.
   - Rejected: letting the profile learn a section once the music returns home. Replayed, it
     raised Pixelland's late novelty to 1.06 and called at 127 s.
-- **Gain dependence.** Chroma is normalised per frame. The gain only reached the decision through
-  the tempo path: which metrical level was read, and when the tempo was trusted. On these plays
-  both causes fired at both gains.
+- **Gain dependence**, traced, not changed:
+  - Tempo path: the gain changed which metrical level was read and when. Rhinoceros re-read at
+    0 dB only.
+  - Harmony path: `SILENCE_RMS` (0.003, an absolute level) drops more quiet frames at -18 dB.
+    Run harmony-only over Pixelland, the novelty traces at the two gains differ by up to about 0.02,
+    which crosses the 0.65 edge (0.647 against 0.651 at 125 s), so the old code called at 136 s
+    and 130 s. With the gate at 0, the traces are identical and both gains call at 136 s.
+  - The gate is left as it is: both gains now hold, and a lower constant would only move the
+    level where it bites.
 - **Real track changes still caught.**
   - Synthetic blend timings are unchanged (107.04, 135.0 and 101.01 s).
-  - Pixelland's first 75 s then Exit the Premises is called once (replayed analyser inputs): hard
-    cut 32 s after the join at 0 dB and 22 s at -18 dB, 4 s crossfade 17 s.
+  - Pixelland's first 75 s then Exit the Premises is called once. Hard cut: 32.2 s after the join
+    at 0 dB and 22.3 s at -18 dB (live plays). 4 s crossfade: 17 s (replayed analyser inputs).
   - These two records share a key (harmonic novelty peaks at 0.36), so the call is on tempo
     (115 -> 128). The detector calls about 5 s after the analyser trusts the new tempo. The rest
     is the analyser withholding tempo for up to 20 s after the cut, and that delay depends on the
     gain.
+  - Hard cuts at 75 s, live plays at both gains:
+    - Pixelland -> Rhinoceros: 86.2 / 85.0 s. Rhinoceros -> Pixelland: 83.1 / 83.0 s. Both on
+      tempo, the same as the old code.
+    - Electrodoodle -> Pixelland is missed. Electrodoodle's tempo reference is 120 (a 3:2
+      re-read of 80), and Pixelland's 115 is within 4% of it. The drift rule then learns
+      Pixelland's harmony.
+    - The old code "caught" that join at 77 s only through Electrodoodle's own false call, the
+      same 77.1 s call it makes playing alone.
+  - Harmony only (tempo withheld), 20 hard cuts between the five records: the old code calls 8
+    and the new code 5. The three it loses were called 43-73 s after the cut by the old code.
 - **Brightness between gains** after both sends are learned (this run, before -> after):
-  - Pixelland -19.6% -> -13.5%, Electrodoodle -20.0% -> -15.5%, Raving Energy -27.3% -> -12.0%.
-  - Exit the Premises -25.0% unchanged. Rhinoceros +7.3% -> -26.7%.
+  - Pixelland -19.6% -> -13.5%, Electrodoodle -20.0% -> -15.5%, Exit the Premises -25.0%
+    unchanged.
+  - Raving Energy -27.3% -> -12.0% and Rhinoceros +7.3% -> -26.7% are not like for like: their
+    "both learned" window starts at 90 s before and 60 s after.
   - Every record still misses #63's tolerance: the cold start (point 1) is unchanged.
 - **Tests:**
   - `tests/test_real_record_song_hold.py` (opt in): each record at both gains, and the join
     (hard cut and 4 s crossfade, within 40 s).
   - Unit tests in `tests/unit/test_track_change.py` for metrical re-reads, a stale pre-30 s tempo,
     and a key reached after 16 s against 36 s in the middle zone.
-- **New limits:**
-  - A beatmatched blend that spends more than 24 s in the middle zone is now missed on harmony.
-    That is a blend longer than about 40 bars at 126 BPM. It is still caught on tempo if the
-    tempo moves.
+- **New limits (the drift rule is a trade-off).** These are now learned, not called, unless the
+  tempo moves:
+  - A beatmatched blend that spends more than 24 s in the middle zone: longer than about 40 bars
+    at 126 BPM.
+  - A cut made while the outgoing record sits in its middle zone.
+  - A new key in the minute or so after the rule engaged. On key profiles: a third key 20 or 60 s
+    after the drift is learned; after 120 s it is called within 8-10 s. A fourth key after a
+    swallowed third is called within 9-10 s, so misses do not compound.
+  - `MAX_DRIFT_S = float("inf")` restores the old harmony behaviour (Pixelland would call again)
+    and keeps the tempo fix.
+- **Tempo limits:**
   - A real change between records whose tempos sit at a half, double or 3:2 ratio (within 4%) is
     caught only on harmony.
+  - 4:3 is not folded. Electrodoodle at -18 dB read 160.2 against a 120 reference for 7 s, and
+    only its 0.43 confidence (gate 0.5) kept that from being a change.
 
 ## Known limits
 

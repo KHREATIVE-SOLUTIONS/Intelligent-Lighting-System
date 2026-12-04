@@ -52,8 +52,15 @@ things inside one record were called new songs, and are now held:
 - A record modulating late (Pixelland, C major to B flat minor at about two
   minutes). Its harmony sat between `NOVELTY_LEARN` and `NOVELTY_ON` for 38-40 s
   before it read as a new key; a blend crosses that zone in 7-18 s (16 and 32
-  bars). Past `MAX_DRIFT_S` the profile learns the new harmony instead. A
-  beatmatched blend much longer than 32 bars is now caught only by tempo.
+  bars). Any harmony that first reads as new after more than `MAX_DRIFT_S`
+  away from home is learned instead of called.
+
+What that costs: a beatmatched blend much longer than 32 bars, a cut made
+while the record sits in its middle zone, and a new key in the minute or so
+after the rule engaged are learned too, and are caught only on tempo
+(Electrodoodle into Pixelland, 120 against 115 BPM, is missed). A modulation
+straight from home is still called. `MAX_DRIFT_S = float("inf")` restores the
+old harmony behaviour and keeps the tempo fix.
 """
 
 from collections import deque
