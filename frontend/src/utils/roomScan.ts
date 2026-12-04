@@ -690,10 +690,26 @@ export function undoButtonText(moves: number): string {
 }
 
 /** What the undo button asks before it does anything. */
-export function undoQuestionText(moves: number): string {
-  return `Put ${moves === 1 ? 'the 1 fixture' : `the ${moves} fixtures`} the room scan moved back where `
-    + `${moves === 1 ? 'it' : 'they'} stood before it? Any you have tapped, confirmed, dragged or moved since `
-    + 'are left where they are.';
+export function undoQuestionText(moves: number, slid = 0): string {
+  const question = `Put ${moves === 1 ? 'the 1 fixture' : `the ${moves} fixtures`} the room scan moved back where `
+    + `${moves === 1 ? 'it' : 'they'} stood before it?`;
+  if (slid <= 0) {
+    return `${question} Any you have tapped, confirmed, dragged or moved since are left where they are.`;
+  }
+  // Backlog #74: `slid` of them are fixtures the scan slid out of a pillar. Those go back confirmed or not.
+  const slidWords = slid === 1
+    ? 'The 1 the scan slid out of a pillar goes back to where it stood, confirmed or not, unless it has been moved since.'
+    : `The ${slid} the scan slid out of a pillar go back to where they stood, confirmed or not, unless moved since.`;
+  return slid >= moves
+    ? `${question} ${slidWords}`
+    : `${question} ${slidWords} Any other you have tapped, confirmed, dragged or moved since is left where it is.`;
+}
+
+/** How many of the undo record's entries are fixtures the scan slid out of its pillars (backlog #74). */
+export function undoSlideCount(
+  rig: { room_scan_undo?: { moves?: unknown[] | null; pillar_slides?: unknown[] | null } | null } | null | undefined,
+): number {
+  return rig?.room_scan_undo?.pillar_slides?.length ?? 0;
 }
 
 /** "Left alone: Spot 1 (it was tapped or dragged into place since); Par 3 (...)." or '' when none were. */

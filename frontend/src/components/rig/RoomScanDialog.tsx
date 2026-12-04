@@ -83,6 +83,8 @@ interface RoomScanDialogProps {
   hasRoom: boolean;
   /** How many fixture moves the rig's room scan undo record holds (0 for none). */
   undoMoves?: number;
+  /** How many of those are fixtures the scan slid out of its pillars (backlog #74). */
+  undoSlides?: number;
   onClose: () => void;
   /** Called once a scan has been applied or the stored room removed: the rig has changed. */
   onChanged: () => void;
@@ -108,6 +110,7 @@ export default function RoomScanDialog({
   rigName,
   hasRoom,
   undoMoves = 0,
+  undoSlides = 0,
   onClose,
   onChanged,
   onView3D,
@@ -687,6 +690,7 @@ export default function RoomScanDialog({
             <RoomScanUndoButton
               rigId={rigId}
               moves={undoMoves}
+              slides={undoSlides}
               disabled={busy !== null}
               onDone={(result) => {
                 // The preview on screen describes moves that are no longer true.

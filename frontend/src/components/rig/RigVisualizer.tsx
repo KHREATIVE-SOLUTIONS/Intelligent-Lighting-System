@@ -76,7 +76,7 @@ import {
 } from './previs/fixtureDrag';
 import type { Point3 } from './previs/fixtureDrag';
 import RoomScanUndoButton from './RoomScanUndoButton';
-import { undoCount, undoResultText } from '../../utils/roomScan';
+import { undoCount, undoResultText, undoSlideCount } from '../../utils/roomScan';
 import { StagePlotFloor } from './previs/StagePlotFloor';
 import type { StagePlotFloorProps } from './previs/StagePlotFloor';
 import StagePlot3dToggle from './previs/StagePlot3dToggle';
@@ -1956,6 +1956,7 @@ export default function RigVisualizer() {
           <RoomScanUndoButton
             rigId={rig.id}
             moves={undoCount(rig)}
+            slides={undoSlideCount(rig)}
             size="small"
             onDone={(result) => {
               setMoveNotice({ severity: result.skipped > 0 ? 'info' : 'success', text: undoResultText(result) });

@@ -21,6 +21,8 @@ interface RoomScanUndoButtonProps {
   rigId: number;
   /** How many fixture moves the rig's undo record holds. With none, nothing is drawn. */
   moves: number;
+  /** How many of those are fixtures the scan slid out of its pillars (backlog #74): the question says they go back. */
+  slides?: number;
   disabled?: boolean;
   /** Called before the request is sent, so anything still unsaved can be written first. */
   onBefore?: () => void | Promise<void>;
@@ -48,6 +50,7 @@ export function undoErrorText(err: unknown): string {
 export default function RoomScanUndoButton({
   rigId,
   moves,
+  slides = 0,
   disabled = false,
   onBefore,
   onDone,
@@ -104,7 +107,7 @@ export default function RoomScanUndoButton({
       sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
     >
       <Typography variant="body2" sx={{ maxWidth: 520 }}>
-        {error ?? undoQuestionText(moves)}
+        {error ?? undoQuestionText(moves, slides)}
       </Typography>
       <Button size={size} variant="contained" color="warning" disabled={disabled || busy} onClick={() => { void run(); }}>
         {busy ? 'Putting them back...' : error ? 'Try again' : 'Put them back'}
