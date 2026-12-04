@@ -83,6 +83,9 @@ def parse_cap(value: Any) -> str:
     return choice
 
 
+from .showstate import DEFAULT_ROLE as ROLE_DEFAULT, parse_role  # noqa: E402  (#72)
+
+
 def cap_count(setting: str) -> Optional[int]:
     """#71: the number of key colours, or None when the cap is off."""
     return None if setting == CAP_OFF else int(setting)
@@ -109,6 +112,9 @@ class PaletteSettings:
         self.gobo = DEFAULTS["gobo"]
         self.position = DEFAULTS["position"]
         self.cap = DEFAULTS["cap"]
+        # #72: lead (the default) or follow the VJ app's show-state (showstate.py).
+        # Saved in the same file; reported in its own `showstate` block, not `as_dict`.
+        self.role = ROLE_DEFAULT
 
     @property
     def cap_colours(self) -> Optional[int]:
@@ -136,6 +142,9 @@ class PaletteSettings:
         for name, value in changes.items():
             if value is None:
                 continue
+            if name == "role":
+                parsed[name] = parse_role(value)
+                continue
             if name not in CHOICES:
                 raise ValueError(f"unknown palette setting {name!r}")
             parsed[name] = parse_choice(name, value)
@@ -145,6 +154,10 @@ class PaletteSettings:
             self.save()
         return self.as_dict()
 
+    def file_dict(self) -> Dict[str, str]:
+        """What `palettes.json` holds: the settings and #72's role."""
+        return {**self.as_dict(), "role": self.role}
+
     def save(self) -> None:
         """Best effort: a read-only disk must not stop the show."""
         if self.persist_dir is None:
@@ -153,7 +166,7 @@ class PaletteSettings:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.as_dict()))
+            tmp.write_text(json.dumps(self.file_dict()))
             os.replace(tmp, path)
         except Exception as e:
             logger.warning("Could not save the palette settings to %s: %s", path, e)
@@ -163,6 +176,7 @@ class PaletteSettings:
         A missing or unreadable file, or a bad value in it, is that setting's default."""
         self.persist_dir = None
         values = dict(DEFAULTS)
+        role = ROLE_DEFAULT
         path = Path(data_dir) / FILENAME
         try:
             raw = json.loads(path.read_text())
@@ -172,12 +186,17 @@ class PaletteSettings:
                         values[name] = parse_choice(name, raw.get(name, DEFAULTS[name]))
                     except ValueError:
                         values[name] = DEFAULTS[name]
+                try:
+                    role = parse_role(raw.get("role", ROLE_DEFAULT))
+                except ValueError:
+                    role = ROLE_DEFAULT
         except FileNotFoundError:
             pass
         except Exception as e:
             logger.warning("Ignoring unreadable palette settings at %s: %s", path, e)
         self.colour, self.gobo, self.position = values["colour"], values["gobo"], values["position"]
         self.cap = values["cap"]
+        self.role = role
         self.persist_dir = Path(data_dir)
 
 

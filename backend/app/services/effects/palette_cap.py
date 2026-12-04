@@ -173,6 +173,46 @@ def library_palette(section: str, tier: int, n: int, avoid: Optional[CapPalette]
     return CapPalette(s.name, s.label, distinct_keys(s.colours, n))
 
 
+def hue_match(want: Sequence[float], have: Sequence[float]) -> float:
+    """Mean distance (degrees) from each wanted hue to the nearest hue a palette has."""
+    if not want or not have:
+        return 180.0
+    return sum(min(hue_distance(w, h) for h in have) for w in want) / len(want)
+
+
+def follow_palette(follow_keys: Iterable[Sequence[float]], section: str, tier: int, n: int,
+                   avoid: Optional[CapPalette]) -> Optional[CapPalette]:
+    """#72, follow: the palette a change lands on when another app leads the colours.
+
+    The followed colours themselves (up to n, one per hue), unless they are the
+    palette to avoid (the no-repeat rule): then the library scheme whose hues
+    sit nearest them, preferring one made for the section and tier. None when
+    the followed colours have no hue (white or black only): the change then
+    takes its own palette as without a lead."""
+    keys = distinct_keys(follow_keys, n)
+    pal = CapPalette("follow", "followed colours", keys)
+    want = pal.hues()
+    if not want:
+        return None
+    if not pal.same_as(avoid):
+        return pal
+    section = str(section or "verse").lower()
+    tier = max(palettes.CALM, min(palettes.HIGH, int(tier)))
+    schemes = palettes.COLOUR_SCHEMES
+    fits = [s for s in schemes if section in s.sections and tier in s.tiers]
+    ordered = fits + [s for s in schemes if s not in fits]
+    best: Optional[Tuple[float, int, CapPalette]] = None
+    for order, s in enumerate(ordered):
+        cand = CapPalette(s.name, s.label, distinct_keys(s.colours, n))
+        if cand.same_as(avoid) or not cand.hues():
+            continue
+        # Nearest first; a scheme made for the section wins a tie within a degree.
+        score = (round(hue_match(want, cand.hues())), order)
+        if best is None or score < best[:2]:
+            best = (score[0], score[1], cand)
+    return best[2] if best is not None else library_palette(section, tier, n, avoid)
+
+
 def _blend_hsv(a: HSV, b: HSV, w: float) -> HSV:
     """From a to b at weight w, hue the shorter way round. A white end takes the other's hue."""
     ha, sa, _ = a
@@ -234,6 +274,9 @@ class PaletteCap:
         self.fade_s = 0.0
         self.history = []
         self._beat_seen = -1
+        # #72, follow: the colours another app leads with (fresh, 0-1 RGB), set by the
+        # engine every frame; None in lead. Read only when a change lands.
+        self.follow_keys: Optional[Tuple[RGBt, ...]] = None
 
     # --- requests from the engine ---------------------------------------------------
 
@@ -286,11 +329,19 @@ class PaletteCap:
             keys = distinct_keys(p.keys, self.n)
             pal = CapPalette(p.name or "section", p.label or (p.name or "section"), keys) if keys else None
             musical = p.kind in ("section", "drop")
-            if pal is None or not any(is_chromatic(k) for k in pal.keys) or \
+            followed = None
+            if self.follow_keys and p.kind != "idle":
+                # #72: another app leads the colours. Still only now, on this
+                # downbeat, still never the last palette for a musical change.
+                followed = follow_palette(self.follow_keys, p.section, p.tier, self.n,
+                                          self.palette if musical else None)
+            if followed is not None:
+                pal = followed
+            elif pal is None or not any(is_chromatic(k) for k in pal.keys) or \
                     (musical and pal.same_as(self.palette)):
                 pal = library_palette(p.section, p.tier, self.n, self.palette)
             self.palette = pal
-            self.turn = int(p.turn or 0)
+            self.turn = 0 if followed is not None else int(p.turn or 0)
             kind = "first" if first else p.kind
         targets = self._targets()
         if first or not before:
