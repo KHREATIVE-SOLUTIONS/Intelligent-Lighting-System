@@ -16,8 +16,9 @@ energy) and the Lighting app leans toward it:
 * the #71 palette choice takes the VJ's colours (`palette_cap.follow_palette`)
   when a palette change is due anyway - a section change or a drop, on its
   downbeat, never repeating the last palette, never more than N colours;
-* the energy the tiers read moves part of the way toward the VJ's energy
-  (`bias_energy`), so the tier keeps its own hysteresis and bar-line changes.
+* the energy the lights' own tiers read (the dimmer's and the look engine's
+  three, not the published tier) moves part of the way toward the VJ's energy
+  (`bias_energy`), so that tier keeps its own hysteresis and bar-line changes.
 
 The beat clock stays the local analyser's: nothing received ever moves it.
 Nothing received is trusted: a message that is not exactly the schema, or is

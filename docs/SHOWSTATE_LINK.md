@@ -131,6 +131,9 @@ sends moves them, so the two apps cannot feed each other.
   the drop ends the tier is the level's at once.
 - The tier follows `level` message by message. It is not averaged over a bar.
 - A big change crosses several tiers in one message.
+- The tier's memory moves only when a message is built (a connected socket, or a
+  `GET /api/effects/showstate`). After a gap with no reader, a level inside a band can report the tier
+  held from the last read; a level outside the band is right at once.
 
 These are the published tiers only. The automatic dimmer and the look engine keep their own three tiers
 (`busking.EnergyTier`: the mean of each bar, up at 0.45 and 0.70, down at 0.35 and 0.58). Those are what
@@ -169,7 +172,7 @@ Only the fields below are read; any others (its clock, its clip name) are allowe
 ```json
 {"type": "showstate", "version": 1, "source": "vj",
  "palette": {"keys": [[0, 255, 0], [255, 128, 0]]},
- "energy": {"level": 0.8, "tier": "high"}}
+ "energy": {"level": 0.7, "tier": "high"}}
 ```
 
 | Field | Rule |
