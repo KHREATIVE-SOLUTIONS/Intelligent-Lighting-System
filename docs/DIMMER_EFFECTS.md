@@ -1829,8 +1829,9 @@ so a tempo that moves changes every step length and refits the flash limit (D3, 
     0.02). While the comb is weak (its onsets under 0.3 of their recent peak, as when the beats come
     back after a long breakdown), a drum-aware analyser still naming the tempo the clock holds
     (within 2%) stops the comb's challengers: those first kicks once pulled the clock to 130 and 116.
-    A full comb is never held back, so a real change still re-locks within D6's 2 s. The range now
-    runs to 210 BPM.
+    A full comb is never held back, so a real change still re-locks within D6's 2 s. (Since #68 a
+    trusted analyser's tempo anchors the clock, and only an unambiguous comb re-locks before the
+    analyser follows; see docs/REAL_RECORD_BENCH.md.) The range now runs to 210 BPM.
   - *Analyser* (`audio_analyzer.py`): once the tracker has published a tempo, it stays the published
     tempo through low confidence; `tempo_confidence` still reads 0 then.
   - *Tracker* (`tempo_tracker.py`): the first tempo is published when two estimates agree on its

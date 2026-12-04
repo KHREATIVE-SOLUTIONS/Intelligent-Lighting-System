@@ -291,9 +291,11 @@ _CLOCK_LEVEL_MIN_SHARE = 0.25
 # challenger is the anchor itself. The trust is remembered while the analyser
 # names the same tempo, through stretches where its confidence reads 0 (20 s
 # and more on the 80 BPM record), as the tracker itself holds the tempo then.
-# A real change is followed when the analyser publishes it, about 3-4 s after
-# it: measured before #68 with the real analyser, the clock also re-locked a
-# 128 <-> 174 change only then (4.0-4.5 s), never on the comb first.
+# A real change the comb does not hear plainly (see `_CLOCK_RELEASE_STRENGTH`)
+# is followed when the analyser publishes it: 4.0-4.5 s on synthetic
+# 128 <-> 174 (as before #68), but 16-26 s on a hard cut from Pixelland to
+# Exit the Premises, where the old clock reached 128 in 3.4 s and then kept
+# re-taking 160 and 190. The clock follows within 0.2 s of the analyser.
 _CLOCK_ANCHOR_TRUST = 0.35
 # Within this (natural log, about 2%) of the anchor the clock is at it: the
 # trim and the phase loop may move the rate only inside it. The analyser's
@@ -2997,9 +2999,9 @@ class EffectsEngine:
         # even 0 through a break) still naming the held tempo keeps the clock
         # there. Those first kicks, on a comb that had decayed to almost
         # nothing, were adopted at 130 and then 116 for a second on a steady
-        # 174 BPM record. A full comb is not held back: it re-locks a real
-        # change of tempo in well under the 2 s D6 allows, long before the
-        # analyser's tracker follows it.
+        # 174 BPM record. A full comb is not held back here; once the
+        # analyser is trusted, the #68 anchor below decides instead, and
+        # only an unambiguous comb re-locks a change before the analyser.
         analyser_holds = (tempo_confidence is not None and 40.0 <= reported <= 260.0
                           and self._clock_comb_norm < _CLOCK_WEAK_COMB * self._clock_norm_peak
                           and abs(math.log(held_bpm / reported)) < _CLOCK_SAME_TEMPO_LOG)

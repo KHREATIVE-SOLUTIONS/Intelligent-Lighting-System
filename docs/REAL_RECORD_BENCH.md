@@ -431,9 +431,21 @@ analyser's tempo tracker (`tempo_tracker.py`).
       so it was not added.
   - Rhinoceros at 0 dB still follows a one-second 126 -> 84 -> 126 re-read by the analyser at
     112.9-114.4 s.
-  - On real records a real tempo change is followed when the analyser publishes it (about 3-4 s),
-    unless the comb is as plain as a synthetic one. D6's 2 s is held on the synthetic material it
-    is tested on, not shown on recorded music.
+  - On real records a real tempo change is followed when the analyser publishes it, unless the
+    comb is as plain as a synthetic one. Hard cut from Pixelland (75 s) to Exit the Premises:
+    - The analyser trusts 128 at +26.1 s (0 dB) and +16.4 s (-18 dB), and still says 115 at
+      confidence 1.0 for the first 5 s.
+    - The clock follows within 0.2 s of that, and holds 128 from then on. Until then it holds 115,
+      and at 0 dB it also follows the analyser's first read of the new record, 64 (half), for
+      about 11 s.
+    - Before #68 it reached 128 at +3.4 s but kept re-taking 160 and 190 to the end. The share of
+      frames near 128 after the cut: before 0.70 / 0.68, after 0.65 / 0.78 (0 / -18 dB).
+    - No rule was found to end the hold sooner. After the cut the comb's best never scores over
+      0.64, and the analyser is fully confident in the old tempo for 5 s. A lapse (held tempo
+      under 0.2 for 2 s at confidence 0) would fire only at about +11 s, back to the chattering
+      comb, so it was not added.
+  - D6's 2 s is held on the synthetic change it is tested on (+1.77 s at 0, -6 and -18 dB, the same
+    as before #68), not shown on recorded music.
   - Before the analyser first publishes (13.3 s on Exit the Premises), the comb chatters as
     before.
 

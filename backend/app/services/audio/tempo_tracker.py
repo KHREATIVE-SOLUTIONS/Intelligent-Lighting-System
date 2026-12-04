@@ -57,7 +57,8 @@ on all 132, and on 64 of 64 held-out tracks played through it as a stream.
 Pad-only and noise-only input publish no tempo at all.
 
 The published tempo is held (task #59; see `_update`). It is first published
-when two estimates agree on it, at about 4 s. It changes to an unrelated tempo
+when two estimates agree on it, at about 4 s, at the level most of them name
+(#68); for 4 s after that both windows agreeing on another level corrects it. It changes to an unrelated tempo
 (128 to 174) when the last `RECENT_S` alone names it for a second, with no hole
 in that window and the old pulse gone from it: about 3 s after the change, and
 the history before is dropped so no blend of the two is ever scored. Its 3:2
