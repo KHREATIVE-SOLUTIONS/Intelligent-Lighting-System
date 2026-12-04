@@ -32,13 +32,13 @@ names against it; the `version` field exists so either side can change it safely
 - **Nothing is answered.** Messages the client sends are taken or refused silently. The counts and the
   last refusal reason are in `GET /api/effects/showstate`. The socket stays open.
 
-## The message the Lighting app sends (version 1, minor 1)
+## The message the Lighting app sends (version 1, minor 2)
 
 ```json
 {
   "type": "showstate",
   "version": 1,
-  "version_minor": 1,
+  "version_minor": 2,
   "source": "lighting",
   "seq": 1234,
   "t": 812.4167,
@@ -48,7 +48,7 @@ names against it; the `version` field exists so either side can change it safely
   "following": false,
   "palette": {"keys": [[156, 97, 125], [156, 108, 97]], "name": "designed_verse", "turn": 0,
               "cap": 3, "crossfading": false, "source": "cap"},
-  "energy": {"tier": "mid", "tier_index": 1, "level": 0.6, "relative": 1.08},
+  "energy": {"tier": "mid", "tier_index": 1, "level": 0.42, "relative": 0.74},
   "section": "verse",
   "drop": false,
   "drop_anticipation": {"coming": true, "confidence": 0.62, "seconds_to_drop": 3.75},
@@ -63,7 +63,7 @@ names against it; the `version` field exists so either side can change it safely
 |---|---|---|
 | `type` | string | Always `"showstate"`. |
 | `version` | integer | The schema version, `1`. A change that breaks a reader raises it. |
-| `version_minor` | integer | #73: `1`. Counts added fields a version 1 reader may ignore. Absent before #73 (read as 0). |
+| `version_minor` | integer | `2`. Counts changes a version 1 reader survives: `1` (#73) added three fields, `2` (#75) made `energy.tier` the approved four tiers. Absent before #73 (read as 0). |
 | `source` | string | Always `"lighting"`. A message with this source is never followed, so an echo is harmless. |
 | `seq` | integer | Counts up by one per message sent, from 0 on each connection. |
 | `t` | seconds | The engine's clock: seconds since the engine started. Use it only for differences. |
@@ -75,6 +75,18 @@ names against it; the `version` field exists so either side can change it safely
 **Versioning.** `version` stays `1`: #73 only added fields, so a version 1 reader keeps working and the
 Lighting app still accepts only `version: 1` from the VJ app. A reader that wants the #73 fields checks
 `version_minor >= 1`.
+
+`version_minor` 2 (#75) adds no field. It marks that `energy.tier` is the approved show-state tier (see
+`energy` below):
+
+- `tier` can now be `"peak"` and `tier_index` can be `3`;
+- the tier is read from the published `level` on the approved lines, where minor 0 and 1 published the
+  dimmer's own three tiers (up at 0.45 and 0.70, down at 0.35 and 0.58, per bar, with the VJ's bias in
+  follow);
+- `tier` and `tier_index` are never null.
+
+A reader that sees `version_minor < 2` should not trust `tier` against the approved lines; it can read
+`level` and apply them itself.
 
 `palette.name` is `follow` for the VJ app's colours, `external` for a human VJ's (#73) and `manual` for the
 operator's palette (#73).
@@ -92,18 +104,41 @@ operator's palette (#73).
 
 ### `energy`
 
-`level` and `relative` are always the local reading, even when following. `tier` is the tier the show
-actually runs on, so in follow it has the VJ's bias in it.
-
-To keep the two apps from feeding each other, the VJ app should follow `level` (or its own analysis),
-not `tier`.
+`level`, `relative` and `tier` are always the local reading, even when following: nothing the VJ app
+sends moves them, so the two apps cannot feed each other.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `tier` | `"calm"` \| `"mid"` \| `"high"` \| null | The energy tier the show runs on: the mean energy of each whole bar, with hysteresis. It goes up at 0.45 and 0.70 and down at 0.35 and 0.58. In follow, this is the biased tier (see below). Null until the automatic look engine's first frame, and the last tier stays while the automatic look engine is off (the legacy renderer has no tiers). |
-| `tier_index` | 0 \| 1 \| 2 \| null | The same tier as a number. |
-| `level` | 0–1 | The local energy the tiers start from, unbiased. It is gain free (measured against the track, so the input gain does not move it) when the analyser publishes that, else the raw level. |
+| `tier` | `"calm"` \| `"mid"` \| `"high"` \| `"peak"` | #75: the approved show-state tier of `level` (the table below), and `peak` whenever `drop` is true. Never null. |
+| `tier_index` | 0 \| 1 \| 2 \| 3 | The same tier as a number. |
+| `level` | 0–1 | The local energy, unbiased. It is gain free (measured against the track, so the input gain does not move it) when the analyser publishes that, else the raw level. |
 | `relative` | number \| null | The analyser's level as an amplitude ratio to its reference level for the track (1.0 = the reference), unclipped. Null when the analyser publishes none (no reference yet, or no analyser). |
+
+#### The tiers (#75, approved for show-state v1)
+
+| `tier` | `tier_index` | `level` | Going down, left under |
+|---|---|---|---|
+| `calm` | 0 | under 0.30 | |
+| `mid` | 1 | 0.30 to under 0.55 | 0.27 |
+| `high` | 2 | 0.55 to under 0.80 | 0.52 |
+| `peak` | 3 | 0.80 and over, or any level while `drop` is true | 0.77 |
+
+- **Going up** the tier changes at its line: 0.30, 0.55, 0.80 (`TIER_LINES`).
+- **Going down** it is left only 0.03 under the line (`TIER_HYSTERESIS`), so a level sitting on a line
+  does not flicker the tier. A level of 0.53 is `high` if the tier was `high`, and `mid` if it was `mid`
+  or `calm`.
+- **A drop** is `peak` for as long as `drop` is true. The level's own tier is tracked underneath, so when
+  the drop ends the tier is the level's at once.
+- The tier follows `level` message by message. It is not averaged over a bar.
+- A big change crosses several tiers in one message.
+
+These are the published tiers only. The automatic dimmer and the look engine keep their own three tiers
+(`busking.EnergyTier`: the mean of each bar, up at 0.45 and 0.70, down at 0.35 and 0.58). Those are what
+follow biases (see "Lead and follow"), and they show as the governor's `energy_tier` in
+`GET /api/effects/group-dimmer/busking`, not here. So in
+follow the lights can run a tier up while the published `tier` stays the local one.
+
+Code: `showstate.classify_tier` and `showstate.ShowTier` (held by the engine as `showstate_tier`).
 
 ### Section and drop
 
@@ -144,7 +179,7 @@ Only the fields below are read; any others (its clock, its clip name) are allowe
 | `source` | A non-empty string of at most 64 characters, other than `"lighting"`. |
 | `palette.keys` | 1 to 8 colours, each `[r, g, b]` of numbers 0–255: the playing clip's key colours, most important first. |
 | `energy.level` | 0–1. |
-| `energy.tier` | `calm`, `mid` or `high`. With no `level`, the tier is taken at 0.20, 0.575 or 0.85. |
+| `energy.tier` | `calm`, `mid`, `high` or `peak` (#75 added `peak`). With no `level`, the tier is taken at 0.15, 0.425, 0.675 or 0.90 (`TIER_LEVELS`). With a `level`, the level is used. |
 
 A message must carry `palette.keys`, `energy`, or both. Anything else is refused whole, and the last good
 message stays in use:
@@ -182,11 +217,13 @@ source `follow_vj`; the energy bias applies when the energy source is `follow_so
     - The beams take the VJ's first colour.
     - A colour change point inside a section still only turns the palette.
     - The idle look keeps its own colour.
-  - **Energy.** The energy the tiers read moves half way (`FOLLOW_ENERGY_WEIGHT` 0.5) toward the VJ's
-    energy. The tier keeps its hysteresis and changes on bar lines, as before.
+  - **Energy.** The energy the lights' own tiers read (the dimmer's and the look engine's three, not
+    the published `energy.tier`) moves half way (`FOLLOW_ENERGY_WEIGHT` 0.5) toward the VJ's energy.
+    That tier keeps its hysteresis and changes on bar lines, as before.
     - Both tiered layers read it: the look engine's governor and restraint budget, and the automatic
       dimmer (D5).
-    - Not touched: the rig's levels, the drop detector, D11 hits and the published `energy.level`.
+    - Not touched: the rig's levels, the drop detector, D11 hits and the published `energy.level` and
+      `energy.tier`.
     - In silence there is no bias, so the VJ cannot bring the lights up when no music is playing.
   - **The beat clock stays local.** Nothing received moves the tempo, the phase, the beat count or the
     lock. There is no setting yet that hands the clock over.
@@ -204,7 +241,8 @@ python scripts/showstate_print.py 127.0.0.1 <port> --osc
 ```
 
 It sends every message to `127.0.0.1:9010` only (`--osc-port` changes the port) as OSC 1.0. The address
-is `/showstate`, with one string argument: the message's JSON, as above.
+is `/showstate`, with one string argument: the message's JSON, as above, so it carries the same
+`energy.tier` (#75) and `version_minor`.
 
 ## Limits
 
@@ -248,10 +286,23 @@ is `/showstate`, with one string argument: the message's JSON, as above.
     same clock fields, and the link's code writes none.
   - The two twin-run tests hold the wall clock still, which the beat clock otherwise mixes into stepped
     frames, so they compare exactly under any load.
+- `backend/tests/unit/test_showstate_tiers.py` (#75):
+  - **The classifier:** each line from a fresh start (0.29, 0.30, 0.54, 0.55, 0.79, 0.80); a drop is
+    peak at any level and the tier is the level's again when it ends; going down, each tier is left only
+    0.03 under its line; a level on a line changes the tier once; a big fall lands in one step; a bad
+    level is calm, never an error.
+  - **The message:** the tier of its own level; a drop is always peak on the whole #71 track, with at
+    most 20 tier changes; a tier before the first frame; `version_minor` 2.
+  - **The dimmer's tiers** are not the published ones, and publishing every frame changes nothing they
+    read. In follow the published tier stays local.
+  - **Follow input:** `peak` is taken at 0.90; each tier's level sits in its own band; a bad tier is
+    refused with every valid tier named.
+  - **OSC:** the relay's packet carries the same message and tier.
 - `backend/tests/integration/test_api_showstate.py`:
   - The role round-trips through the API and `palettes.json`; a 422 changes nothing.
-  - `GET /api/effects/showstate`.
+  - `GET /api/effects/showstate`, and (#75) its tier at each level and held going down.
   - The socket streams and takes a VJ message after three refused ones without closing.
+  - #75: the socket's tier is the approved one, it takes `peak` from the VJ and refuses `loud`.
 - `backend/tests/integration/test_authentication.py`: `/ws/showstate` closes with 1008 without a token,
   with a forged one, and with only a header.
 
@@ -274,7 +325,8 @@ is `/showstate`, with one string argument: the message's JSON, as above.
    ```
 
    - The lines say "following".
-   - The tier leans toward high at once.
+   - The lights' own tier leans toward high (the governor's `energy_tier` in `GET /api/effects/group-dimmer/busking`). The printed
+     tier is the published one, which stays the local level's (#75).
    - At the next section change or drop, the palette becomes green and orange.
    - `GET /api/effects/showstate` shows what was received.
 4. Set `{"role": "lead"}` to go back.

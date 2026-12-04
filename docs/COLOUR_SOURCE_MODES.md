@@ -172,8 +172,8 @@ the end.
     source (0.82)";
   - in follow_external, one line per adapter, e.g. "Spout off: SpoutGL Python binding not installed ·
     NDI off: … · Resolume OSC on (UDP 127.0.0.1:7001)".
-- **Show-state.** The #72 message carries `colour_source` and `energy_source`, and `version_minor` is 1
-  (see [SHOWSTATE_LINK.md](SHOWSTATE_LINK.md)).
+- **Show-state.** The #72 message carries `colour_source` and `energy_source`, and `version_minor` has been at
+  least 1 since (it is 2 since #75's energy tiers; see [SHOWSTATE_LINK.md](SHOWSTATE_LINK.md)).
 
 ## How to try it
 
