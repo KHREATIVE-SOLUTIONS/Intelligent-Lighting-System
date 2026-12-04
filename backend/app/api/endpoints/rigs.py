@@ -237,7 +237,7 @@ async def activate_rig(
     names each problem, and both the database and the stage stay on the rig
     they had.
     """
-    from app.services.rig.live_rig import install_patched_rig, live_rig_version, rig_problems
+    from app.services.rig.live_rig import install_patched_rig, live_rig_version, rig_focus_targets, rig_problems
     from app.services.rig.rig_loader import build_manager_from_rig, load_rig_for_engine
 
     rig = await load_rig_for_engine(db, rig_id)
@@ -272,7 +272,8 @@ async def activate_rig(
     if live:
         # No await between here and the return of the swap: the engine's frame
         # loop runs on this event loop, so the rig changes between two frames.
-        install_patched_rig(request.app, manager, rig_id=rig_id, name=rig_name)
+        install_patched_rig(request.app, manager, rig_id=rig_id, name=rig_name,
+                            focus_targets=rig_focus_targets(rig))
         logger.info("Rig '%s' (id=%s) is live: %d fixtures", rig_name, rig_id, len(manager.fixtures))
     else:
         logger.info("Rig '%s' (id=%s) marked active; nothing drivable in it yet", rig_name, rig_id)

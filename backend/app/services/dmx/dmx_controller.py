@@ -320,6 +320,42 @@ class DMXController:
         self.current_fps = 0.0
         if self.blackout_on_stop:
             self._send_final_blackout(sock)
+        else:
+            self._send_final_shutters_open(sock)
+
+    def _send_final_shutters_open(self, sock: Optional[socket.socket]) -> None:
+        """D8: do not leave a fixture strobing on its own shutter after the stop.
+
+        The last look is held on purpose (nodes keep the last frame they
+        got), and a steady dimmer in it is steady light. A shutter byte in
+        its strobe range is not: the fixture goes on flashing with no server
+        left to stop it. If the frame being left behind has one, the same
+        frame is sent once more with those bytes at their open value. A frame
+        with no strobing shutter is left exactly as it was.
+        """
+        if sock is None:
+            return
+        try:
+            stage = self.output_stage
+            stage.set_strobe_limit(None)
+            before = stage.guarded_frames
+            requested = {number: entry.data for number, entry in list(self.universes.items())}
+            staged = stage.process(requested, time.perf_counter())
+            if stage.guarded_frames == before:
+                return
+        except Exception:
+            logger.exception("Could not open the shutters on stop")
+            return
+        for attempt in range(self.FINAL_BLACKOUT_REPEATS):
+            for universe_num, frame in staged.items():
+                try:
+                    self._put_on_wire(sock, universe_num, frame)
+                except OSError as e:
+                    logger.warning("ArtNet shutters-open-on-stop failed for universe %s: %s",
+                                   universe_num, e)
+                    return
+            if attempt + 1 < self.FINAL_BLACKOUT_REPEATS:
+                time.sleep(1.0 / max(1, self.target_fps))
 
     def _transmit_frame(self, now: float, stop: Optional[threading.Event] = None) -> None:
         """Put every live universe through the output stage, then on the wire.
@@ -382,6 +418,11 @@ class DMXController:
         sock.sendto(packet, (self.target_ip, self.config.port))
 
     FINAL_BLACKOUT_REPEATS = 3
+
+    # The strobe test pattern: 0.1 s on, a flash every 0.35 s (2.9 a second),
+    # under the show's three-flashes-a-second limit with room for timer jitter.
+    STROBE_PATTERN_ON_S = 0.1
+    STROBE_PATTERN_PERIOD_S = 0.35
     RELEASE_FRAMES = 3
 
     def release_universe(self, universe: int) -> None:
@@ -915,12 +956,23 @@ class DMXController:
 
         It used to flash every channel at 10 Hz, inside the photosensitive range,
         bypassing the strobe cap the engine keeps for a venue crowd.
+
+        Each flash starts a whole period after the one before by
+        `time.perf_counter`, never by summed sleeps: asyncio wakes a sleep up
+        to one tick of its clock early (about 16 ms on Windows), and two early
+        sleeps a period let a fourth flash into a second.
         """
+        next_on = time.perf_counter()
         while True:
+            while True:
+                wait = next_on - time.perf_counter()
+                if wait <= 0.0:
+                    break
+                await asyncio.sleep(wait)
+            next_on = time.perf_counter() + self.STROBE_PATTERN_PERIOD_S
             self.universes[universe].data = [255] * 512
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(self.STROBE_PATTERN_ON_S)
             self.universes[universe].data = [0] * 512
-            await asyncio.sleep(0.24)
 
     async def _fade_pattern(self, universe: int):
         """Fade up/down pattern."""

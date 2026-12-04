@@ -199,6 +199,32 @@ def _repeatable_looks(monkeypatch):
     monkeypatch.setattr(live_library.LibraryChooser, "__init__", seeded_init)
 
 
+@pytest.fixture(autouse=True)
+def _private_strobe_safety(monkeypatch, tmp_path):
+    """Every test starts with strobes off, as a fresh install does (D8).
+
+    The app remembers the strobe switch in `strobe_safety.json` next to the
+    database, and every test shares one database folder. A test that boots
+    the app and switches strobes on would otherwise leave them on for every
+    later boot, silently turning "off by default" tests into "on". Loading
+    from the database folder reads and writes a folder of this test's own
+    instead; a test that loads from a folder it names keeps that folder.
+    """
+    from app.core.config import settings
+    from app.services.effects import strobe_safety
+
+    shared = Path(settings.data_dir).resolve()
+    private = tmp_path / "strobe-safety"
+    real_load = strobe_safety.StrobeSafety.load
+
+    def load(self, data_dir):
+        if Path(data_dir).resolve() == shared:
+            data_dir = private
+        return real_load(self, data_dir)
+
+    monkeypatch.setattr(strobe_safety.StrobeSafety, "load", load)
+
+
 @pytest.fixture(scope="session")
 async def test_engine():
     """Create test database engine."""

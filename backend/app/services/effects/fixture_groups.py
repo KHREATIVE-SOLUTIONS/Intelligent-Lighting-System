@@ -4,11 +4,12 @@ Manages fixture groups for applying effects (odd/even, left/right, etc.)
 """
 
 from enum import Enum
-from typing import List, Dict, Optional, Callable
+from typing import Any, List, Dict, Optional, Callable
 from dataclasses import dataclass, field
 import math
 
-from app.services.dmx.channel_ranges import ChannelRangeValues
+from app.services.dmx.channel_ranges import ChannelRangeValues, conventional_ranges
+from app.services.dmx.fixture_realism import IDENTITY_CURVES, normalise_curve
 from app.services.dmx.output_stage import (
     ROLE_COLOUR, ROLE_COLOUR_INVERTED, ROLE_FIXED, ROLE_INTENSITY, ROLE_INTENSITY_INVERTED,
 )
@@ -68,6 +69,23 @@ class Fixture:
     # and strobe. A channel missing from here is driven on fixed numbers.
     range_values: Dict[str, ChannelRangeValues] = field(default_factory=dict)
 
+    # D9, fixture realism, from the profile (`fixture_realism.resolve_realism`).
+    # The curve is applied in the output stage; the lamp's rise and fall are a
+    # model for the previs, which nothing in the output path reads. The
+    # defaults are an LED's and change no byte. `profile_id` is the library
+    # row, so a profile edit reaches the fixtures built from it.
+    dimmer_curve: str = "linear"
+    lamp_type: str = "led"
+    rise_ms: float = 0.0
+    fall_ms: float = 0.0
+    profile_id: Optional[int] = None
+
+    # D12c: the profile's gobo wheel slot table (fixture_library.gobo_wheel.
+    # GoboWheelTable), or None: the gobo palettes use their generic values.
+    # With a table, a repeated gobo or prism channel (a second wheel or a prism
+    # rotation typed alike) is held at its home rather than mirroring wheel 1.
+    gobo_table: Optional[Any] = None
+
     # Current state
     pan: float = 0.0
     tilt: float = 0.0
@@ -77,6 +95,10 @@ class Fixture:
     blue: float = 0.0
     white: float = 0.0
     strobe: float = 0.0
+    # D8: the fixture's own strobe as a rate in Hz, 0 for none. Set by the
+    # engine's one strobe path (already clamped), cleared on every frame, and
+    # mapped onto the shutter or strobe channel by `_render_fixture`.
+    strobe_hz: float = 0.0
     amber: float = 0.0
     uv: float = 0.0
     lime: float = 0.0
@@ -214,6 +236,53 @@ def profile_range_values(fixture, channel_name: str) -> Optional[ChannelRangeVal
     return values if isinstance(values, ChannelRangeValues) else None
 
 
+STROBE_CHANNELS = ('shutter', 'strobe')
+
+
+def strobe_ranges(fixture, channel_name: str) -> Optional[ChannelRangeValues]:
+    """A shutter or strobe channel's bytes for D8: the profile's ranges, or
+    the conventional reading of a channel whose profile carries none."""
+    base = canonical_channel_name(channel_name)
+    if base not in STROBE_CHANNELS:
+        return None
+    return profile_range_values(fixture, channel_name) or conventional_ranges(base)
+
+
+def strobe_drive_channel(fixture, hz) -> Optional[str]:
+    """The channel a strobe at `hz` is driven on: the fixture's shutter if its
+    plain strobe range can run at that rate, else its strobe channel if that
+    can. None: neither can (no such channel, no plain strobe range, or a rate
+    below the range's slowest), and the strobe falls back to the dimmer."""
+    channels = getattr(fixture, 'channels', None) or {}
+    for name in STROBE_CHANNELS:
+        if name not in channels:
+            continue
+        ranges = strobe_ranges(fixture, name)
+        if ranges is not None and ranges.strobe_byte_for_hz(hz) is not None:
+            return name
+    return None
+
+
+def fixture_shutter_guards(fixture) -> Dict[int, ChannelRangeValues]:
+    """D8: the fixture's shutter and strobe slots (0-based), each with what
+    reads its bytes, for the output stage's shutter guard."""
+    base = int(getattr(fixture, 'dmx_address', 0) or 0) - 1
+    if not 0 <= base < 512:
+        return {}
+    guards: Dict[int, ChannelRangeValues] = {}
+    for name, offset in (getattr(fixture, 'channels', None) or {}).items():
+        ranges = strobe_ranges(fixture, name)
+        if ranges is None:
+            continue
+        try:
+            slot = base + int(offset)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= slot < 512:
+            guards[slot] = ranges
+    return guards
+
+
 def _render_fixture(fixture: Fixture, master: float = 1.0) -> Dict[str, int]:
     """Map a fixture's state onto the channel types its profile declares.
 
@@ -295,6 +364,13 @@ def _render_fixture(fixture: Fixture, master: float = 1.0) -> Dict[str, int]:
                 values['tilt'] = int(round(tilt_norm * 255.0))
 
     strobe = max(0.0, min(1.0, _level(fixture.strobe)))
+    # D8: a strobe asked for in Hz goes on one channel, at the byte its
+    # profile gives for that rate; the fixture's other shutter and strobe
+    # channels rest open. A rate nothing here can run is no strobe at all.
+    strobe_hz = max(0.0, _level(getattr(fixture, 'strobe_hz', 0.0)))
+    hz_channel = strobe_drive_channel(fixture, strobe_hz) if strobe_hz > 0.0 else None
+    if strobe_hz > 0.0:
+        strobe = 0.0
     # Which byte opens a shutter, and which rest a strobe channel, is the
     # profile's to say. 255 and 0 are only what is sent when it says nothing:
     # plenty of pars name 0 on their strobe channel "closed".
@@ -311,6 +387,8 @@ def _render_fixture(fixture: Fixture, master: float = 1.0) -> Dict[str, int]:
         else:
             # A dedicated strobe channel rates the flash; 0 is "no strobe", not "closed".
             values['strobe'] = _to_byte(strobe)
+    if hz_channel is not None:
+        values[hz_channel] = strobe_ranges(fixture, hz_channel).strobe_byte_for_hz(strobe_hz)
 
     at_home = set()
     for name in LEVEL_CHANNELS + PASSIVE_CHANNELS:
@@ -334,10 +412,20 @@ def _render_fixture(fixture: Fixture, master: float = 1.0) -> Dict[str, int]:
             # A repeat with ranges of its own answers in its own bytes: two
             # strobe channels on one fixture need not share a layout.
             own_range = profile_range_values(fixture, name)
-            if own_range is not None and base in ('shutter', 'strobe'):
+            if base == hz_channel:
+                # The repeat strobes with the channel it repeats, in its own bytes.
+                repeat = strobe_ranges(fixture, name)
+                own_byte = repeat.strobe_byte_for_hz(strobe_hz)
+                values[name] = own_byte if own_byte is not None else repeat.open_byte()
+            elif own_range is not None and base in ('shutter', 'strobe'):
                 values[name] = own_range.strobe_byte(strobe)
             elif own_range is not None and base == 'dimmer':
                 values[name] = own_range.dimmer_byte(dimmer)
+            elif base in ('gobo', 'prism') and getattr(fixture, 'gobo_table', None) is not None:
+                # D12c: wheel 1's slot byte means nothing on a second wheel or a
+                # prism rotation typed alike; mirrored, it could shake or spin
+                # them. A fixture without a table mirrors as it always did.
+                values[name] = home(name)
             else:
                 values[name] = home(name) if base in at_home else values[base]
 
@@ -425,6 +513,44 @@ def fixture_light_roles(fixture: Fixture) -> Dict[int, str]:
             role = ROLE_INTENSITY
         roles[slot] = role
     return roles
+
+
+def fixture_dimmer_curve(fixture: Fixture) -> Optional[Dict[str, object]]:
+    """D9: the fixture's dimmer curve as the output stage needs it, or None.
+
+    A fixture with a dimmer channel is curved on that channel (and on every
+    repeat of it, "dimmer_2" on a multi-cell bar), byte by byte. One without
+    a dimmer is dimmed through its colours (the virtual dimmer of
+    `_render_fixture`), so the same curve is put on its additive colour slots
+    together, on the brightest of them, keeping the hue. Subtractive flags
+    and everything that is not light are never curved. None for a linear or
+    raw curve, which leave every byte as it is.
+    """
+    curve = normalise_curve(getattr(fixture, 'dimmer_curve', None))
+    if curve is None or curve in IDENTITY_CURVES:
+        return None
+    base = int(getattr(fixture, 'dmx_address', 0) or 0) - 1
+    if not 0 <= base < 512:
+        return None
+    dimmers: List[int] = []
+    colours: List[int] = []
+    for name, offset in fixture.channels.items():
+        try:
+            slot = base + int(offset)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= slot < 512:
+            continue
+        kind = canonical_channel_name(name)
+        if kind == 'dimmer':
+            dimmers.append(slot)
+        elif kind in COLOR_CHANNELS:
+            colours.append(slot)
+    if dimmers:
+        return {"curve": curve, "dimmers": dimmers, "virtual": []}
+    if colours:
+        return {"curve": curve, "dimmers": [], "virtual": colours}
+    return None
 
 
 class FixtureGroupManager:
@@ -632,6 +758,24 @@ class FixtureGroupManager:
             slots = fixture_strobe_slots(fixture)
             if slots:
                 patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), []).extend(slots)
+        return patch
+
+    def shutter_guard_patch(self) -> Dict[int, Dict[int, ChannelRangeValues]]:
+        """D8: per universe, every shutter and strobe slot with what reads its bytes."""
+        patch: Dict[int, Dict[int, ChannelRangeValues]] = {}
+        for fixture in self.fixtures.values():
+            guards = fixture_shutter_guards(fixture)
+            if guards:
+                patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), {}).update(guards)
+        return patch
+
+    def dimmer_curve_patch(self) -> Dict[int, List[Dict[str, object]]]:
+        """D9: per universe, each fixture's dimmer curve, for the output stage."""
+        patch: Dict[int, List[Dict[str, object]]] = {}
+        for fixture in self.fixtures.values():
+            curve = fixture_dimmer_curve(fixture)
+            if curve:
+                patch.setdefault(int(getattr(fixture, 'universe', 0) or 0), []).append(curve)
         return patch
 
     def get_dmx_frames(self, master: float = 1.0) -> Dict[int, List[int]]:

@@ -1246,6 +1246,9 @@ class AccentGovernor:
             or policy in ACCENT_OFF_POLICIES
             or bool(getattr(config, "camera_mode", False))
             or venue in ACCENT_OFF_VENUES
+            # D12: the stage/camera venue style. No accent, and no build ramp or
+            # pre-accent dip on the audience cap (the key light would follow it down).
+            or str(getattr(config, "venue_style", "club") or "club").strip().lower() == "stage"
         )
 
         if off:
@@ -1449,9 +1452,16 @@ def _accent_inputs(engine) -> Tuple[float, float, float, str]:
         manager = getattr(engine, "section_manager", None)
         current = getattr(manager, "current_section", None)
         section = str(getattr(current, "value", current) or "")
+    # Backlog #61: the level as a full-scale feed would give it, so the floor
+    # (ACCENT_ENERGY_FLOOR) and the warm-up do not move with the input gain.
+    level = getattr(engine, "gain_free_level", None)
+    if callable(level):
+        energy = float(level())
+    else:
+        energy = float(getattr(features, "energy", 0.0) or 0.0)
     return (
         float(getattr(engine, "time", 0.0) or 0.0),
-        float(getattr(features, "energy", 0.0) or 0.0),
+        energy,
         float(getattr(features, "bass", 0.0) or 0.0),
         section,
     )

@@ -6,8 +6,8 @@ Controls the intelligent lighting effects system.
 import copy
 
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional, List, Dict, Any, Union
 from enum import Enum
 
 from ...services.effects import (
@@ -24,6 +24,11 @@ from ...services.lighting.movement_patterns import ProMovementPattern, PRO_MOVEM
 from ...services.lighting.pro_effects import ProStrobeMode
 from ...services.lighting.key_lighting import PerformerZone, KeyLightConfig
 from ...schemas.lighting_look import LightingLookSpec
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...db.database import get_db
+from ...models.rig import Rig
+from ...services.effects import dimmer_mix, group_dimmer, strobe_safety
+from ...services.effects.selection_order import ORDER_MODES, apply_stored_order, group_selection
 from ...services.lighting.look_spec import build_lighting_look_spec
 
 router = APIRouter(prefix="/effects", tags=["effects"])
@@ -435,6 +440,430 @@ async def set_beat_pattern(pattern_name: str):
 
     engine.set_beat_pattern(pattern_name)
     return {"status": "ok", "pattern": pattern_name}
+
+
+# === Group dimmer effects (D1 beat bump; docs/DIMMER_EFFECTS.md) ===
+
+class GroupDimmerStart(BaseModel):
+    """Start, or reconfigure, a dimmer effect on one group."""
+    group: str = Field(..., min_length=1, max_length=100)
+    # The fixtures in the order the operator selected them. Omitted: the
+    # group's stored order.
+    fixture_ids: Optional[List[str]] = None
+    effect: str = "beat_bump"
+    decay_ms: float = Field(group_dimmer.DECAY_MS_DEFAULT, ge=group_dimmer.DECAY_MS_MIN, le=group_dimmer.DECAY_MS_MAX)
+    downbeat_only: bool = False
+    order_mode: str = "selection"
+    seed: int = 0
+    floor: float = Field(0.0, ge=0.0, le=1.0)
+    level: float = Field(1.0, ge=0.0, le=1.0)
+    beat_source: str = "auto"
+    # odd_even effect only: odd_even, left_right or inside_outside.
+    split: str = "odd_even"
+    # chase only (D3): forward, reverse, bounce, centre_out or random.
+    direction: str = "forward"
+    speed_beats: float = 1.0  # beats per step: 0.25, 0.5, 1, 2 or 4
+    width: int = Field(1, ge=1, le=64)
+    fade: float = Field(0.0, ge=0.0, le=1.0)
+    blocks: int = Field(1, ge=1, le=64)
+    wings: int = Field(1, ge=1, le=16)
+    phase_deg: float = Field(0.0, ge=0.0, le=360.0)
+    # wave only (D4): sine, saw, ramp, square or pulse; direction is forward,
+    # reverse or bounce; blocks and wings as for the chase.
+    shape: str = "sine"
+    cycle_beats: float = 1.0  # beats per cycle: 0.25, 0.5, 1, 2, 4 or 8
+    spread_deg: float = Field(360.0, ge=0.0, le=3600.0)  # 360 rolls the wave once across the selection
+    duty: float = Field(0.25, ge=0.05, le=0.95)  # pulse only
+    groups: int = Field(0, ge=0, le=64)  # repeat the spread every N slots; 0 is off
+    # The chase's and the wave's high and low, MA style. Given, they replace level and floor.
+    high: Optional[float] = Field(None, ge=0.0, le=1.0)
+    low: Optional[float] = Field(None, ge=0.0, le=1.0)
+    # D6, chase and wave: restart the step or cycle on each "bar" or "phrase"
+    # (4 bars) line, or "none". Omitted: phrase.
+    reset: Optional[str] = None
+    # D10, chase and wave: take the order, phase and speed from the heads'
+    # running pan/tilt wave; `link_laps` laps of the effect per movement cycle.
+    link: bool = False
+    link_laps: int = 1
+    # Keep a given selection as the group's order, on the live rig as well.
+    save_order: bool = True
+
+
+class MoveLinkSettings(BaseModel):
+    """D10: move in black and the movement link. Any field may be left out."""
+    model_config = ConfigDict(extra="forbid")
+    mib_enabled: Optional[bool] = None
+    max_wait_beats: Optional[float] = Field(None, ge=0.25, le=16.0)
+    link_enabled: Optional[bool] = None
+
+
+class GroupDimmerStop(BaseModel):
+    group: Optional[str] = None  # omitted: stop every group
+
+
+class GroupDimmerAuto(BaseModel):
+    """D5: whether the show picks the group dimmer effects itself during playback."""
+    enabled: bool
+
+
+class DimmerLayerSetting(BaseModel):
+    """D7: one mixed layer's combine mode and playback level."""
+    mode: Optional[str] = None  # "htp" or "ltp"
+    level: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class GroupDimmerMix(BaseModel):
+    """D7: layer modes and playback levels, and group levels. Levels glide; none is a hit."""
+    layers: Dict[str, DimmerLayerSetting] = Field(default_factory=dict)  # "auto", "operator"
+    groups: Dict[str, float] = Field(default_factory=dict)  # group name -> level 0-1
+    reset: bool = False  # back to LTP and full levels first
+
+
+class SmartHitsSettings(BaseModel):
+    """D11: the smart automatic hits. Any field may be left out; none is a hit."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: Optional[bool] = None
+    sensitivity: Optional[float] = Field(None, ge=0.0, le=1.0)
+    # The accent fixtures in selection order; an empty list goes back to the
+    # rig's default (the room's washes and pars).
+    accent_fixture_ids: Optional[List[str]] = None
+
+
+def _engine_for(request: Request) -> EffectsEngine:
+    return getattr(request.app.state, "effects_engine", None) or get_effects_engine()
+
+
+async def _save_group_order(request: Request, db: AsyncSession, group: str, order: List[str]) -> Optional[int]:
+    """Store a group's order on the live rig (rigs.group_orders). Returns the rig id, or None."""
+    live_rig = getattr(request.app.state, "live_rig", None) or {}
+    rig_id = live_rig.get("id")
+    if rig_id is None or live_rig.get("demo"):
+        return None
+    rig = await db.get(Rig, int(rig_id))
+    if rig is None:
+        return None
+    orders = dict(rig.group_orders or {})
+    orders[group] = list(order)
+    rig.group_orders = orders  # a new dict, so the JSON column is seen as changed
+    await db.commit()
+    return rig.id
+
+
+@router.get("/group-dimmer")
+async def group_dimmer_status(request: Request):
+    """The running group dimmer effects, each with its fixture order, and the tap tempo."""
+    engine = _engine_for(request)
+    status = engine.group_dimmers.status()
+    status["order_modes"] = list(ORDER_MODES)
+    status["groups"] = {
+        name: list(group.fixture_ids) for name, group in engine.fixtures.groups.items() if group.fixture_ids
+    }
+    status["auto"] = _auto_status(engine)
+    status["mix"] = engine.dimmer_mix_status()
+    status["move_link"] = engine.move_link_status()
+    status["hits"] = engine.smart_hits_status()
+    status["busking"] = engine.busking_status()
+    return status
+
+
+@router.get("/group-dimmer/hits")
+async def group_dimmer_hits_status(request: Request):
+    """D11, read only: on, the sensitivity, the last hit (type, time), the next
+    anticipated drop, the build being watched, and what was debounced or skipped."""
+    return _engine_for(request).smart_hits_status()
+
+
+@router.post("/group-dimmer/hits")
+async def group_dimmer_hits_set(body: SmartHitsSettings, request: Request):
+    """D11: switch the smart hits on or off, set their sensitivity (0-1), and the
+    accent fixtures in selection order. Settings only: nothing here fires a hit."""
+    if body.enabled is None and body.sensitivity is None and body.accent_fixture_ids is None:
+        raise HTTPException(422, "Give enabled, sensitivity, accent_fixture_ids or any of them")
+    engine = _engine_for(request)
+    ids = body.accent_fixture_ids
+    try:
+        status = engine.set_smart_hits(
+            enabled=body.enabled, sensitivity=body.sensitivity,
+            accent_fixture_ids=ids if ids else None, clear_accents=ids is not None and not ids)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
+
+
+def _auto_status(engine: EffectsEngine) -> dict:
+    return engine.auto_dimmer.status(bool(getattr(engine.config, "auto_dimmer_effects", True)))
+
+
+@router.get("/group-dimmer/auto")
+async def group_dimmer_auto_status(request: Request):
+    """D5, read only: the automatic dimmer effect, its rate, group and order, and why it was chosen."""
+    return _auto_status(_engine_for(request))
+
+
+@router.post("/group-dimmer/auto")
+async def group_dimmer_auto_set(body: GroupDimmerAuto, request: Request):
+    """Switch D5 on or off. Off, the look's own intensity runs; operator-started effects are untouched."""
+    engine = _engine_for(request)
+    engine.config.auto_dimmer_effects = bool(body.enabled)
+    if not body.enabled:
+        engine.auto_dimmer.release()
+    return {"status": "ok", **_auto_status(engine)}
+
+
+@router.get("/group-dimmer/mix")
+async def group_dimmer_mix_status(request: Request):
+    """D7, read only: the layer order (look, auto, operator, safety), each layer's
+    HTP/LTP and level, each group's level, and the grand master after them."""
+    return _engine_for(request).dimmer_mix_status()
+
+
+@router.post("/group-dimmer/mix")
+async def group_dimmer_mix_set(body: GroupDimmerMix, request: Request):
+    """D7: set layer modes and playback levels, and group levels.
+
+    A level glides to its new value (full travel in 2 s), so a change is never
+    a flash. A group that is not running takes its level at once.
+    """
+    engine = _engine_for(request)
+    mixer = engine.dimmer_mix
+    running = set(engine.group_dimmers.running_groups())
+    if body.reset:
+        mixer.reset(running)
+    try:
+        for layer, setting in body.layers.items():
+            if layer not in dimmer_mix.MIXED_LAYERS:
+                raise ValueError(f"layer must be one of {', '.join(dimmer_mix.MIXED_LAYERS)}; "
+                                 "the look is the base and the safety stop always wins")
+            if setting.mode is not None:
+                mixer.set_mode(layer, setting.mode)
+            if setting.level is not None:
+                mixer.set_layer_level(layer, setting.level)
+        for group, level in body.groups.items():
+            name = str(group).strip()
+            if not name:
+                raise ValueError("group name must not be empty")
+            mixer.set_group_level(name, level, snap=name not in running)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "ok", **engine.dimmer_mix_status()}
+
+
+@router.post("/group-dimmer/start")
+async def group_dimmer_start(body: GroupDimmerStart, request: Request, db: AsyncSession = Depends(get_db)):
+    """Run a dimmer effect on a group. Starting a running group reconfigures it."""
+    engine = _engine_for(request)
+    manager = engine.fixtures
+    name = body.group.strip()
+    known = manager.fixtures
+
+    if body.fixture_ids:
+        selection = [fid for fid in dict.fromkeys(str(f) for f in body.fixture_ids) if fid in known]
+        missing = [str(f) for f in body.fixture_ids if str(f) not in known]
+        if missing:
+            raise HTTPException(400, f"Not in the live rig: {', '.join(missing[:10])}")
+    else:
+        selection = [fid for fid in group_selection(manager, name) if fid in known]
+    if not selection:
+        raise HTTPException(404, f"Group {name!r} has no fixtures in the live rig")
+
+    settings = group_dimmer.BumpSettings(
+        effect=body.effect, decay_ms=body.decay_ms, downbeat_only=body.downbeat_only,
+        order_mode=body.order_mode, seed=body.seed,
+        floor=body.floor if body.low is None else body.low,
+        level=body.level if body.high is None else body.high,
+        beat_source=body.beat_source, split=body.split,
+        direction=body.direction, speed_beats=body.speed_beats, width=body.width, fade=body.fade,
+        blocks=body.blocks, wings=body.wings, phase_deg=body.phase_deg,
+        shape=body.shape, cycle_beats=body.cycle_beats, spread_deg=body.spread_deg, duty=body.duty,
+        groups=body.groups, reset=body.reset, link=body.link, link_laps=body.link_laps,
+    )
+    try:
+        bump = engine.group_dimmers.start(name, selection, settings, positions=known)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    saved_rig = None
+    if body.fixture_ids and body.save_order:
+        # The selection is the group's order from now on. The engine's own
+        # automatic groups (all, odd, left...) are rebuilt from positions and
+        # keep theirs; the effect still runs in the selection's order.
+        group = manager.get_group(name)
+        auto = name in manager._auto_group_keys()
+        if group is None:
+            manager.create_custom_group(name, list(selection))
+        elif not auto:
+            group.fixture_ids = apply_stored_order(group.fixture_ids, selection)
+        if not auto:
+            saved_rig = await _save_group_order(request, db, name, selection)
+
+    return {
+        "status": "ok",
+        "group": name,
+        "order": [str(fid) for fid in bump.order],
+        "order_saved_to_rig": saved_rig,
+        **engine.group_dimmers.status(),
+    }
+
+
+@router.post("/group-dimmer/stop")
+async def group_dimmer_stop(request: Request, body: Optional[GroupDimmerStop] = None):
+    """Stop one group's dimmer effect, or all of them. The look takes those fixtures back."""
+    engine = _engine_for(request)
+    stopped = engine.group_dimmers.stop(body.group if body else None)
+    return {"status": "ok", "stopped": stopped, **engine.group_dimmers.status()}
+
+
+@router.get("/group-dimmer/move-link")
+async def group_dimmer_move_link_status(request: Request):
+    """D10, read only: move in black (on, the wait in beats, heads waiting in
+    black) and the movement a linked chase or wave follows."""
+    return _engine_for(request).move_link_status()
+
+
+@router.post("/group-dimmer/move-link")
+async def group_dimmer_move_link_set(body: MoveLinkSettings, request: Request):
+    """D10: switch move in black and the movement link, and set the longest wait in beats (0.25-16)."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_move_link(mib_enabled=body.mib_enabled, max_wait_beats=body.max_wait_beats,
+                                      link_enabled=body.link_enabled)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
+
+
+@router.get("/group-dimmer/busking")
+async def group_dimmer_busking_status(request: Request):
+    """D12, read only: the change governor (last change, hold, energy tier,
+    recalled section looks), the venue style and the restraint budget."""
+    return _engine_for(request).busking_status()
+
+
+class VenueStyleSettings(BaseModel):
+    """D12: club (the default) or stage. "camera" is accepted as stage."""
+    model_config = ConfigDict(extra="forbid")
+    style: str = Field(..., description="club | stage")
+
+
+@router.get("/venue-style")
+async def venue_style_status(request: Request):
+    """D12, read only: the venue style and what it allows (full black, blackouts,
+    shutter FX, the stage fade and key-light floor)."""
+    return _engine_for(request).venue_style.status()
+
+
+@router.post("/venue-style")
+async def venue_style_set(body: VenueStyleSettings, request: Request):
+    """D12: set the venue style. Club allows full black, blackouts before a drop and
+    strobes (if D8 allows them). Stage/camera fades every dimmer, blocks strobes and
+    shutter FX and the show's own blackouts, and keeps a key-light floor. Remembered
+    across restarts. A setting only: nothing fires."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_venue_style(body.style)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status["venue"], "busking": status}
+
+
+class PaletteSettingsBody(BaseModel):
+    """D12b: which palette libraries the automatic show recalls. Each is optional;
+    one bad value and nothing changes."""
+    model_config = ConfigDict(extra="forbid")
+    colour: Optional[str] = Field(None, description="designed (default) | library")
+    gobo: Optional[str] = Field(None, description="off (default) | auto")
+    position: Optional[str] = Field(None, description="looks (default) | focus")
+    # #71: how many key colours the rig shows at once. 2 and 3 may come as numbers.
+    cap: Optional[Union[int, str]] = Field(None, description="2 | 3 (default) | off")
+    # #72: lead (default) or follow the VJ app's show-state on /ws/showstate.
+    role: Optional[str] = Field(None, description="lead (default) | follow")
+
+
+@router.get("/showstate")
+async def showstate_status(request: Request):
+    """#72, read only: the show-state message as /ws/showstate publishes it now, and
+    the link's own status (role, following, what the VJ app last sent, refusals).
+    docs/SHOWSTATE_LINK.md."""
+    engine = _engine_for(request)
+    return {"message": engine.showstate_message(), "link": engine.showstate_status()}
+
+
+@router.get("/palettes")
+async def palettes_status(request: Request):
+    """D12b, read only: the palette settings and what each library shows now
+    (the colour scheme and its turn, the gobo/beam palette and the heads waiting
+    for black to change gobo, the position palette)."""
+    return _engine_for(request).palettes_status()
+
+
+@router.post("/palettes")
+async def palettes_set(body: PaletteSettingsBody, request: Request):
+    """D12b: choose the palette libraries. Remembered across restarts. A setting
+    only: nothing fires, and the choice lands at the next change point."""
+    engine = _engine_for(request)
+    try:
+        status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position,
+                                     cap=body.cap, role=body.role)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"status": "ok", **status}
+
+
+@router.post("/group-dimmer/tap")
+async def group_dimmer_tap(request: Request):
+    """One tap of tap tempo. Used by the bump when no audio is arriving."""
+    engine = _engine_for(request)
+    bpm = engine.group_dimmers.tap(float(engine.time))
+    return {"status": "ok", "tap_bpm": round(bpm, 2) if bpm else None}
+
+
+# === Strobe and flash safety (D8; docs/DIMMER_EFFECTS.md) ===
+
+class StrobeSafetySettings(BaseModel):
+    """D8: the strobe switch and the rate cap. Either may be left out."""
+    enabled: Optional[bool] = None
+    cap_hz: Optional[float] = Field(
+        None, ge=strobe_safety.MIN_CAP_HZ, le=strobe_safety.HARD_MAX_HZ,
+        description="The fastest any strobe may be asked to run, in Hz")
+
+
+@router.get("/strobe-safety")
+async def strobe_safety_status(request: Request):
+    """D8, read only: whether strobes are switched on (off by default), the cap,
+    every limit under it and the lowest of them, and what is strobing now."""
+    return _engine_for(request).strobe_safety_status()
+
+
+@router.post("/strobe-safety")
+async def strobe_safety_set(body: StrobeSafetySettings, request: Request):
+    """Switch strobes on or off, and set the rate cap.
+
+    Off (the default), nothing strobes: not on a shutter, not on a dimmer.
+    On, a strobe still needs the venue's safety profile to allow it, and its
+    rate is the lowest of the cap, the hard maximum, half the output tick and
+    the venue's flash cap. The setting is remembered across restarts.
+    """
+    if body.enabled is None and body.cap_hz is None:
+        raise HTTPException(400, "Give enabled, cap_hz or both")
+    engine = _engine_for(request)
+    try:
+        status = engine.set_strobe_safety(enabled=body.enabled, cap_hz=body.cap_hz)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"status": "ok", **status}
+
+
+@router.post("/stop-all")
+async def stop_all_fx(request: Request):
+    """Stop All FX. A safety control, not a blackout.
+
+    Stops every group dimmer effect (D1-D7) and the automatic dimmer layer
+    (D5, switched off), stops every strobe, opens every shutter and switches
+    strobes off, and leaves the base look on the rig. Blackout and the grand
+    master are not touched.
+    """
+    engine = _engine_for(request)
+    return {"status": "ok", **engine.stop_all_fx()}
 
 
 # === Strobe Control ===

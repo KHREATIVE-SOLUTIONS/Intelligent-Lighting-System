@@ -11,7 +11,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 
-def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
+def engine_energy(raw_energy: Any, raw_scale: float = 2.0, clip: bool = True) -> float:
     """Overall energy the effects engine renders from.
 
     Deliberately the raw, uncompressed level rather than the analyser's
@@ -31,6 +31,12 @@ def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
     measures every feature against its own running centre, not from normalising
     the input. `programme_level` carries the normalised value alongside.
 
+    `clip=False` (backlog #64) leaves the top open: the section detector's
+    input. A full-level feed puts a loud master's drop over 1.0 (the club arc
+    at 0 dB: 23% of its drop), and a clipped drop is a narrower drop to a
+    detector that measures against its own running spread, so 0 dB called a
+    build where every quieter gain still read the verse.
+
     Called on every audio chunk, so it never raises: anything unusable is zero.
     """
     try:
@@ -39,7 +45,7 @@ def engine_energy(raw_energy: Any, raw_scale: float = 2.0) -> float:
         return 0.0
     if not math.isfinite(value):
         return 0.0
-    return min(1.0, max(0.0, value))
+    return min(1.0, max(0.0, value)) if clip else max(0.0, value)
 
 
 def programme_level(normalized: Any) -> Optional[float]:
@@ -119,6 +125,20 @@ class FrequencyResponse(BaseModel):
     # value rather than replacing it: the UI and the training recorder read
     # rms_energy and must keep seeing the raw number.
     normalized_energy: float = Field(0.0, ge=0, le=1)
+    # Backlog #61: the energy the show's tiers read, measured against the track
+    # itself (services/audio/energy_reference.py), and the reference it is
+    # measured against. Read only: for the meter.
+    tier_energy: float = Field(0.0, ge=0, le=1)
+    energy_reference_db: Optional[float] = None
+
+
+def tier_energy(value: Any) -> Optional[float]:
+    """The analyser's gain-free show energy (backlog #61), or None if absent.
+
+    None means "this source has no reference", and the engine then reads its
+    raw energy as before. Called on every audio chunk, so it never raises.
+    """
+    return programme_level(value)
 
 
 class AudioAnalysisResponse(BaseModel):

@@ -104,6 +104,19 @@ class Fixture(Base):
     has_color_wheel = Column(Boolean, default=False)
     color_temp_range = Column(JSON, nullable=True)  # [min_k, max_k]
 
+    # D9, fixture realism (services/dmx/fixture_realism.py). Each is optional:
+    # unset takes the default for the lamp, and the lamp, unset, is inferred.
+    dimmer_curve = Column(String(20), nullable=True)  # none, linear, square, inverse_square, s_curve
+    lamp_type = Column(String(20), nullable=True)  # led, tungsten, discharge
+    rise_ms = Column(Float, nullable=True)  # dark to full, milliseconds
+    fall_ms = Column(Float, nullable=True)  # full to dark
+
+    # D12c, the gobo wheel slot table (services/fixture_library/gobo_wheel.py):
+    # open, each static slot (index, DMX range, meaning tag), shake and scroll
+    # ranges, and the prism's in/out. None: read from the gobo channel's named
+    # value ranges, or no table at all (the palettes' generic values).
+    gobo_wheel = Column(JSON, nullable=True)
+
     # Thumbnail/preview
     thumbnail_url = Column(String(500), nullable=True)
     model_3d_url = Column(String(500), nullable=True)

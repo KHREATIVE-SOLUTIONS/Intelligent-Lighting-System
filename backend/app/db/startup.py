@@ -187,6 +187,7 @@ def _seed_fixture_library() -> Tuple[int, int, List[str]]:
                 # driving that fixture's shutter on fixed numbers.
                 try:
                     backfilled += _backfill_value_ranges(session, data, source_id)
+                    backfilled += _backfill_gobo_wheel(session, data, source_id)
                     session.commit()
                 except Exception as e:
                     session.rollback()
@@ -270,6 +271,26 @@ def _backfill_value_ranges(session: Session, data: Dict[str, Any], source_id: st
     return filled
 
 
+def _backfill_gobo_wheel(session: Session, data: Dict[str, Any], source_id: str) -> int:
+    """D12c: give an already-seeded bundled fixture the gobo wheel table its
+    definition now carries. Only fills a profile that has none, so a table
+    someone entered or imported is theirs. Returns the number filled."""
+    table = data.get("gobo_wheel")
+    if not table:
+        return 0
+    filled = 0
+    for fixture in (
+        session.query(Fixture)
+        .filter(Fixture.source_id == source_id, Fixture.is_bundled.is_(True))
+        .all()
+    ):
+        if fixture.gobo_wheel:
+            continue
+        fixture.gobo_wheel = table
+        filled += 1
+    return filled
+
+
 def _insert_fixture(session: Session, data: Dict[str, Any], source_id: str) -> None:
     """Create a fixture with its modes and channels from a bundled definition."""
     fixture = Fixture(
@@ -291,6 +312,8 @@ def _insert_fixture(session: Session, data: Dict[str, Any], source_id: str) -> N
         categories=data.get("categories"),
         popularity_score=data.get("popularity_score", DEFAULT_POPULARITY),
         is_bundled=data.get("is_bundled", True),
+        # D12c: the gobo wheel slot table, where the definition carries a sourced one.
+        gobo_wheel=data.get("gobo_wheel"),
     )
     session.add(fixture)
     session.flush()

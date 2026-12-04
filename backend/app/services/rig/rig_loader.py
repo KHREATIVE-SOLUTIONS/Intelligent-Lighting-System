@@ -22,7 +22,10 @@ from app.models.fixture import (
 )
 from app.models.rig import Rig, RigFixture
 from app.services.dmx.channel_ranges import ChannelRangeValues, resolve_channel_ranges
+from app.services.dmx.fixture_realism import apply_realism
 from app.services.effects.fixture_groups import Fixture, FixtureGroupManager
+from app.services.effects.selection_order import apply_stored_order
+from app.services.fixture_library.gobo_wheel import resolve_table
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
 
 logger = logging.getLogger(__name__)
@@ -407,6 +410,12 @@ def _build_fixture(
     fixture.channel_limits = limits
     fixture.channel_defaults = defaults
     fixture.range_values = ranges
+    # D9: the profile's dimmer curve (applied by the output stage) and lamp
+    # response (a model for the previs only).
+    apply_realism(fixture, profile)
+    # D12c: the gobo wheel slot table the palettes pick slots from.
+    if 'gobo' in channels:
+        fixture.gobo_table = _gobo_table(profile, mode)
     # Which way the body is turned. Without it the engine aims every head as
     # if it faced downstage, and the 3D view - which does turn the body - shows
     # a beam the engine never meant.
@@ -422,6 +431,44 @@ def _build_fixture(
     # apart from "built by a path that predates zones".
     fixture.zone = _fixture_zone(rf, diagnostics)
     return fixture
+
+
+def _gobo_table(profile: FixtureProfile, mode: Optional[FixtureMode]):
+    """D12c: the profile's stored gobo wheel table, else one read from the
+    mode's first gobo channel's named ranges (and its prism's), else None.
+
+    A GDTF profile is never read from its ranges: they flatten every channel
+    function's sets, and a shake function's sets carry the slots' own names,
+    so a shake would read as a static gobo. Only its stored table (read from
+    the functions' attributes on import) counts; without one it is generic."""
+    gobo_ranges = prism_ranges = None
+    if str(getattr(profile, "source", "") or "").lower() == "gdtf":
+        mode = None
+    if mode is not None:
+        ordered = sorted(
+            (ch for ch in (mode.channels or []) if ch.channel_number is not None
+             and not getattr(ch, "is_fine", False)),
+            key=lambda ch: int(ch.channel_number),
+        )
+        for ch in ordered:
+            kind = getattr(ch.channel_type, "value", ch.channel_type)
+            label = str(ch.name or "").lower()
+            if kind == "gobo" and gobo_ranges is None:
+                # The palettes write the canonical "gobo" channel, the first one;
+                # its table must describe that channel or nothing. A first gobo
+                # channel that is a shake or mode channel gives no table.
+                not_a_select = any(word in label for word in
+                                   ("shake", "rotat", "spin", "scroll", "function", "mode", "effect"))
+                gobo_ranges = [] if not_a_select else (ch.value_ranges or [])
+            elif (kind == "prism" and prism_ranges is None
+                  and "rotat" not in str(ch.name or "").lower()):
+                prism_ranges = ch.value_ranges or []
+    try:
+        return resolve_table(getattr(profile, "gobo_wheel", None), gobo_ranges, prism_ranges)
+    except Exception as e:     # a malformed table must not stop a rig loading
+        logger.warning("Ignoring the gobo wheel table of %s %s: %s",
+                       profile.manufacturer, profile.model, e)
+        return None
 
 
 def _fixture_zone(rf: RigFixture, diagnostics: RigLoadDiagnostics) -> Optional[str]:
@@ -451,8 +498,10 @@ def _build_groups(
     fixtures: List[Fixture],
     group_names: Dict[str, List[str]],
     diagnostics: RigLoadDiagnostics,
+    stored_orders: Optional[Dict[str, List[str]]] = None,
 ) -> None:
     """Recreate the demo rig's type groups plus one group per rig group_name."""
+    auto_keys = set(manager._auto_group_keys())
     by_type: Dict[str, List[str]] = {name: [] for name in TYPE_GROUP_NAMES}
     for fixture in fixtures:
         by_type.setdefault(fixture.fixture_type, []).append(fixture.id)
@@ -481,6 +530,18 @@ def _build_groups(
             })
             continue
         manager.create_custom_group(name, list(ids))
+
+    # The order an operator saved for a group (rigs.group_orders), so effects
+    # walk it that way rather than in patch order. It only arranges a group's
+    # members: a saved id no longer in the group is ignored, a new member
+    # follows the saved ones. The engine's auto groups (all, odd, left...) are
+    # rebuilt on every fixture add and are not touched.
+    saved = stored_orders if isinstance(stored_orders, dict) else {}
+    for name, order in saved.items():
+        group = manager.groups.get(str(name))
+        if group is None or str(name) in auto_keys or not isinstance(order, list):
+            continue
+        group.fixture_ids = apply_stored_order(group.fixture_ids, [str(fid) for fid in order])
 
     diagnostics.groups = {
         name: len(group.fixture_ids) for name, group in manager.groups.items()
@@ -526,7 +587,7 @@ def _build_manager(rig: Rig, diagnostics: RigLoadDiagnostics) -> FixtureGroupMan
             group_names.setdefault(rf.group_name, []).append(fixture.id)
 
     manager.add_fixtures(fixtures)
-    _build_groups(manager, fixtures, group_names, diagnostics)
+    _build_groups(manager, fixtures, group_names, diagnostics, getattr(rig, "group_orders", None))
 
     diagnostics.fixture_count = len(fixtures)
     for fixture in fixtures:

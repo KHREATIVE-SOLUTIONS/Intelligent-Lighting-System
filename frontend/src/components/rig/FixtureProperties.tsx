@@ -11,6 +11,7 @@ import {
   Switch,
 } from '@mui/material';
 import type { RigFixture, Fixture } from '../../types';
+import { describeRealism } from './previs/intensityFollow';
 
 /**
  * What a light points at, said in the words the owner would use. The values are
@@ -43,6 +44,7 @@ interface FixturePropertiesProps {
 }
 
 export default function FixtureProperties({ fixture, availableModes = [], onChange }: FixturePropertiesProps) {
+  const realismLine = describeRealism(fixture.fixture?.realism);
   return (
     <Box sx={{ p: 1.5 }}>
       <Typography variant="subtitle2" gutterBottom>
@@ -176,6 +178,12 @@ export default function FixtureProperties({ fixture, availableModes = [], onChan
           />
         </Grid>
       </Grid>
+      {realismLine && (
+        // D9, read only: set on the profile (POST /api/fixtures/{id}/realism).
+        <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1 }}>
+          {realismLine}
+        </Typography>
+      )}
     </Box>
   );
 }

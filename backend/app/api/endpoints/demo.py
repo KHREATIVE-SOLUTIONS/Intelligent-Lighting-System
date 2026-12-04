@@ -13,6 +13,7 @@ from ...services.demo.demo_simulation import DemoSimulation, DemoConfig
 from ...services.demo.venue_presets import VENUE_PRESETS, VenuePreset, create_venue_rig
 from ...services.lighting.pro_effects import ACCENT_OFF_POLICIES, ACCENT_OFF_VENUES
 from ...services.effects.fixture_groups import canonical_channel_name
+from ...services.dmx.fixture_realism import resolve_realism
 
 router = APIRouter()
 
@@ -421,6 +422,10 @@ async def get_demo_rig(preset: Optional[str] = None, request: Request = None):
                 "has_rgb": True,
                 "has_cmy": False,
                 "has_color_wheel": f.fixture_type == "mover",
+                # D9: the demo rig's lamps, as the engine renders them (LED,
+                # linear, instant) unless the model names another lamp.
+                "realism": resolve_realism({"fixture_type": fixture_type, "model": f.name,
+                                            "has_rgb": True}),
                 "modes": [{
                     "id": idx + 1,
                     "fixture_id": idx + 1,

@@ -6,7 +6,7 @@ CRUD operations for the fixture library.
 """
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
@@ -15,7 +15,10 @@ from app.db.database import get_db
 from app.models.fixture import Fixture, FixtureMode, FixtureChannel, FixtureType, ChannelType
 from app.schemas.fixture import (
     FixtureCreate, FixtureUpdate, FixtureResponse, FixtureListResponse,
-    FixtureModeCreate, FixtureModeResponse,
+    FixtureModeCreate, FixtureModeResponse, FixtureRealismUpdate,
+)
+from app.services.dmx.fixture_realism import (
+    CURVES, LAMPS, apply_realism, normalise_curve, normalise_lamp, realism_options, resolve_realism,
 )
 
 router = APIRouter()
@@ -383,6 +386,11 @@ async def import_gdtf(
         existing_result = await db.execute(existing_query)
         existing = existing_result.scalar_one_or_none()
         if existing:
+            # D12c: a profile imported before gobo tables gets the file's table
+            # now; one it already has (or someone entered) is left alone.
+            if not existing.gobo_wheel and fixture_data.get("gobo_wheel"):
+                existing.gobo_wheel = fixture_data["gobo_wheel"]
+                await db.flush()
             return {
                 "message": "Fixture already exists",
                 "fixture_id": existing.id,
@@ -403,6 +411,8 @@ async def import_gdtf(
         has_cmy=fixture_data.get("has_cmy", False),
         has_color_wheel=fixture_data.get("has_color_wheel", False),
         source="gdtf",
+        # D12c: the gobo wheel slot table read from the file's wheels.
+        gobo_wheel=fixture_data.get("gobo_wheel"),
         **{
             key: fixture_data[key]
             for key in ("pan_range", "tilt_range")
@@ -448,3 +458,104 @@ async def import_gdtf(
         "modes": len(modes_data),
         "created": True,
     }
+
+
+# ---------------------------------------------------------------------------
+# D9: fixture realism (dimmer curve and lamp response)
+# ---------------------------------------------------------------------------
+
+def _realism_payload(fixture: Fixture, live_fixtures: int = 0) -> dict:
+    fixture_type = fixture.fixture_type
+    return {
+        "fixture_id": fixture.id,
+        "manufacturer": fixture.manufacturer,
+        "model": fixture.model,
+        "fixture_type": getattr(fixture_type, "value", fixture_type),
+        # What the profile itself sets (None: the lamp's default) ...
+        "set": {
+            "dimmer_curve": fixture.dimmer_curve,
+            "lamp_type": fixture.lamp_type,
+            "rise_ms": fixture.rise_ms,
+            "fall_ms": fixture.fall_ms,
+        },
+        # ... and what is in force.
+        "realism": resolve_realism(fixture),
+        "live_fixtures_updated": live_fixtures,
+        "options": realism_options(),
+    }
+
+
+def _apply_live(request: Request, fixture: Fixture) -> int:
+    """Put a profile's new realism on the running show's fixtures built from it.
+
+    The engine re-patches the output stage on its next frame, because the
+    curve is part of its patch key. No rig reload, so running effects carry on.
+    """
+    engine = getattr(request.app.state, "effects_engine", None)
+    manager = getattr(engine, "fixtures", None)
+    count = 0
+    for live in list((getattr(manager, "fixtures", None) or {}).values()):
+        if getattr(live, "profile_id", None) == fixture.id:
+            apply_realism(live, fixture)
+            count += 1
+    return count
+
+
+async def _profile_or_404(db: AsyncSession, fixture_id: int) -> Fixture:
+    fixture = (await db.execute(select(Fixture).where(Fixture.id == fixture_id))).scalar_one_or_none()
+    if not fixture:
+        raise HTTPException(status_code=404, detail="Fixture not found")
+    return fixture
+
+
+@router.get("/realism/options")
+async def get_realism_options():
+    """The dimmer curves and lamps a profile can take, with each lamp's defaults."""
+    return realism_options()
+
+
+@router.get("/{fixture_id}/realism")
+async def get_fixture_realism(fixture_id: int, db: AsyncSession = Depends(get_db)):
+    """A profile's dimmer curve and lamp response: what it sets and what is in force."""
+    return _realism_payload(await _profile_or_404(db, fixture_id))
+
+
+@router.post("/{fixture_id}/realism")
+async def set_fixture_realism(
+    fixture_id: int,
+    body: FixtureRealismUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Set a profile's dimmer curve and lamp response.
+
+    Only the fields sent change; null resets one to the lamp's default. A
+    curve or lamp that is not one of the options is refused (422) and nothing
+    changes. The running show takes it on its next frame.
+    """
+    fixture = await _profile_or_404(db, fixture_id)
+    sent = body.model_dump(exclude_unset=True)
+    updates = {}
+    if "dimmer_curve" in sent:
+        value = sent["dimmer_curve"]
+        curve = normalise_curve(value) if value is not None else None
+        if value is not None and curve is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"unknown dimmer curve '{value}'; expected one of: {', '.join(CURVES)}")
+        updates["dimmer_curve"] = curve
+    if "lamp_type" in sent:
+        value = sent["lamp_type"]
+        lamp = normalise_lamp(value) if value is not None else None
+        if value is not None and lamp is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"unknown lamp type '{value}'; expected one of: {', '.join(LAMPS)}")
+        updates["lamp_type"] = lamp
+    for key in ("rise_ms", "fall_ms"):
+        if key in sent:
+            updates[key] = None if sent[key] is None else float(sent[key])
+    for key, value in updates.items():
+        setattr(fixture, key, value)
+    await db.flush()
+    return _realism_payload(fixture, _apply_live(request, fixture))

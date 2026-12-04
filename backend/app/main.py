@@ -39,7 +39,7 @@ from app.services.midi.midi_controller import MIDIController, set_midi_controlle
 from app.services.effects.lfo_engine import LFOEngine
 from app.api.endpoints.lfo import set_lfo_engine
 from app.services.audio.system_audio_capture import SystemAudioCapture
-from app.schemas.audio import engine_energy, programme_level
+from app.schemas.audio import engine_energy, programme_level, tier_energy
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,12 @@ async def _boot_rig(app: FastAPI):
         return
 
     _install_fixture_manager(app, manager)
+    # D12b: the rig's room focus targets for the position palettes, as Activate hands them over.
+    from app.services.rig.live_rig import rig_focus_targets
+
+    set_targets = getattr(app.state.effects_engine, "set_focus_targets", None)
+    if callable(set_targets):
+        set_targets(rig_focus_targets(rig))
     universes = fixture_universes(manager)
     rig_name = getattr(rig, 'name', None) or 'active rig'
     app.state.live_rig = {
@@ -273,6 +279,17 @@ async def lifespan(app: FastAPI):
             idle_look_level=settings.IDLE_LOOK_LEVEL,
             idle_look_resume_seconds=settings.IDLE_LOOK_RESUME_SECONDS,
         ))
+
+        # D8: strobes are off until someone switches them on, and that choice
+        # (and the rate cap) is remembered next to the database. A missing or
+        # unreadable file is the safe default: off.
+        app.state.effects_engine.strobe_safety.load(settings.data_dir)
+        app.state.effects_engine.strobe_safety.set_tick_hz(settings.DMX_FPS)
+        # D12: club (the default) or stage/camera, remembered the same way.
+        app.state.effects_engine.venue_style.load(settings.data_dir)
+        app.state.effects_engine.config.venue_style = app.state.effects_engine.venue_style.style
+        # D12b: the palette libraries (all off by default), remembered the same way.
+        app.state.effects_engine.palette_settings.load(settings.data_dir)
 
         # Connect effects engine to DMX controller
         if app.state.dmx_controller:
@@ -580,6 +597,13 @@ async def lifespan(app: FastAPI):
                                     tempo_confidence=beat.get("tempo_confidence"),
                                     track_id=(result.get("track") or {}).get("id"),
                                     track_transition=(result.get("track") or {}).get("transition"),
+                                    tier_energy=tier_energy(freq.get("tier_energy")),
+                                    energy_relative=freq.get("energy_relative"),
+                                    energy_reference_db=freq.get("energy_reference_db"),
+                                    energy_gain_offset_db=freq.get("energy_gain_offset_db"),
+                                    level_jump=freq.get("level_jump"),
+                                    level_energy=freq.get("level_energy"),
+                                    detector_energy=engine_energy(freq.get("rms_energy", 0.0), clip=False),
                                     ml_data=ml_data,
                                 )
                         except Exception as e:

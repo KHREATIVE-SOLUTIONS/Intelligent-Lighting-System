@@ -74,6 +74,13 @@ class Rig(Base):
     # Read-only for aiming: nothing reaches a device. docs/FOCUS_PRESETS.md.
     focus_targets = Column(JSON, nullable=True)
 
+    # The order an operator set for a fixture group, so group dimmer effects
+    # walk it that way and not in patch order: {group name: [engine fixture
+    # id, ...]} (ids as the rig loader makes them, "rf<rig fixture id>").
+    # Written by the group dimmer endpoint only; read by the rig loader.
+    # docs/DIMMER_EFFECTS.md.
+    group_orders = Column(JSON, nullable=True)
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

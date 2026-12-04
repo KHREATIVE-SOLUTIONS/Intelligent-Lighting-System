@@ -33,6 +33,7 @@ back, so the detector's certainty, hysteresis and holds are unchanged whether
 or not anything is listening.
 """
 
+import copy
 import math
 import time
 from dataclasses import dataclass, field
@@ -272,6 +273,25 @@ class StreamingSectionDetector:
         self._climb_since: Optional[float] = None
         self._release_above = False
         self._release_at: Optional[float] = None
+
+    def rescale_levels(self, factor: float) -> None:
+        """Take the level history as if it had been played `factor` times louder.
+
+        Backlog #61, a fader move: every level-domain running value is scaled,
+        so the frames after the move read as continuing the frames before it.
+        Rise, bass, flux and the programme level are ratios or shares and stay.
+        """
+        try:
+            k = float(factor)
+        except (TypeError, ValueError):
+            return
+        if not (k > 0.0 and math.isfinite(k)):
+            return
+        self._level *= k
+        self._fast *= k
+        self._centre *= k
+        self._dev *= k
+        self._lag *= k
 
     @property
     def section(self) -> str:
@@ -1417,6 +1437,28 @@ class SectionManager:
             if target is not None and target != self._current_section:
                 self._execute_section_change(target)
         return decision.section
+
+    def detector_snapshot(self) -> "StreamingSectionDetector":
+        """A copy of the live detector's state (scalars only, so a shallow copy is whole)."""
+        return copy.copy(self._detector)
+
+    def replay_detector(self, snapshot: "StreamingSectionDetector", frames,
+                        level_factor: float = 1.0) -> str:
+        """Put the detector back to `snapshot` and run `frames` (detector.update kwargs) again.
+
+        Backlog #61: a fader move is recognised a second after it happens, by
+        which time the detector has taken that second's jump into its running
+        averages. Its level history is rescaled to the new gain
+        (`level_factor`) and the frames since are run again, so the move is as
+        if it had always been at that gain. Only the detector is replayed: the
+        manager's section and the drop predictor are not touched, and the
+        replayed frames commit nothing outside it.
+        """
+        snapshot.rescale_levels(level_factor)
+        self._detector = snapshot
+        for kwargs in frames:
+            self._detector.update(**kwargs)
+        return self._detector.section
 
     def detect_section_from_energy(
         self,

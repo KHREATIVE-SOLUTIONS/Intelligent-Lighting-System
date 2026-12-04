@@ -209,7 +209,15 @@ def decode(taps: List[Tap], frames: Dict[int, List[int]]):
 # --------------------------------------------------------------------------
 # Run
 # --------------------------------------------------------------------------
-async def run(rig_spec: str, track_specs: List[str], armed: bool, seed: Optional[int] = 1):
+async def run(rig_spec: str, track_specs: List, armed: bool, seed: Optional[int] = 1,
+              on_start=None, on_chunk=None, on_frame=None):
+    """Play the tracks back to back. `track_specs` holds specs or ready `Track`s.
+
+    The optional hooks let another bench watch the same run without a copy of
+    this loop: `on_start(engine, analyzer)` once before the first block,
+    `on_chunk(analysis, kwargs, t)` after each analysis block reaches the
+    engine, and `on_frame(engine, t, captured)` after each rendered frame.
+    """
     manager, rig_name = await load_rig(rig_spec)
     # A fixed seed, so the look library makes the same choices on every run and
     # two runs can be compared.
@@ -220,6 +228,8 @@ async def run(rig_spec: str, track_specs: List[str], armed: bool, seed: Optional
         arm_show_for_live_audio(engine)
     analyzer = AudioAnalyzer()
     taps = build_taps(manager)
+    if on_start is not None:
+        on_start(engine, analyzer)
 
     captured: Dict[int, List[int]] = {}
     engine.set_dmx_callback(lambda universe, frame: captured.__setitem__(int(universe), frame))
@@ -234,7 +244,7 @@ async def run(rig_spec: str, track_specs: List[str], armed: bool, seed: Optional
 
     with M.virtual_clock(clock):
         for spec in track_specs:
-            track = load_track(spec)
+            track = spec if isinstance(spec, Track) else load_track(spec)
             analyzer.sample_rate = track.sample_rate
             n = (len(track.samples) // sa.CHUNK_SIZE) * sa.CHUNK_SIZE
             for start in range(0, n, sa.CHUNK_SIZE):
@@ -243,6 +253,8 @@ async def run(rig_spec: str, track_specs: List[str], armed: bool, seed: Optional
                 analysis = await analyzer.process_chunk(track.samples[start:start + sa.CHUNK_SIZE])
                 kwargs = M.analysis_to_engine_kwargs(analysis)
                 engine.update_audio(**kwargs)
+                if on_chunk is not None:
+                    on_chunk(analysis, kwargs, chunk_end)
                 chunk_t.append(chunk_end)
                 chunk_e.append(kwargs["energy"])
                 while engine_time + dt <= chunk_end + 1e-9:
@@ -250,6 +262,8 @@ async def run(rig_spec: str, track_specs: List[str], armed: bool, seed: Optional
                     clock.t = engine_time
                     captured.clear()
                     engine.update(delta_time=dt)
+                    if on_frame is not None:
+                        on_frame(engine, engine_time, captured)
                     lv, c, p, q = decode(taps, captured)
                     times.append(engine_time)
                     levels.append(lv)

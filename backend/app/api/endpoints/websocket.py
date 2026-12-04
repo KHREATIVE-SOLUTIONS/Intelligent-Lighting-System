@@ -17,7 +17,7 @@ import numpy as np
 
 from ...core.config import settings
 from ...core.security import verify_token
-from ...schemas.audio import engine_energy, programme_level
+from ...schemas.audio import engine_energy, programme_level, tier_energy
 from ...services.effects.fixture_groups import profile_range_values
 from ...services.ml.training_recorder import get_recorder
 
@@ -529,6 +529,13 @@ def update_effects_engine_audio(effects_engine, analysis: dict) -> dict:
         tempo_confidence=beat.get('tempo_confidence'),
         track_id=(analysis.get('track') or {}).get('id'),
         track_transition=(analysis.get('track') or {}).get('transition'),
+        tier_energy=tier_energy(freq.get('tier_energy')),
+        energy_relative=freq.get('energy_relative'),
+        energy_reference_db=freq.get('energy_reference_db'),
+        energy_gain_offset_db=freq.get('energy_gain_offset_db'),
+        level_jump=freq.get('level_jump'),
+        level_energy=freq.get('level_energy'),
+        detector_energy=engine_energy(rms_energy, clip=False),
         ml_data=ml_data,
     )
 
@@ -1308,6 +1315,82 @@ async def show_websocket(websocket: WebSocket, request: Request = None):
         pass
     finally:
         manager.disconnect(websocket, "show")
+
+
+@router.websocket("/showstate")
+async def showstate_websocket(websocket: WebSocket, request: Request = None):
+    """
+    #72: the show-state link with the VJ app (docs/SHOWSTATE_LINK.md).
+
+    Server sends: the versioned show-state message at about 30 Hz (JSON).
+    Client sends: its own show-state (the VJ app's clip colours and energy),
+    followed only when the role is follow. Nothing is answered: a refused
+    message is counted in GET /api/effects/showstate, and the socket stays open.
+    """
+    if await reject_unauthenticated(websocket):
+        return
+
+    from ...services.effects import showstate
+
+    app = websocket.app
+    await manager.connect(websocket, "showstate")
+
+    async def send_showstate():
+        pacer = showstate.Pacer()
+        seq = 0
+        while True:
+            wait = pacer.wait_s()
+            if wait > 0.0:
+                await asyncio.sleep(wait)
+                continue
+            if not pacer.due():
+                continue
+            engine = getattr(app.state, "effects_engine", None)
+            if engine is None:
+                await asyncio.sleep(0.5)
+                continue
+            try:
+                message = convert_numpy_types(engine.showstate_message(seq))
+            except Exception as e:
+                print(f"[WS] Could not build the show-state: {e!r}")
+                await asyncio.sleep(0.5)
+                continue
+            seq += 1
+            await asyncio.wait_for(websocket.send_json(message), timeout=manager.SEND_TIMEOUT)
+
+    async def receive_showstate():
+        while True:
+            raw = await _receive_or_disconnect(websocket)
+            engine = getattr(app.state, "effects_engine", None)
+            if engine is None:
+                continue
+            body = raw.get("text") if raw.get("text") is not None else raw.get("bytes") or b""
+            size = len(body.encode("utf-8") if isinstance(body, str) else body)
+            data = None
+            if size <= showstate.MAX_MESSAGE_BYTES:
+                try:
+                    data = json.loads(body)
+                except ValueError:
+                    data = None                          # refused as "expected a JSON object"
+            try:
+                engine.showstate_receive(data, size)
+            except Exception as e:
+                print(f"[WS] Ignored show-state: {e!r}")
+
+    # Either ending ends the connection: the client left, or stopped reading.
+    tasks = {asyncio.create_task(send_showstate()), asyncio.create_task(receive_showstate())}
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if not task.cancelled() and not isinstance(task.exception(), (WebSocketDisconnect, type(None))):
+                try:
+                    await websocket.close(code=1011)    # the sender gave up on a client not reading
+                except Exception:
+                    pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        manager.disconnect(websocket, "showstate")
 
 
 # Helper function for broadcasting from services

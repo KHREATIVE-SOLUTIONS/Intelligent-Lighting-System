@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from app.schemas.audio import engine_energy, programme_level
+from app.schemas.audio import engine_energy, programme_level, tier_energy
 from app.services.audio.audio_analyzer import AudioAnalyzer
 from app.services.effects.effects_engine import EffectsEngine, EffectsConfig
 
@@ -318,6 +318,13 @@ def analysis_to_engine_kwargs(analysis: dict) -> dict:
         "tempo_confidence": beat.get("tempo_confidence"),
         "track_id": (analysis.get("track") or {}).get("id"),
         "track_transition": (analysis.get("track") or {}).get("transition"),
+        "tier_energy": tier_energy(freq.get("tier_energy")),
+        "energy_relative": freq.get("energy_relative"),
+        "energy_reference_db": freq.get("energy_reference_db"),
+        "energy_gain_offset_db": freq.get("energy_gain_offset_db"),
+        "level_jump": freq.get("level_jump"),
+        "level_energy": freq.get("level_energy"),
+        "detector_energy": engine_energy(freq.get("rms_energy", 0.0), clip=False),
         "ml_data": ml_data,
     }
 
@@ -327,6 +334,10 @@ def build_engine(**overrides) -> EffectsEngine:
     kwargs = dict(LIVE_ENGINE_KWARGS)
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
+    # D8: the product boots with strobes switched off until an operator
+    # switches them on. This harness measures the show with that done, so the
+    # engine's own profile is what decides whether anything flashes.
+    engine.strobe_safety.set_enabled(True)
     engine.enable_pro_lighting(True)
     from app.services.lighting.genre_profiles import Genre
     engine.set_genre(Genre.EDM)
@@ -344,6 +355,10 @@ def build_venue_engine(**overrides) -> EffectsEngine:
     kwargs = dict(VENUE_ENGINE_KWARGS)
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
+    # D8: the product boots with strobes switched off until an operator
+    # switches them on. This harness measures the show with that done, so the
+    # engine's own profile is what decides whether anything flashes.
+    engine.strobe_safety.set_enabled(True)
     engine.enable_pro_lighting(True)
     from app.services.lighting.genre_profiles import Genre
     engine.set_genre(Genre.EDM)

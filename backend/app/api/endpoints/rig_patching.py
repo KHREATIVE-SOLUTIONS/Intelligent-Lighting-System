@@ -245,9 +245,9 @@ def _install_live(app, manager, rig) -> None:
     hold is released: an active rig that was empty until now (and so never
     went on stage) is live from its first patch.
     """
-    from app.services.rig.live_rig import install_patched_rig
+    from app.services.rig.live_rig import install_patched_rig, rig_focus_targets
 
-    install_patched_rig(app, manager, rig_id=rig.id, name=rig.name)
+    install_patched_rig(app, manager, rig_id=rig.id, name=rig.name, focus_targets=rig_focus_targets(rig))
 
 
 @router.post("/{rig_id}/patch-from-library", status_code=201)

@@ -15,6 +15,7 @@ from typing import Dict, Any, List, Optional
 from xml.etree import ElementTree
 
 from app.models.fixture import FixtureType, ChannelType
+from app.services.dmx.fixture_realism import lamp_from_text
 from app.services.fixture_library.xml_safety import parse_xml
 
 logger = logging.getLogger(__name__)
@@ -344,6 +345,15 @@ def _claim_slot(slots: Dict[int, Dict[str, Any]], mode_name: str, slot: int, row
     slots[slot] = row
 
 
+def _lamp_type(fixture_type_el: ElementTree.Element) -> Optional[str]:
+    """D9: the first lamp a Beam geometry's LampType names, or None."""
+    for beam in fixture_type_el.iter("Beam"):
+        lamp = lamp_from_text(beam.get("LampType"))
+        if lamp:
+            return lamp
+    return None
+
+
 def _physical_span(ch_el: ElementTree.Element, attribute: str, wanted: ChannelType) -> Optional[float]:
     """Widest plausible physical travel declared by this channel, in degrees."""
     positional = POSITION_ATTRIBUTES[wanted]
@@ -364,6 +374,144 @@ def _physical_span(ch_el: ElementTree.Element, attribute: str, wanted: ChannelTy
         if span is None or candidate > span:
             span = candidate
     return span
+
+
+# D12c: GDTF names a gobo wheel's functions by attribute. "Gobo1" selects a
+# slot and holds it; "Gobo1SelectShake" / "Gobo1WheelShake" shake it; every
+# other suffix (SelectSpin, SelectEffects, WheelSpin, WheelRandom, WheelAudio,
+# WheelIndex, Pos, PosRotate) moves the wheel or the gobo.
+_GOBO_FUNCTION_RE = re.compile(r"^Gobo(?P<wheel>\d*)(?P<rest>[A-Za-z_]*)$")
+_PRISM_FUNCTION_RE = re.compile(r"^Prism(?P<index>\d*)$")
+
+
+def _function_spans(ch_el: ElementTree.Element) -> List[tuple]:
+    """(start, end, ChannelFunction) for each function, by DMXFrom; the last ends at 255."""
+    functions = []
+    for func in _channel_functions(ch_el):
+        start = _parse_dmx_value(func.get("DMXFrom"))
+        functions.append((0 if start is None else start, func))
+    functions.sort(key=lambda item: item[0])
+    spans = []
+    for index, (start, func) in enumerate(functions):
+        end = functions[index + 1][0] - 1 if index + 1 < len(functions) else 255
+        spans.append((start, max(start, end), func))
+    return spans
+
+
+def _set_spans(func: ElementTree.Element, func_start: int, func_end: int) -> List[tuple]:
+    """(start, end, ChannelSet) for each set in a function, by DMXFrom."""
+    sets = []
+    for ch_set in func.findall("ChannelSet"):
+        start = _parse_dmx_value(ch_set.get("DMXFrom"))
+        sets.append((func_start if start is None else start, ch_set))
+    sets.sort(key=lambda item: item[0])
+    spans = []
+    for index, (start, ch_set) in enumerate(sets):
+        end = sets[index + 1][0] - 1 if index + 1 < len(sets) else func_end
+        spans.append((start, max(start, min(end, func_end)), ch_set))
+    return spans
+
+
+def _wheel_slots(fixture_type_el: ElementTree.Element) -> Dict[str, List[str]]:
+    """Each <Wheel>'s slot names, in order (a ChannelSet's WheelSlotIndex counts from 1)."""
+    wheels: Dict[str, List[str]] = {}
+    wheels_el = fixture_type_el.find("Wheels")
+    if wheels_el is None:
+        return wheels
+    for wheel in wheels_el.findall("Wheel"):
+        wheels[wheel.get("Name", "")] = [
+            (slot.get("Name") or "").strip() for slot in wheel.findall("Slot")
+        ]
+    return wheels
+
+
+def _slot_index(ch_set: ElementTree.Element) -> Optional[int]:
+    try:
+        index = int(ch_set.get("WheelSlotIndex", ""))
+    except (TypeError, ValueError):
+        return None
+    return index if index >= 1 else None
+
+
+def _gobo_wheel(fixture_type_el: ElementTree.Element, dmx_modes: List[ElementTree.Element]) -> Optional[Dict[str, Any]]:
+    """D12c: the first gobo wheel's slot table (`gobo_wheel.GoboWheelTable`), or None.
+
+    Read from the first mode that carries the wheel. The static slots are the
+    ChannelSets of the plain select function ("Gobo1"), named from the wheel
+    the function links to; every shake function is a shake range and every
+    other gobo function a scroll range, whatever its sets are called (a shake
+    function's sets carry the same slot names as the static ones)."""
+    from app.services.fixture_library.gobo_wheel import GoboWheelTable, tag_for
+
+    wheels = _wheel_slots(fixture_type_el)
+    for dmx_mode in dmx_modes:
+        gobo_el = prism_el = None
+        for ch_el in dmx_mode.findall(".//DMXChannel"):
+            if not _parse_offsets(ch_el.get("Offset")):
+                continue
+            attribute = ""
+            for logical in ch_el.findall("LogicalChannel"):
+                attribute = logical.get("Attribute", "") or attribute
+            channel_type = _resolve_channel_type(attribute)
+            if channel_type == ChannelType.GOBO and gobo_el is None:
+                gobo_el = ch_el
+            elif (channel_type == ChannelType.PRISM and prism_el is None
+                  and _PRISM_FUNCTION_RE.match(attribute.strip())):
+                prism_el = ch_el
+        if gobo_el is None:
+            continue
+
+        open_span = None
+        slots: List[Dict[str, Any]] = []
+        shake: List[List[int]] = []
+        scroll: List[List[int]] = []
+        for start, end, func in _function_spans(gobo_el):
+            match = _GOBO_FUNCTION_RE.match((func.get("Attribute") or "").strip())
+            if match is None:
+                continue          # NoFeature and the like: never picked, never needed
+            rest = match.group("rest")
+            if "Shake" in rest:
+                shake.append([start, end])
+                continue
+            if rest:
+                scroll.append([start, end])
+                continue
+            names = wheels.get(func.get("Wheel", ""), [])
+            # A wheel's first slot is usually Open; the gobos count from the next.
+            first_open = bool(names) and names[0].lower() == "open"
+            for set_start, set_end, ch_set in _set_spans(func, start, end):
+                index = _slot_index(ch_set)
+                if index is None:
+                    continue      # a set that names no slot holds no gobo still
+                name = (names[index - 1] if index <= len(names) else "") or \
+                    (ch_set.get("Name") or "").strip()
+                if name.lower() == "open":
+                    open_span = open_span or [set_start, set_end]
+                    continue
+                number = index - 1 if first_open else index
+                slots.append({
+                    "index": number, "min": set_start, "max": set_end,
+                    "name": name or f"Gobo {number}", "tag": tag_for(name),
+                })
+
+        prism = None
+        if prism_el is not None:
+            prism_in = prism_out = None
+            for start, end, func in _function_spans(prism_el):
+                attribute = (func.get("Attribute") or "").strip()
+                if _PRISM_FUNCTION_RE.match(attribute):
+                    prism_in = prism_in or [start, end]
+                elif attribute in ("NoFeature", "NoFunction") or "open" in (func.get("Name") or "").lower():
+                    prism_out = prism_out or [start, end]
+            if prism_in:
+                prism = {"in": prism_in, "out": prism_out}
+
+        table = GoboWheelTable.from_dict({
+            "source": "gdtf", "open": open_span, "slots": slots,
+            "shake": shake, "scroll": scroll, "prism": prism,
+        })
+        return table.to_dict() if table is not None else None
+    return None
 
 
 def parse_gdtf(file_content: bytes) -> Dict[str, Any]:
@@ -561,6 +709,12 @@ def parse_gdtf(file_content: bytes) -> Dict[str, Any]:
         "short_name": fixture_type_el.get("ShortName", ""),
         "long_name": fixture_type_el.get("LongName", ""),
         "description": fixture_type_el.get("Description", ""),
+        # D9: the lamp its Beam geometry names (LampType: LED, Discharge,
+        # Tungsten, Halogen), None when it names none we know.
+        "lamp_type": _lamp_type(fixture_type_el),
+        # D12c: the first gobo wheel's slot table, None when the file gives no
+        # static slots for it.
+        "gobo_wheel": _gobo_wheel(fixture_type_el, dmx_modes),
     }
 
     # Travel the file does not declare is left to the profile default rather than

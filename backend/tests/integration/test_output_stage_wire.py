@@ -90,6 +90,7 @@ def live_engine(controller, **config):
         fps=ENGINE_FPS, strobe_enabled=True, accessibility_mode="conservative",
         strobe_hz_cap=3.0, **config,
     ))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     engine.set_fixture_manager(rig())
     engine.set_dmx_callback(controller.write_universe)
     engine.attach_output_stage(controller.output_stage)

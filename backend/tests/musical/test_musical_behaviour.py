@@ -372,6 +372,15 @@ async def test_no_strobe_is_a_complete_off_switch():
         assert M.strobe_frame_fraction(off) == 0.0, render.name
         assert M.white_flash_times(off).size == 0, render.name
 
+        # D8: the strobe switch is off by default and is as complete an off
+        # switch as the profile, on the same permissive, governed engine.
+        unarmed_engine = M.build_venue_engine(accessibility_mode="performance")
+        unarmed_engine.strobe_safety.set_enabled(False)
+        unarmed = await M.run_track(render, engine=unarmed_engine)
+        assert M.strobe_frame_fraction(unarmed) == 0.0, render.name
+        assert M.white_flash_times(unarmed).size == 0, render.name
+        assert all(f.strobe_hz == 0.0 for f in unarmed_engine.fixtures.fixtures.values())
+
     assert permissive_flashes > 0, (
         "nothing flashes anywhere even when allowed, so switching it off "
         "proves nothing"

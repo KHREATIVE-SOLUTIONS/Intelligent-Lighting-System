@@ -1353,6 +1353,448 @@ export const masterApi = {
   },
 };
 
+/** Group dimmer effects (D1 beat bump): docs/DIMMER_EFFECTS.md. */
+export type GroupDimmerOrderMode =
+  | 'selection'
+  | 'reverse'
+  | 'left_to_right'
+  | 'front_to_back'
+  | 'centre_out'
+  | 'shuffle';
+
+export interface GroupDimmerEffect {
+  group: string;
+  effect: string;
+  decay_ms: number;
+  downbeat_only: boolean;
+  order_mode: GroupDimmerOrderMode;
+  seed: number;
+  floor: number;
+  level: number;
+  beat_source: string;
+  order: string[];
+  beat_source_in_use: string | null;
+  stride_beats: number | null;
+  hits: number;
+  skipped_for_flash_limit: number;
+  split?: GroupDimmerSplit;
+  // odd_even only: side A hits beats 1 and 3, side B beats 2 and 4.
+  sides?: { a: string[]; b: string[] };
+  // chase only (D3).
+  direction?: GroupDimmerDirection;
+  speed_beats?: GroupDimmerSpeed;
+  width?: number;
+  fade?: number;
+  blocks?: number;
+  wings?: number;
+  phase_deg?: number;
+  high?: number;
+  low?: number;
+  slots?: string[][];
+  period_steps?: number;
+  step?: number | null;
+  step_beats_in_use?: number | null;
+  flash_limit_multiplier?: number | null;
+  // D9b: the dimmer curves (labels) when they, not the plain flash limit, forced the fit.
+  flash_limit_curves?: string[];
+  lit?: string[];
+  // wave only (D4). slots, high, low and flash_limit_multiplier are shared with the chase.
+  shape?: GroupDimmerShape;
+  cycle_beats?: GroupDimmerCycle;
+  spread_deg?: number;
+  duty?: number;
+  groups?: number;
+  slot_phase_deg?: number[];
+  cycle?: number | null;
+  cycle_beats_in_use?: number | null;
+  // D6 phase lock. A chase or wave restarts its lap on this line; the bump and odd/even read 'none'.
+  reset?: GroupDimmerReset;
+  reset_every_beats?: number | null;
+  resets?: number;
+  resets_skipped_for_flash_limit?: number;
+  last_reset_beat?: number | null;
+  /** The downbeat the first step or hit is waiting for; null once it has landed. */
+  first_step_beat?: number | null;
+}
+
+/** D6: where a chase or wave restarts its lap. A phrase is 4 bars. */
+export type GroupDimmerReset = 'none' | 'bar' | 'phrase';
+
+export type GroupDimmerEffectName = 'beat_bump' | 'odd_even' | 'chase' | 'wave';
+export type GroupDimmerShape = 'sine' | 'saw' | 'ramp' | 'square' | 'pulse';
+/** Beats per wave cycle. Always tied to the beat, never a fixed rate. */
+export type GroupDimmerCycle = 0.25 | 0.5 | 1 | 2 | 4 | 8;
+export type GroupDimmerSplit = 'odd_even' | 'left_right' | 'inside_outside';
+export type GroupDimmerDirection = 'forward' | 'reverse' | 'bounce' | 'centre_out' | 'random';
+/** Beats per step. Always tied to the beat, never a fixed rate. */
+export type GroupDimmerSpeed = 0.25 | 0.5 | 1 | 2 | 4;
+
+export interface GroupDimmerStatus {
+  effects: GroupDimmerEffect[];
+  tap_bpm: number | null;
+  available_effects: string[];
+  order_modes?: GroupDimmerOrderMode[];
+  splits?: GroupDimmerSplit[];
+  directions?: GroupDimmerDirection[];
+  speeds?: GroupDimmerSpeed[];
+  shapes?: GroupDimmerShape[];
+  wave_speeds?: GroupDimmerCycle[];
+  wave_directions?: GroupDimmerDirection[];
+  reset_modes?: GroupDimmerReset[];
+  groups?: Record<string, string[]>;
+  /** D5: the effect the show picked by itself from the section and energy. */
+  auto?: GroupDimmerAutoStatus;
+  /** D7: the layer order, each layer's HTP/LTP and level, group levels, and the masters. */
+  mix?: GroupDimmerMixStatus;
+  /** D10: move in black, and dimmer effects linked to the heads' movement. */
+  move_link?: GroupDimmerMoveLinkStatus;
+  /** D11: the smart automatic hits. */
+  hits?: SmartHitsStatus;
+  /** D12: the change governor, the venue style and the restraint budget. */
+  busking?: BuskingStatus;
+}
+
+export type BuskingChangeKind = 'section' | 'position' | 'colour' | 'density' | 'beam';
+export type BuskingReserveTool = 'blinders' | 'fast_chase' | 'strobe' | 'full_rig';
+
+/** D12: one look change the governor let through. */
+export interface BuskingChange {
+  kind: BuskingChangeKind;
+  bar: number;
+  section: string;
+  ago_s: number;
+  recalled: boolean;
+  reason: string;
+  density: string;
+}
+
+/** D12, read only on the Dashboard. The venue style is set through POST /effects/venue-style. */
+export interface BuskingStatus {
+  governor: {
+    state: 'holding' | 'waiting for a phrase line' | 'idle';
+    min_hold_bars: number;
+    bars_since_change: number | null;
+    last_change: BuskingChange | null;
+    density: string;
+    deferred: number;
+    recalls: number;
+    identities: Record<string, string | null>;
+    history: BuskingChange[];
+    energy_tier: 'calm' | 'mid' | 'high';
+    bar_energy: number | null;
+    clock_locked: boolean;
+  };
+  venue: {
+    style: 'club' | 'stage';
+    styles: string[];
+    default: string;
+    full_black_allowed: boolean;
+    blackouts: boolean;
+    shutter_fx: boolean;
+    fade_s: number;
+    key_floor: number;
+  };
+  restraint: {
+    level: number;
+    open: BuskingReserveTool[];
+    reserved: BuskingReserveTool[];
+    opens_at: Record<BuskingReserveTool, number>;
+    music_s: number;
+    energy_tier: 'calm' | 'mid' | 'high';
+    withheld: Record<BuskingReserveTool, number>;
+  };
+  /** D12b: the palette libraries. Set through POST /effects/palettes; absent on an older backend. */
+  palettes?: PaletteStatus;
+}
+
+/** D12b, read only on the Dashboard: which palette libraries run and what each shows now. */
+export interface PaletteStatus {
+  settings: { colour: 'designed' | 'library'; gobo: 'off' | 'auto'; position: 'looks' | 'focus'; cap?: PaletteCapSetting };
+  defaults: { colour: string; gobo: string; position: string; cap?: string };
+  /** #71: the palette cap; absent on an older backend. */
+  cap?: PaletteCapStatus;
+  colour: {
+    mode: 'designed' | 'library';
+    scheme: string | null;
+    label: string | null;
+    kind: 'pair' | 'triad' | null;
+    turn: number | null;
+    colours: number[][] | null;
+  };
+  gobo: {
+    mode: 'off' | 'auto';
+    palette: string | null;
+    label: string | null;
+    fixtures: number;
+    waiting: number;
+    changes_dark: number;
+    changes_phrase: number;
+    // D12c: heads whose profile has a gobo wheel slot table, and the names of
+    // their own slots on show (absent on an older backend).
+    tabled?: number;
+    slots?: string[];
+  };
+  position: {
+    mode: 'looks' | 'focus';
+    palette: string | null;
+    label: string | null;
+    room_targets: string[];
+  };
+}
+
+/** #71: how many key colours the rig shows at once. */
+export type PaletteCapSetting = '2' | '3' | 'off';
+
+/** #71: the active rig palette the cap holds every colour to. */
+export interface PaletteCapStatus {
+  setting: PaletteCapSetting;
+  colours: 2 | 3 | null;
+  palette: string | null;
+  label: string | null;
+  keys: number[][] | null;
+  turn: number | null;
+  crossfading: boolean;
+  waiting: 'section' | 'drop' | 'turn' | null;
+  changes: number;
+  last_change: { kind: string; section: string; palette: string; ago_s: number } | null;
+}
+
+/** D12b and #71: the palette settings, saved on the backend in palettes.json. */
+export const palettesApi = {
+  status: async (): Promise<PaletteStatus> => (await api.get('/effects/palettes')).data,
+  set: async (body: {
+    colour?: string;
+    gobo?: string;
+    position?: string;
+    cap?: PaletteCapSetting;
+  }): Promise<PaletteStatus & { status: string }> => (await api.post('/effects/palettes', body)).data,
+};
+
+export type SmartHitType = 'drop' | 'impact' | 'accent' | 'pop';
+
+/** D11: one hit the show placed by itself. */
+export interface SmartHitRecord {
+  type: SmartHitType;
+  /** Engine seconds, and how long ago. */
+  time: number;
+  ago_s: number;
+  beat: number | null;
+  at: { bar: number; beat: number } | null;
+  fixtures: string[];
+  fixture_count: number;
+  source: string;
+  /** Drops only: how far after the downbeat it landed. */
+  late_ms: number | null;
+}
+
+/** D11, read only on the Dashboard. Set through POST /effects/group-dimmer/hits. */
+export interface SmartHitsStatus {
+  enabled: boolean;
+  sensitivity: number;
+  engaged: boolean;
+  playing?: boolean;
+  last_hit: SmartHitRecord | null;
+  next_drop: {
+    source: 'predicted' | 'build' | 'reactive';
+    /** watching, then drain and black before the hit. */
+    phase: 'watching' | 'drain' | 'black';
+    confidence: number;
+    beat: number;
+    at: { bar: number; beat: number } | null;
+    in_beats: number;
+    in_s: number;
+  } | null;
+  build: { watching: boolean; anchor_bar: number | null; confidence: number; rise: number; riser: number; roll: number };
+  counts: Record<SmartHitType, number>;
+  debounced: number;
+  skipped_for_flash_limit: number;
+  cancelled_drops: number;
+  history: SmartHitRecord[];
+  accent_order: string[];
+}
+
+/** D10: one dimmer effect linked to the heads' pan/tilt wave. */
+export interface GroupDimmerLinkedEffect {
+  group: string;
+  effect: string;
+  /** 'linked' follows the movement now; 'holding' runs on at its last phase; 'waiting' has seen none yet. */
+  state: 'linked' | 'holding' | 'waiting' | null;
+  look: string | null;
+  order: string[];
+  /** Where it is in its lap, 0-1. */
+  phase: number | null;
+  lap_beats: number | null;
+}
+
+/** D10, read only on the Dashboard. Set through POST /effects/group-dimmer/move-link. */
+export interface GroupDimmerMoveLinkStatus {
+  mib: {
+    enabled: boolean;
+    max_wait_beats: number;
+    /** Heads waiting for a dark moment before they move. */
+    waiting: number;
+    waiting_fixtures: string[];
+    fading_colour: number;
+    moved_in_black: number;
+    moved_after_wait: number;
+  };
+  link_enabled: boolean;
+  movement: {
+    running: boolean;
+    look: string | null;
+    motion: string | null;
+    cycle_beats: number | null;
+    heads: number;
+    phases: number;
+  };
+  linked: GroupDimmerLinkedEffect[];
+  auto_linked: boolean;
+}
+
+export type GroupDimmerLayerName = 'base' | 'auto' | 'hits' | 'operator' | 'safety';
+
+export interface GroupDimmerMixLayer {
+  layer: GroupDimmerLayerName;
+  name: string;
+  /** 'base' for the look, 'stop' for the safety layer, otherwise how it combines with what is below. */
+  mode: 'base' | 'htp' | 'ltp' | 'stop';
+  level: number;
+  target: number;
+  configurable: boolean;
+  /** D11: the hits layer is always HTP; only its level can be set. */
+  mode_fixed?: boolean;
+  blackout?: boolean;
+}
+
+/** D7, read only on the Dashboard: how the intensity layers combine, bottom to top. */
+export interface GroupDimmerMixStatus {
+  layers: GroupDimmerMixLayer[];
+  groups: Record<string, { level: number; target: number; running: boolean }>;
+  grand_master: number;
+  blackout: boolean;
+  audience_cap: number;
+  chain: string;
+  modes: ('htp' | 'ltp')[];
+  glide_per_s: number;
+}
+
+export interface GroupDimmerAutoLayer {
+  effect: GroupDimmerEffectName;
+  rate_beats: number;
+  /** After the flash fit; a chase step, wave cycle or bump spacing in beats. */
+  rate_beats_in_use: number | null;
+  flash_limit_multiplier: number | null;
+  high: number;
+  shape: GroupDimmerShape | null;
+  direction: GroupDimmerDirection | null;
+  downbeat_only: boolean | null;
+  reset?: GroupDimmerReset;
+}
+
+/** D5, read only: what the automatic dimmer layer is running and why. */
+export interface GroupDimmerAutoStatus {
+  enabled: boolean;
+  engaged: boolean;
+  yielding_to_drop: boolean;
+  section: string | null;
+  family: string | null;
+  energy_tier: 'calm' | 'mid' | 'high' | null;
+  bar_energy: number | null;
+  build_stage: number | null;
+  loudness_gain: number | null;
+  group: string | null;
+  fixture_count: number;
+  effect: GroupDimmerEffectName | null;
+  description: string | null;
+  situation: string | null;
+  rate_beats: number | null;
+  order_mode: GroupDimmerOrderMode | null;
+  /** D6: the running chase or wave's phase reset; 'none' for hits alone. */
+  reset?: GroupDimmerReset | null;
+  order: string[];
+  layers: GroupDimmerAutoLayer[];
+  since_bar: number | null;
+  orders_available: GroupDimmerOrderMode[];
+  history: { bar: number; family: string; description: string; order_mode: GroupDimmerOrderMode; reason: string }[];
+}
+
+export interface GroupDimmerStartRequest {
+  group: string;
+  fixture_ids?: string[];
+  effect?: GroupDimmerEffectName;
+  decay_ms?: number;
+  downbeat_only?: boolean;
+  order_mode?: GroupDimmerOrderMode;
+  seed?: number;
+  floor?: number;
+  split?: GroupDimmerSplit;
+  direction?: GroupDimmerDirection;
+  speed_beats?: GroupDimmerSpeed;
+  width?: number;
+  fade?: number;
+  blocks?: number;
+  wings?: number;
+  phase_deg?: number;
+  high?: number;
+  low?: number;
+  shape?: GroupDimmerShape;
+  cycle_beats?: GroupDimmerCycle;
+  spread_deg?: number;
+  duty?: number;
+  groups?: number;
+  reset?: GroupDimmerReset;
+}
+
+/** D8: the strobe switch (off by default), the rate cap, and what is strobing now. */
+export interface StrobeSafetyStatus {
+  enabled: boolean;
+  /** Enabled and allowed by the venue's safety profile: a strobe may run. */
+  armed: boolean;
+  state: 'off' | 'armed' | 'strobing';
+  blocked_by: string | null;
+  cap_hz: number;
+  /** The lowest of the cap, the hard maximum, half the output tick and the venue's flash cap. */
+  effective_max_hz: number;
+  limits: Record<string, number>;
+  hard_max_hz: number;
+  min_cap_hz: number;
+  tick_hz: number;
+  strobing: boolean;
+  active_hz: number;
+  shutter_fixtures: number;
+  dimmer_fixtures: number;
+  flash_limit_hz?: number;
+}
+
+export interface StopAllFxResult {
+  stopped_groups: string[];
+  auto_dimmer_was_on: boolean;
+  auto_dimmer_enabled: boolean;
+  strobe_was_enabled: boolean;
+  blackout: boolean;
+  strobe_safety: StrobeSafetyStatus;
+}
+
+export const strobeSafetyApi = {
+  status: async (): Promise<StrobeSafetyStatus> => (await api.get('/effects/strobe-safety')).data,
+  set: async (body: { enabled?: boolean; cap_hz?: number }): Promise<StrobeSafetyStatus> =>
+    (await api.post('/effects/strobe-safety', body)).data,
+  /** The safety control: stops every dimmer effect and strobe, keeps the base look. Not a blackout. */
+  stopAll: async (): Promise<StopAllFxResult> => (await api.post('/effects/stop-all')).data,
+};
+
+export const groupDimmerApi = {
+  status: async (): Promise<GroupDimmerStatus> => (await api.get('/effects/group-dimmer')).data,
+  start: async (body: GroupDimmerStartRequest): Promise<GroupDimmerStatus> =>
+    (await api.post('/effects/group-dimmer/start', body)).data,
+  stop: async (group?: string): Promise<GroupDimmerStatus> =>
+    (await api.post('/effects/group-dimmer/stop', group ? { group } : {})).data,
+  tap: async (): Promise<{ tap_bpm: number | null }> => (await api.post('/effects/group-dimmer/tap')).data,
+  /** D5 on or off. A setting, not a cue: the show still picks every effect itself. */
+  setAuto: async (enabled: boolean): Promise<GroupDimmerAutoStatus> =>
+    (await api.post('/effects/group-dimmer/auto', { enabled })).data,
+};
+
 export const proLightingApi = {
   enable: async (enabled = true) => {
     const response = await api.post('/effects/pro/enable', null, { params: { enabled } });

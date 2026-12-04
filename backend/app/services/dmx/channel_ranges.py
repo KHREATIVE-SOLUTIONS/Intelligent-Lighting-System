@@ -20,7 +20,7 @@ what once that decision is made.
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, List, Optional, Tuple
 
 SHUTTER = "shutter"
@@ -33,6 +33,13 @@ RANGED_CHANNEL_TYPES = (SHUTTER, STROBE, DIMMER)
 FALLBACK_SHUTTER_OPEN = 255
 FALLBACK_STROBE_IDLE = 0
 FALLBACK_CLOSED = 0
+
+# D8. The rates a plain strobe range is taken to span, slowest to fastest, when
+# its name gives none ("Strobe slow -> fast"). The byte for a rate is then a
+# straight line across the range between these two. The top is set high on
+# purpose: a fixture that tops out lower than this strobes slower than asked,
+# never faster.
+ASSUMED_STROBE_HZ = (1.0, 30.0)
 
 # A range entered without a manual to point at says so in its name.
 ASSUMED_MARK = "(assumed)"
@@ -48,6 +55,8 @@ _CLOSED_WORDS = ("closed", "blackout", "black out")
 _IDLE_WORDS = ("no function", "no func", "no strobe", "strobe off")
 _DIMMER_WORDS = ("dimmer", "intensity", "brightness", "master")
 _HZ_SPAN = re.compile(r"(\d+(?:\.\d+)?)\s*hz\s*-+>\s*(\d+(?:\.\d+)?)\s*hz")
+# "Strobe 1-25Hz", "Strobe 1 to 25 Hz": one unit after the pair.
+_HZ_PAIR = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*hz")
 _FAST_TO_SLOW = re.compile(r"fast\s*-+>\s*slow")
 
 
@@ -125,21 +134,49 @@ def _pick(spans: Iterable[Tuple[int, int]], preferred: int) -> Optional[int]:
     return (low + high) // 2
 
 
-def _strobe_span(entries: List[Tuple[str, int, int]]) -> Optional[Tuple[int, int]]:
-    """(slowest byte, fastest byte) of the plain strobe range, if there is one."""
+def _plain_strobe_entry(entries: List[Tuple[str, int, int]]) -> Optional[Tuple[str, int, int]]:
     plain = [entry for entry in entries if _is_strobe(entry[0]) and not _is_variant(entry[0])]
     if not plain:
         return None
     # A qualifier in brackets narrows the range to part of the fixture or to
     # one of several modes; the unqualified range is the fixture's strobe.
     unqualified = [entry for entry in plain if "(" not in entry[0]]
-    name, low, high = (unqualified or plain)[0]
+    return (unqualified or plain)[0]
+
+
+def _strobe_span(entries: List[Tuple[str, int, int]]) -> Optional[Tuple[int, int]]:
+    """(slowest byte, fastest byte) of the plain strobe range, if there is one."""
+    entry = _plain_strobe_entry(entries)
+    if entry is None:
+        return None
+    name, low, high = entry
 
     reversed_span = bool(_FAST_TO_SLOW.search(name))
     hz = _HZ_SPAN.search(name)
     if hz:
         reversed_span = float(hz.group(1)) > float(hz.group(2))
     return (high, low) if reversed_span else (low, high)
+
+
+def _strobe_hz(entries: List[Tuple[str, int, int]]) -> Optional[Tuple[float, float]]:
+    """(slowest Hz, fastest Hz) the plain strobe range's name states, if it states both."""
+    entry = _plain_strobe_entry(entries)
+    if entry is None:
+        return None
+    found = _HZ_SPAN.search(entry[0]) or _HZ_PAIR.search(entry[0])
+    if not found:
+        return None
+    first, second = float(found.group(1)), float(found.group(2))
+    slow, fast = min(first, second), max(first, second)
+    if not (math.isfinite(fast) and 0.0 < slow < fast):
+        return None
+    return (slow, fast)
+
+
+def _flashing_spans(entries: List[Tuple[str, int, int]]) -> Tuple[Tuple[int, int], ...]:
+    """Every span that flashes the fixture: the plain strobe and its variants
+    (random, pulse, ramp...), whichever mode or zone they belong to."""
+    return tuple((low, high) for name, low, high in entries if _is_strobe(name) or _is_variant(name))
 
 
 def _dimmer_span(entries: List[Tuple[str, int, int]]) -> Optional[Tuple[int, int]]:
@@ -166,6 +203,14 @@ class ChannelRangeValues:
     strobe: Optional[Tuple[int, int]] = None      # (slowest, fastest)
     dimmer: Optional[Tuple[int, int]] = None      # (0%, 100%)
     assumed: bool = False
+    # D8. The rates the strobe range's name states, (slowest Hz, fastest Hz),
+    # and every span that flashes the fixture (strobe and its variants). Not
+    # part of what makes two readings of a profile equal.
+    strobe_hz: Optional[Tuple[float, float]] = field(default=None, compare=False)
+    flashing: Tuple[Tuple[int, int], ...] = field(default=(), compare=False)
+    # The flashing spans are a guess (a shutter channel with no ranges): they
+    # are held open while strobing is off and left alone while it is on.
+    guessed: bool = field(default=False, compare=False)
 
     def open_byte(self) -> int:
         """Light through, no flashing. On a strobe channel: not strobing."""
@@ -195,6 +240,83 @@ class ChannelRangeValues:
             return self.open_byte()
         slow, fast = self.strobe
         return max(0, min(255, slow + int(level * (fast - slow))))
+
+    # --- D8: a strobe asked for as a rate in Hz -----------------------------
+
+    def strobe_hz_span(self) -> Tuple[float, float]:
+        """(slowest Hz, fastest Hz) of the plain strobe range: the profile's
+        own where its name states them, otherwise `ASSUMED_STROBE_HZ`."""
+        return self.strobe_hz if self.strobe_hz is not None else ASSUMED_STROBE_HZ
+
+    @property
+    def strobe_hz_assumed(self) -> bool:
+        return self.strobe_hz is None
+
+    def strobe_byte_for_hz(self, hz: Any) -> Optional[int]:
+        """The byte that strobes this channel at `hz`, or None when it cannot.
+
+        None for a channel with no plain strobe range, for a rate that is not
+        a positive number, and for a rate below the range's slowest (the
+        slowest byte would then flash faster than asked). A rate above the
+        fastest gives the fastest byte. In between the byte is a straight line
+        across the range, rounded toward the slow end, so the fixture never
+        runs faster than `hz`.
+        """
+        if self.strobe is None:
+            return None
+        try:
+            rate = float(hz)
+        except (TypeError, ValueError):
+            return None
+        slow_hz, fast_hz = self.strobe_hz_span()
+        if not math.isfinite(rate) or rate <= 0.0 or rate < slow_hz - 1e-9:
+            return None
+        slow, fast = self.strobe
+        level = max(0.0, min(1.0, (rate - slow_hz) / (fast_hz - slow_hz)))
+        # Rounded toward the slow byte, whichever way the range runs.
+        steps = int(math.floor(level * abs(fast - slow) + 1e-9))
+        return max(0, min(255, slow + steps if fast >= slow else slow - steps))
+
+    def strobe_hz_of_byte(self, byte: int) -> Optional[float]:
+        """The rate a byte inside the plain strobe range flashes at, else None."""
+        if self.strobe is None:
+            return None
+        slow, fast = self.strobe
+        if not min(slow, fast) <= byte <= max(slow, fast):
+            return None
+        slow_hz, fast_hz = self.strobe_hz_span()
+        if fast == slow:
+            return slow_hz
+        return slow_hz + (byte - slow) / (fast - slow) * (fast_hz - slow_hz)
+
+    def guard_table(self, max_hz: Optional[float]) -> bytes:
+        """What each of the 256 bytes on this channel may be sent as (D8).
+
+        `max_hz` None: no strobing. Every byte that flashes the fixture is
+        sent as the open value. `max_hz` a rate: a byte in the plain strobe
+        range that is faster than it is sent as the byte for `max_hz` (open,
+        if the range cannot go that slow), and a variant range (random, pulse,
+        ramp...) is sent as open, because nothing says what rate it runs at.
+        Every other byte is sent as it is.
+        """
+        table = bytearray(range(256))
+        if self.guessed and max_hz is not None:
+            return bytes(table)
+        open_byte = self.open_byte()
+        for low, high in self.flashing:
+            for value in range(low, high + 1):
+                table[value] = open_byte
+        if self.strobe is None:
+            return bytes(table)
+        slow, fast = self.strobe
+        cap_byte = self.strobe_byte_for_hz(max_hz) if max_hz is not None else None
+        for value in range(min(slow, fast), max(slow, fast) + 1):
+            if cap_byte is None:
+                table[value] = open_byte
+                continue
+            rate = self.strobe_hz_of_byte(value)
+            table[value] = value if rate is not None and rate <= float(max_hz) + 1e-9 else cap_byte
+        return bytes(table)
 
     def dimmer_byte(self, level: Any) -> int:
         """The byte for an intensity of `level`, 0-1. Zero is always 0."""
@@ -256,4 +378,27 @@ def resolve_channel_ranges(channel_type: Any, value_ranges: Any) -> Optional[Cha
         return None
     return ChannelRangeValues(
         kind=kind, open=open_value, closed=closed_value, strobe=strobe_span, assumed=assumed,
+        strobe_hz=_strobe_hz(entries) if strobe_span is not None else None,
+        flashing=_flashing_spans(entries),
     )
+
+
+def conventional_ranges(channel_type: Any) -> Optional[ChannelRangeValues]:
+    """What a shutter or strobe channel is taken to mean when its profile
+    carries no ranges at all (D8), matching what writers already send.
+
+    A strobe channel: 0 rests, 1-255 strobes slow to fast. A shutter channel:
+    0 closed, 255 open, and nothing in between is known to be a plain strobe,
+    so it has no strobe range (a strobe asked of it falls back to the dimmer).
+    The guard sends 1-254 as open while strobing is off, and leaves them
+    alone while it is on: what they do is not known, so they cannot be rated.
+    """
+    kind = channel_type_name(channel_type)
+    if kind == STROBE:
+        return ChannelRangeValues(
+            kind=kind, open=FALLBACK_STROBE_IDLE, strobe=(1, 255), assumed=True, flashing=((1, 255),))
+    if kind == SHUTTER:
+        return ChannelRangeValues(
+            kind=kind, open=FALLBACK_SHUTTER_OPEN, closed=FALLBACK_CLOSED, assumed=True,
+            flashing=((1, 254),), guessed=True)
+    return None

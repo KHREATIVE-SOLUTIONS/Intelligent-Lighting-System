@@ -106,9 +106,12 @@ class Rig:
     x_mid: float
     focus: Point             # the point the rig plays to
     by_id: Dict[str, Head]
+    # D12b: the room's focus targets for the position palettes
+    # (palettes.anchors_from_targets), or None: the rig's own geometry.
+    anchors: Optional[Dict[str, object]] = None
 
 
-def build_rig(fixtures: Sequence) -> Rig:
+def build_rig(fixtures: Sequence, anchors: Optional[Dict[str, object]] = None) -> Rig:
     """Read the geometry the looks need off any set of moving fixtures.
 
     Rows are fixtures sharing a depth. A row downstage of the middle leans back
@@ -121,7 +124,7 @@ def build_rig(fixtures: Sequence) -> Rig:
         rows.setdefault(round(float(getattr(fx, "z", 0.0)), 2), []).append(fx)
     keys = sorted(rows)
     if not keys:
-        return Rig((), 0.0, (0.0, 0.0, 0.0), {})
+        return Rig((), 0.0, (0.0, 0.0, 0.0), {}, anchors)
 
     z_mid = (keys[0] + keys[-1]) / 2.0
     z_half = (keys[-1] - keys[0]) / 2.0
@@ -159,7 +162,7 @@ def build_rig(fixtures: Sequence) -> Rig:
         focus_z = z + REST_THROW * max(height, 1.0) * 2.0
     else:
         focus_z = min(upstage_leaning) - REST_THROW * 2.0
-    return Rig(tuple(heads), x_mid, (x_mid, 0.0, focus_z), {h.fid: h for h in heads})
+    return Rig(tuple(heads), x_mid, (x_mid, 0.0, focus_z), {h.fid: h for h in heads}, anchors)
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +237,94 @@ LOOKS: Dict[str, Look] = _generate_looks()
 DEFAULT_LOOK = "columns_tilt_rows"
 
 
+# ---------------------------------------------------------------------------
+# D12b: position palettes (the focus points), kept apart from POSITIONS and
+# LOOKS, which the look library and the symmetry tests read unchanged.
+# ---------------------------------------------------------------------------
+
+# A standing crowd's head height (focus_presets.targets.AUDIENCE_HEIGHT_M) and a
+# DJ's chest height on a booth, metres.
+PALETTE_AUDIENCE_HEIGHT = 1.7
+PALETTE_DJ_HEIGHT = 1.6
+# Without a room: the booth this far upstage of the most upstage truss, and the
+# crowd's line this far downstage of the most downstage one.
+PALETTE_BOOTH_BEHIND_M = 1.5
+PALETTE_CROWD_AHEAD_M = 3.0
+PALETTE_AUDIENCE_SPAN = 0.8
+# The ceiling sweep: beams thrown high and far, as close to the lean limit as
+# the looks go. A hung head cannot point at a ceiling without passing the
+# horizontal through the crowd's eyes, which the lean limit forbids.
+PALETTE_CEILING_LEAN_DEG = 64.0
+
+
+def _anchor(rig: Rig, key: str):
+    return (rig.anchors or {}).get(key)
+
+
+def palette_floor(head: Head, rig: Rig) -> Point:
+    """Every beam on the dance floor's centre (the room's, else the rig's own focus)."""
+    point = _anchor(rig, "floor")
+    return tuple(point) if point else rig.focus      # type: ignore[return-value]
+
+
+def palette_dj_booth(head: Head, rig: Rig) -> Point:
+    """Every beam on the DJ: the room's booth, else upstage centre at chest height."""
+    point = _anchor(rig, "dj_booth")
+    if point:
+        return tuple(point)                          # type: ignore[return-value]
+    upstage = min((h.z for h in rig.heads), default=0.0) - PALETTE_BOOTH_BEHIND_M
+    return (rig.x_mid, PALETTE_DJ_HEIGHT, upstage)
+
+
+def palette_audience(head: Head, rig: Rig) -> Point:
+    """The heads spread along the audience line, by their place on the truss."""
+    f = (head.u + 1.0) / 2.0
+    line = _anchor(rig, "audience")
+    if line:
+        (ax, ay, az), (bx, by, bz) = line             # type: ignore[misc]
+        return (ax + (bx - ax) * f, ay + (by - ay) * f, az + (bz - az) * f)
+    xs = [h.x for h in rig.heads] or [0.0]
+    half = (max(xs) - min(xs)) / 2.0 * PALETTE_AUDIENCE_SPAN
+    downstage = max((h.z for h in rig.heads), default=0.0) + PALETTE_CROWD_AHEAD_M
+    return (rig.x_mid + head.u * half, PALETTE_AUDIENCE_HEIGHT, downstage)
+
+
+def palette_ceiling(head: Head, rig: Rig) -> Point:
+    """Beams thrown high and far over the room in front of each truss."""
+    reach = max(head.y, 1.0) * math.tan(math.radians(PALETTE_CEILING_LEAN_DEG))
+    return (head.x + head.u * FAN_SPREAD * max(head.y, 1.0) * 0.5, 0.0, head.z + head.forward * reach)
+
+
+PALETTE_POSITIONS = {
+    "floor": palette_floor,
+    "dj_booth": palette_dj_booth,
+    "audience": palette_audience,
+    "ceiling": palette_ceiling,
+}
+
+
+def _generate_palette_looks() -> Dict[str, Look]:
+    looks: Dict[str, Look] = {}
+    for position in PALETTE_POSITIONS:
+        looks[f"pal_{position}_hold"] = Look(position, "hold", "unison")
+        for motion in ("tilt", "sweep", "circle"):
+            for phase in PHASES:
+                looks[f"pal_{position}_{motion}_{phase}"] = Look(position, motion, phase)
+    return looks
+
+
+PALETTE_LOOKS: Dict[str, Look] = _generate_palette_looks()
+
+
+def look_of(look_name: str) -> Look:
+    """A look by name: the library's own, a position palette's, else the default."""
+    return LOOKS.get(look_name) or PALETTE_LOOKS.get(look_name) or LOOKS[DEFAULT_LOOK]
+
+
+def _position_fn(name: str):
+    return POSITIONS.get(name) or PALETTE_POSITIONS[name]
+
+
 @dataclass(frozen=True)
 class SectionMotion:
     """How big and how slow a section moves."""
@@ -291,8 +382,8 @@ def head_target(
     amp: float = 1.0,
 ) -> Point:
     """The floor point a head aims at, at this moment of this look."""
-    look = LOOKS.get(look_name) or LOOKS[DEFAULT_LOOK]
-    base = POSITIONS[look.position](head, rig)
+    look = look_of(look_name)
+    base = _position_fn(look.position)(head, rig)
 
     cycle = max(0.5, float(motion.cycle_beats) / max(0.1, float(speed)))
     theta = 2.0 * math.pi * (float(beats) / cycle) + _phase(look, head)
@@ -321,6 +412,36 @@ def head_target(
     rx = (gx * cos_s + gz * sin_s) * stretch
     rz = (-gx * sin_s + gz * cos_s) * stretch
     return _keep_in_front(head, (head.x + rx, base[1], head.z + rz))
+
+
+def wave_timing(
+    look_name: str,
+    head: Head,
+    motion: SectionMotion = DEFAULT_MOTION,
+    speed: float = 1.0,
+) -> Optional[Tuple[float, float]]:
+    """(cycle in beats, the fraction of a cycle at which this head is at the top of its wave).
+
+    The top is where the beam leans furthest out: the peak of a tilt
+    (`sin`), the far end of a circle's tilt (`cos`), the full swing of a sweep
+    and the open end of a fly-out. `beats / cycle - top` is a whole number at
+    every top. None for a look that does not move (hold). D10 links a dimmer
+    chase or wave to this, so it is the same arithmetic `head_target` and
+    `_fly` use, not a copy of it.
+    """
+    look = look_of(look_name)
+    if look.motion == "hold":
+        return None
+    if look.motion == "fly":
+        cycle = max(1.0, 2.0 * float(motion.cycle_beats) / max(0.1, float(speed)))
+        theta_top = math.pi              # opened = 0.5 - 0.5 cos(theta) is fullest at pi
+    else:
+        cycle = max(0.5, float(motion.cycle_beats) / max(0.1, float(speed)))
+        theta_top = 0.0 if look.motion == "circle" else math.pi / 2.0
+    top = ((theta_top - _phase(look, head)) / (2.0 * math.pi)) % 1.0
+    if top > 1.0 - 1e-9:
+        top = 0.0
+    return cycle, top
 
 
 def _tilt_stretch(throw: float, drop: float, size: float, wave: float) -> float:
@@ -402,7 +523,7 @@ def head_pan_tilt(
     amp: float = 1.0,
 ) -> Tuple[float, float]:
     """The pan and tilt for one head at one moment of a look."""
-    look = LOOKS.get(look_name) or LOOKS[DEFAULT_LOOK]
+    look = look_of(look_name)
     if look.motion == "fly":
         return _fly(look, head, rig, beats, motion, speed, amp)
     return aim(head, head_target(look_name, head, rig, beats, motion, speed, amp))
@@ -431,7 +552,7 @@ def peak_rates(look_name: str, rig: Rig, motion: SectionMotion, amp: float = 1.0
     cached = _PEAK_RATE_CACHE.get(key)
     if cached is not None:
         return cached
-    look = LOOKS.get(look_name) or LOOKS[DEFAULT_LOOK]
+    look = look_of(look_name)
     peak_pan = peak_tilt = 0.0
     if look.motion != "hold" and rig.heads:
         span = float(motion.cycle_beats) * (2.0 if look.motion == "fly" else 1.0)
@@ -486,8 +607,8 @@ def _fly(look: Look, head: Head, rig: Rig, beats: float, motion: SectionMotion,
     floor is a large turn of the pan: on the demo rigs that asked for 340 to
     620 degrees a second, which no head can do.
     """
-    start = aim(head, _keep_in_front(head, POSITIONS[look.position](head, rig)))
-    end = aim(head, _keep_in_front(head, POSITIONS[look.to or "fan"](head, rig)))
+    start = aim(head, _keep_in_front(head, _position_fn(look.position)(head, rig)))
+    end = aim(head, _keep_in_front(head, _position_fn(look.to or "fan")(head, rig)))
     cycle = max(1.0, 2.0 * float(motion.cycle_beats) / max(0.1, float(speed)))
     theta = 2.0 * math.pi * (float(beats) / cycle) + _phase(look, head)
     reach = min(1.0, 0.6 + 0.4 * float(motion.size) * float(amp))

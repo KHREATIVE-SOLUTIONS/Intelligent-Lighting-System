@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import NoInspectionAvailable
 
+from app.services.dmx.fixture_realism import resolve_realism
 from app.services.lighting.key_lighting import ZONE_VALUES, parse_zone
 
 
@@ -19,6 +20,10 @@ _FIXTURE_FIELDS = (
     "beam_angle", "pan_range", "tilt_range", "has_rgb", "has_cmy", "has_color_wheel",
     "color_temp_range", "thumbnail_url", "model_3d_url", "source", "source_id",
     "categories", "popularity_score", "is_bundled",
+    # D9: what the profile itself sets, each None for "the lamp's default".
+    "dimmer_curve", "lamp_type", "rise_ms", "fall_ms",
+    # D12c: the gobo wheel slot table, None when the profile has none stored.
+    "gobo_wheel",
 )
 _MODE_FIELDS = ("id", "fixture_id", "name", "channel_count", "description")
 _CHANNEL_FIELDS = (
@@ -42,12 +47,19 @@ def _serialize_fixture(fixture: Any) -> Any:
     walked: reading them would emit IO, which raises MissingGreenlet under an
     AsyncSession.
     """
-    if fixture is None or isinstance(fixture, dict):
+    if fixture is None:
         return fixture
+    if isinstance(fixture, dict):
+        if "realism" in fixture:
+            return fixture
+        return {**fixture, "realism": resolve_realism(fixture)}
 
     data: Dict[str, Any] = {
         name: getattr(fixture, name, None) for name in _FIXTURE_FIELDS
     }
+    # D9: the curve and lamp response in force, defaults filled in. The previs
+    # models the lamp from this; the fixture details show it.
+    data["realism"] = resolve_realism(fixture)
     if "modes" not in _unloaded(fixture):
         data["modes"] = [_serialize_mode(mode) for mode in fixture.modes]
     return data

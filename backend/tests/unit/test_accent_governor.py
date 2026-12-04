@@ -836,6 +836,7 @@ def shipped_engine(genre: Genre = Genre.EDM, **overrides):
     kwargs = dict(shipped_effects_config())
     kwargs.update(overrides)
     engine = EffectsEngine(EffectsConfig(**kwargs))
+    engine.strobe_safety.set_enabled(True)  # D8: switched on, as an operator would
     engine.enable_pro_lighting(True)
     engine.set_genre(genre)
     return engine, attach_accent_governor(engine)

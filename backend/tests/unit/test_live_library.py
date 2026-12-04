@@ -284,15 +284,19 @@ def test_the_fit_only_ever_slows_a_look_and_only_as_far_as_it_must():
 # ---------------------------------------------------------------------------
 
 def _engine(seed, look_dimmer_effects=True):
+    # These measure the look's own intensity (its dimmer effects against the
+    # renderer's one chase). During playback D5's automatic layer replaces that
+    # intensity, so it is off here; it is tested in test_dimmer_auto.
     engine = EffectsEngine(EffectsConfig(fps=60.0, auto_mode=True, movement_enabled=True, dimmer_enabled=True,
                                          strobe_enabled=False, look_seed=seed,
-                                         look_dimmer_effects=look_dimmer_effects))
+                                         look_dimmer_effects=look_dimmer_effects,
+                                         auto_dimmer_effects=False))
     manager, _ = create_venue_rig("club_night")
     engine.set_fixture_manager(manager)
     return engine
 
 
-def _run(engine, plan, frames_each=180, energy=0.6, bpm=128.0, each_frame=None):
+def _run(engine, plan, frames_each=180, energy=0.6, bpm=128.0, each_frame=None, locked=False):
     """Step the live renderer through sections; returns look names and dimmer levels per frame.
 
     Two things a test has to do to mean what it says. The beat clock places
@@ -303,6 +307,16 @@ def _run(engine, plan, frames_each=180, energy=0.6, bpm=128.0, each_frame=None):
     looks, levels, sections = [], [], []
     clock = M._Clock()
     i = 0
+    if locked:
+        # The music this stands for has a pulse the beat clock locks to, but
+        # the flat level fed here has none, and a clock with nothing to lock to
+        # has no bar grid for the looks to land on. So it starts locked at the
+        # tempo, and with no onsets to follow it holds it. (Until task #59 the
+        # clock "locked" onto a flat feed anyway, at its tempo prior's peak,
+        # about 126.7 here.)
+        engine._clock_period = 60.0 / bpm
+        engine._clock_locked = True
+        engine._clock_adopted_at = float(engine.time)
     beat_frames = max(1, int(round(3600.0 / bpm)))
     with M.virtual_clock(clock):
         for section in plan:
@@ -326,12 +340,23 @@ def _run(engine, plan, frames_each=180, energy=0.6, bpm=128.0, each_frame=None):
 PLAN = ["verse", "buildup", "drop", "chorus", "breakdown", "verse", "buildup", "drop", "chorus", "drop"]
 
 
-def test_the_engine_runs_looks_from_the_library_and_does_not_repeat_them():
-    looks, _ = _run(_engine(seed=4), PLAN)
+def test_the_engine_runs_looks_from_the_library_and_a_returning_section_recalls_its_look():
+    # D12 changed this contract. A section heard for the first time gets a new
+    # look, never the one running; a section that returns in the same song gets
+    # the look it opened with last time (busking parity: repeatability).
+    # Recall lands on the bar grid, which only a locked clock has.
+    looks, _ = _run(_engine(seed=4), PLAN, locked=True)
     changes = [looks[0]] + [b for a, b in zip(looks, looks[1:]) if a != b]
     assert all(LB.look_named(name) is not None for name in changes), changes
     assert len(changes) >= len(PLAN), "a new section is a new look"
-    assert len(set(changes)) >= 8, changes
+    assert len(set(changes)) >= len(set(PLAN)), changes
+    opened = {}
+    for k, section in enumerate(PLAN):
+        # These sections are shorter than the governor's 2-bar hold, so a
+        # section's look can land a little after it starts; read it at its end.
+        shown = looks[(k + 1) * 180 - 1]
+        opened.setdefault(section, shown)
+        assert shown == opened[section], (section, shown, opened[section])
     # The look running at the end of each section is one tagged for it.
     for k, section in enumerate(PLAN):
         look = LB.look_named(looks[(k + 1) * 180 - 1])
@@ -586,7 +611,7 @@ def test_the_renderers_own_chase_is_held_to_the_same_limit(monkeypatch):
 
     It passes a beam 2.4 times a second in a chorus at 240 BPM and 3 in a
     build, so it is only just over. At 320 - a tempo estimate that doubled -
-    it would be 4."""
+    it would be about 2.8."""
     assert _own_chase_rate(monkeypatch, 320.0) <= LD.MAX_CYCLES_PER_S * 1.02
 
 
@@ -595,7 +620,10 @@ def test_without_the_limit_a_fast_tempo_does_chase_the_beams_too_fast(monkeypatc
     monkeypatch.setattr(LD, "MAX_CYCLES_PER_S", 1000.0)
     engine, levels, _, _ = _fast_night(monkeypatch, 240.0)
     assert _busiest_beam(levels, _beam_columns(engine)) > _MOST_RISES
-    assert _own_chase_rate(monkeypatch, 320.0) > 2.5 * 1.2
+    # Over the 2.5 limit (2.77 measured). It read 3.4 until task #59, when the
+    # flat feed let the beat clock snap to the tempo prior's 124 BPM and back,
+    # and every snap added passes; the clock now really holds 320.
+    assert _own_chase_rate(monkeypatch, 320.0) > 2.5 * 1.05
 
 
 def test_at_an_ordinary_tempo_the_limit_changes_nothing_the_one_chase_does(monkeypatch):

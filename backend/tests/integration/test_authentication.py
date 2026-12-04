@@ -71,7 +71,7 @@ PROTECTED_WRITES = [
     ("POST", "/api/effects/blackout", None),
 ]
 
-WS_CHANNELS = ["/ws/audio", "/ws/dmx", "/ws/show"]
+WS_CHANNELS = ["/ws/audio", "/ws/dmx", "/ws/show", "/ws/showstate"]
 
 
 @asynccontextmanager
