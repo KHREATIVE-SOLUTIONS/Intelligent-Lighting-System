@@ -86,6 +86,12 @@ def parse_cap(value: Any) -> str:
 from .showstate import DEFAULT_ROLE as ROLE_DEFAULT, parse_role  # noqa: E402  (#72)
 
 
+def _colour_source():
+    """#73's modes (colour_source.py), imported late: it imports palette_cap, which imports this module."""
+    from . import colour_source
+    return colour_source
+
+
 def cap_count(setting: str) -> Optional[int]:
     """#71: the number of key colours, or None when the cap is off."""
     return None if setting == CAP_OFF else int(setting)
@@ -112,9 +118,28 @@ class PaletteSettings:
         self.gobo = DEFAULTS["gobo"]
         self.position = DEFAULTS["position"]
         self.cap = DEFAULTS["cap"]
-        # #72: lead (the default) or follow the VJ app's show-state (showstate.py).
-        # Saved in the same file; reported in its own `showstate` block, not `as_dict`.
-        self.role = ROLE_DEFAULT
+        # #73: where the palette's colours come from and what the tiers' energy leans
+        # toward (colour_source.py). Saved in the same file; reported in their own
+        # `source` block, not `as_dict`. #72's role (lead / follow) is read from them.
+        cs = _colour_source()
+        self.colour_source = cs.DEFAULT_COLOUR_SOURCE
+        self.energy_source = cs.DEFAULT_ENERGY_SOURCE
+        self.manual_colours: Tuple[str, ...] = cs.DEFAULT_MANUAL
+
+    @property
+    def role(self) -> str:
+        """#72: follow while the colour source is the VJ app, else lead."""
+        return "follow" if self.colour_source == _colour_source().FOLLOW_VJ else ROLE_DEFAULT
+
+    @role.setter
+    def role(self, value: str) -> None:
+        """#72's role sets both sources: follow is the VJ app's colours and energy, lead neither."""
+        self.colour_source, self.energy_source = _colour_source().role_sources(parse_role(value))
+
+    def source_dict(self) -> Dict[str, Any]:
+        """#73: the two source settings and the manual palette."""
+        return {"colour_source": self.colour_source, "energy_source": self.energy_source,
+                "manual_colours": list(self.manual_colours)}
 
     @property
     def cap_colours(self) -> Optional[int]:
@@ -137,26 +162,44 @@ class PaletteSettings:
         return {"colour": self.colour, "gobo": self.gobo, "position": self.position, "cap": self.cap}
 
     def set(self, **changes: Any) -> Dict[str, str]:
-        """Validates every value first: one bad value and nothing changes (ValueError)."""
-        parsed = {}
+        """Validates every value first: one bad value and nothing changes (ValueError).
+
+        #72's `role` sets both sources (follow: follow_vj and follow_source; lead:
+        lead and local). An `energy_source` sent with it wins over the role's. A
+        `colour_source` sent with a role must agree with it."""
+        cs = _colour_source()
+        parsed: Dict[str, Any] = {}
         for name, value in changes.items():
             if value is None:
                 continue
             if name == "role":
                 parsed[name] = parse_role(value)
-                continue
-            if name not in CHOICES:
+            elif name == "colour_source":
+                parsed[name] = cs.parse_colour_source(value)
+            elif name == "energy_source":
+                parsed[name] = cs.parse_energy_source(value)
+            elif name == "manual_colours":
+                parsed[name] = cs.parse_manual_colours(value)
+            elif name not in CHOICES:
                 raise ValueError(f"unknown palette setting {name!r}")
-            parsed[name] = parse_choice(name, value)
+            else:
+                parsed[name] = parse_choice(name, value)
+        if "role" in parsed and "colour_source" in parsed and \
+                cs.role_sources(parsed["role"])[0] != parsed["colour_source"]:
+            raise ValueError(f"role {parsed['role']} and colour_source {parsed['colour_source']} disagree "
+                             f"(role follow is colour_source follow_vj; lead is lead)")
+        changed = bool(parsed)
+        if "role" in parsed:
+            self.role = parsed.pop("role")           # both sources; an explicit one below wins
         for name, value in parsed.items():
             setattr(self, name, value)
-        if parsed:
+        if changed:
             self.save()
         return self.as_dict()
 
-    def file_dict(self) -> Dict[str, str]:
-        """What `palettes.json` holds: the settings and #72's role."""
-        return {**self.as_dict(), "role": self.role}
+    def file_dict(self) -> Dict[str, Any]:
+        """What `palettes.json` holds: the settings, #72's role and #73's sources."""
+        return {**self.as_dict(), "role": self.role, **self.source_dict()}
 
     def save(self) -> None:
         """Best effort: a read-only disk must not stop the show."""
@@ -174,9 +217,12 @@ class PaletteSettings:
     def load(self, data_dir: Path) -> None:
         """Take the remembered settings, and remember changes there from now on.
         A missing or unreadable file, or a bad value in it, is that setting's default."""
+        cs = _colour_source()
         self.persist_dir = None
         values = dict(DEFAULTS)
         role = ROLE_DEFAULT
+        colour_source = energy_source = None
+        manual = cs.DEFAULT_MANUAL
         path = Path(data_dir) / FILENAME
         try:
             raw = json.loads(path.read_text())
@@ -190,6 +236,19 @@ class PaletteSettings:
                     role = parse_role(raw.get("role", ROLE_DEFAULT))
                 except ValueError:
                     role = ROLE_DEFAULT
+                # #73: a file from before #73 has only the role, which gives both sources.
+                try:
+                    colour_source = cs.parse_colour_source(raw["colour_source"])
+                except (KeyError, ValueError):
+                    colour_source = None
+                try:
+                    energy_source = cs.parse_energy_source(raw["energy_source"])
+                except (KeyError, ValueError):
+                    energy_source = None
+                try:
+                    manual = cs.parse_manual_colours(raw["manual_colours"])
+                except (KeyError, ValueError):
+                    manual = cs.DEFAULT_MANUAL
         except FileNotFoundError:
             pass
         except Exception as e:
@@ -197,6 +256,11 @@ class PaletteSettings:
         self.colour, self.gobo, self.position = values["colour"], values["gobo"], values["position"]
         self.cap = values["cap"]
         self.role = role
+        if colour_source is not None:
+            self.colour_source = colour_source
+        if energy_source is not None:
+            self.energy_source = energy_source
+        self.manual_colours = manual
         self.persist_dir = Path(data_dir)
 
 

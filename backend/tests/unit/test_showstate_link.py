@@ -76,7 +76,8 @@ def play(colour="designed", cap="3", role="lead", probe=None, before_frame=None,
 
 
 TOP_KEYS = {"type", "version", "source", "seq", "t", "role", "following", "palette", "energy", "section",
-            "drop", "drop_anticipation", "clock"}
+            "drop", "drop_anticipation", "clock",
+            "version_minor", "colour_source", "energy_source"}          # #73, minor version 1
 
 
 def test_the_message_has_the_documented_shape_and_version():

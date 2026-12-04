@@ -181,16 +181,18 @@ def hue_match(want: Sequence[float], have: Sequence[float]) -> float:
 
 
 def follow_palette(follow_keys: Iterable[Sequence[float]], section: str, tier: int, n: int,
-                   avoid: Optional[CapPalette]) -> Optional[CapPalette]:
+                   avoid: Optional[CapPalette], name: str = "follow",
+                   label: str = "followed colours") -> Optional[CapPalette]:
     """#72, follow: the palette a change lands on when another app leads the colours.
 
     The followed colours themselves (up to n, one per hue), unless they are the
     palette to avoid (the no-repeat rule): then the library scheme whose hues
     sit nearest them, preferring one made for the section and tier. None when
     the followed colours have no hue (white or black only): the change then
-    takes its own palette as without a lead."""
+    takes its own palette as without a lead. #73: `name` and `label` say which
+    source it is (follow: the VJ app; external: a human VJ; manual)."""
     keys = distinct_keys(follow_keys, n)
-    pal = CapPalette("follow", "followed colours", keys)
+    pal = CapPalette(name, label, keys)
     want = pal.hues()
     if not want:
         return None
@@ -277,6 +279,12 @@ class PaletteCap:
         # #72, follow: the colours another app leads with (fresh, 0-1 RGB), set by the
         # engine every frame; None in lead. Read only when a change lands.
         self.follow_keys: Optional[Tuple[RGBt, ...]] = None
+        # #73: which source the followed colours are (the palette's name and label),
+        # and whether they are the operator's own (manual): held through a section
+        # change rather than swapped for a library scheme by the no-repeat rule.
+        self.follow_name = "follow"
+        self.follow_label = "followed colours"
+        self.follow_hold = False
 
     # --- requests from the engine ---------------------------------------------------
 
@@ -287,8 +295,9 @@ class PaletteCap:
 
         `kind` "idle": the idle look's own colour after a long silence, landed at
         once (silence has no downbeat). "resume": the music's palette back when
-        the idle look ends, on the next downbeat. Neither is a musical palette
-        change, so neither is held to the no-repeat rule."""
+        the idle look ends, on the next downbeat. #73 "manual": the operator
+        picked a new manual palette, landed on the next downbeat. None is a
+        musical palette change, so none is held to the no-repeat rule."""
         self.pending = _Pending(kind=kind or ("drop" if drop else "section"), section=str(section or ""),
                                 tier=int(tier), keys=tuple(tuple(k)[:3] for k in keys if k is not None),
                                 name=name, label=label, turn=int(turn), asked_at=float(now))
@@ -332,9 +341,11 @@ class PaletteCap:
             followed = None
             if self.follow_keys and p.kind != "idle":
                 # #72: another app leads the colours. Still only now, on this
-                # downbeat, still never the last palette for a musical change.
+                # downbeat, still never the last palette for a musical change
+                # (#73: except the operator's own manual palette, which holds).
                 followed = follow_palette(self.follow_keys, p.section, p.tier, self.n,
-                                          self.palette if musical else None)
+                                          self.palette if musical and not self.follow_hold else None,
+                                          name=self.follow_name, label=self.follow_label)
             if followed is not None:
                 pal = followed
             elif pal is None or not any(is_chromatic(k) for k in pal.keys) or \

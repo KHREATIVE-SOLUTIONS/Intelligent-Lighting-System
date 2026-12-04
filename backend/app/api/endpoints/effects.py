@@ -777,6 +777,12 @@ class PaletteSettingsBody(BaseModel):
     cap: Optional[Union[int, str]] = Field(None, description="2 | 3 (default) | off")
     # #72: lead (default) or follow the VJ app's show-state on /ws/showstate.
     role: Optional[str] = Field(None, description="lead (default) | follow")
+    # #73: where the palette's colours come from, and what the tiers' energy leans toward.
+    colour_source: Optional[str] = Field(
+        None, description="lead (default) | follow_vj | follow_external | manual")
+    energy_source: Optional[str] = Field(None, description="local (default) | follow_source")
+    manual_colours: Optional[List[Any]] = Field(
+        None, description="2 or 3 colours, each '#rrggbb' or [r, g, b] 0-255 (colour_source manual)")
 
 
 @router.get("/showstate")
@@ -803,7 +809,8 @@ async def palettes_set(body: PaletteSettingsBody, request: Request):
     engine = _engine_for(request)
     try:
         status = engine.set_palettes(colour=body.colour, gobo=body.gobo, position=body.position,
-                                     cap=body.cap, role=body.role)
+                                     cap=body.cap, role=body.role, colour_source=body.colour_source,
+                                     energy_source=body.energy_source, manual_colours=body.manual_colours)
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"status": "ok", **status}

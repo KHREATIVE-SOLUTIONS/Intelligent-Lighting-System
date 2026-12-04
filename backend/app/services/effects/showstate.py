@@ -34,6 +34,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SCHEMA_VERSION = 1
+# #73 added fields a version 1 reader may ignore (colour_source, energy_source,
+# version_minor): the minor version counts those, the version only a breaking change.
+SCHEMA_VERSION_MINOR = 1
 MESSAGE_TYPE = "showstate"
 SOURCE = "lighting"                      # what this app calls itself in `source`
 RATE_HZ = 30.0
@@ -179,15 +182,24 @@ def build_message(engine: Any, seq: int = 0) -> Dict[str, Any]:
         "locked": bool(getattr(engine, "_clock_locked", False)),
     }
 
-    link = getattr(engine, "showstate_link", None)
-    following = role == ROLE_FOLLOW and link is not None and link.fresh(now) is not None
+    # #73: following is a follow colour source (the VJ app, or a human VJ's output) with
+    # a fresh reading; colour_source says which.
+    source_following = getattr(engine, "_source_following", None)
+    if source_following is not None:
+        following = bool(source_following(now))
+    else:
+        link = getattr(engine, "showstate_link", None)
+        following = role == ROLE_FOLLOW and link is not None and link.fresh(now) is not None
     return {
         "type": MESSAGE_TYPE,
         "version": SCHEMA_VERSION,
+        "version_minor": SCHEMA_VERSION_MINOR,
         "source": SOURCE,
         "seq": int(seq),
         "t": round(now, 4),
         "role": role,
+        "colour_source": str(getattr(settings, "colour_source", "lead")),
+        "energy_source": str(getattr(settings, "energy_source", "local")),
         "following": bool(following),
         "palette": palette,
         "energy": energy,

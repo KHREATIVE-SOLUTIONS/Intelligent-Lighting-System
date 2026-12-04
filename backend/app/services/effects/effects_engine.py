@@ -43,6 +43,7 @@ from .decision_engine import (
 from .lfo_engine import LFOEngine
 from . import live_dimmer
 from . import busking, dimmer_auto, dimmer_hits, dimmer_mix, group_dimmer, palette_cap, palettes, showstate
+from . import colour_source
 from . import move_in_black, movement_link
 from . import strobe_safety
 from .fixture_groups import fixture_dimmer_curve, strobe_drive_channel
@@ -876,6 +877,10 @@ class EffectsEngine:
         # #72: the show-state link with the VJ app (showstate.py): what it last
         # sent, followed only when the role (a palette setting) is follow.
         self.showstate_link = showstate.ShowStateLink()
+        # #73: follow_external's capture adapters (Spout, NDI, Resolume OSC) and the
+        # frame analyser. Nothing opens until the colour source is follow_external.
+        self.external_source = colour_source.ExternalSource(clock=lambda: float(self.time))
+        self._manual_seen: Optional[Tuple[str, ...]] = None    # the manual palette last asked for
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -3833,14 +3838,50 @@ class EffectsEngine:
     def _showstate_following(self) -> bool:
         return getattr(self.palette_settings, "role", showstate.ROLE_LEAD) == showstate.ROLE_FOLLOW
 
+    # --- #73: colour and energy source modes (colour_source.py) ----------------------
+
+    def _colour_source(self) -> str:
+        return getattr(self.palette_settings, "colour_source", colour_source.LEAD)
+
+    def source_keys(self, now: float) -> Optional[Tuple[Tuple[float, float, float], ...]]:
+        """#73: the colours the colour source leads with now (0-1 RGB), or None (lead,
+        or a follow source that is stale or has no colour)."""
+        mode = self._colour_source()
+        if mode == colour_source.FOLLOW_VJ:
+            return self.showstate_link.follow_keys(now)
+        if mode == colour_source.FOLLOW_EXTERNAL:
+            return self.external_source.follow_keys(now)
+        if mode == colour_source.MANUAL:
+            return colour_source.manual_keys(self.palette_settings.manual_colours)
+        return None
+
+    def source_level(self, now: float) -> Optional[float]:
+        """#73: the colour source's own energy 0-1, fresh, or None (lead and manual have none)."""
+        mode = self._colour_source()
+        if mode == colour_source.FOLLOW_VJ:
+            return self.showstate_link.follow_level(now)
+        if mode == colour_source.FOLLOW_EXTERNAL:
+            return self.external_source.follow_level(now)
+        return None
+
+    def _source_following(self, now: float) -> bool:
+        """A follow colour source with a fresh reading."""
+        mode = self._colour_source()
+        if mode == colour_source.FOLLOW_VJ:
+            return self.showstate_link.fresh(now) is not None
+        if mode == colour_source.FOLLOW_EXTERNAL:
+            return self.external_source.fresh(now) is not None
+        return False
+
     def tier_input_energy(self) -> float:
-        """#72: the energy the tiers read. `show_energy()`, except in follow with a
-        fresh VJ energy and music playing: moved part of the way toward the VJ's
-        (`showstate.bias_energy`). Levels, drops and hits never read it."""
+        """#72/#73: the energy the tiers read. `show_energy()`, except with the energy
+        source follow_source, a fresh source energy and music playing: moved part of
+        the way toward the source's (`showstate.bias_energy`). Levels, drops and hits
+        never read it."""
         energy = self.show_energy()
-        if not self._showstate_following():
+        if getattr(self.palette_settings, "energy_source", colour_source.ENERGY_LOCAL) != colour_source.ENERGY_FOLLOW:
             return energy
-        followed = self.showstate_link.follow_level(float(self.time))
+        followed = self.source_level(float(self.time))
         if followed is None or self._show_quiet():
             return energy
         return showstate.bias_energy(energy, followed)
@@ -4351,9 +4392,16 @@ class EffectsEngine:
         """#71, the one choke point: every fixture's colour onto the active palette,
         on the fixtures the DMX frame is rendered from and on the previs rows, so
         the console and the previs agree. Hues only: no dimmer is touched."""
+        # #73: follow_external's adapters run only while it is the colour source
+        # (its energy can be followed with the cap off, so this comes first).
+        try:
+            self.external_source.ensure(self._colour_source() == colour_source.FOLLOW_EXTERNAL)
+        except Exception:
+            logger.exception("Could not start or stop the external colour source")
         n = self.palette_settings.cap_colours
         cap = self.palette_cap
         if n is None:
+            self._manual_seen = None
             if cap.palette is not None or cap.pending is not None:
                 cap.reset()
                 self._palette_cap_section = None
@@ -4374,9 +4422,8 @@ class EffectsEngine:
                 section = (self._rebuild_section or "verse").lower()
                 cap.request_palette(section, int(getattr(self.busk_energy, "tier", 1) or 1),
                                     palette_cap.frame_keys(fixtures, n), drop=False, now=now)
-            # #72, follow: the VJ app's fresh colours, for a change landing on this frame.
-            cap.follow_keys = (self.showstate_link.follow_keys(now)
-                               if self._showstate_following() else None)
+            # #72/#73: the colour source's fresh colours, for a change landing on this frame.
+            self._palette_cap_source(now)
             bars = self._beat_clock_bars() if self._clock_locked else None
             beat_number = int(getattr(self.audio_state, "beat_number", 0) or 0) or None
             cap.step(now, bars, float(self._clock_period or 0.5), beat_number)
@@ -4388,6 +4435,35 @@ class EffectsEngine:
                         row.update(r=rgb[0], g=rgb[1], b=rgb[2])
         except Exception:
             logger.exception("Could not apply the palette cap on this frame")
+
+    _SOURCE_NAMES = {
+        colour_source.FOLLOW_VJ: ("follow", "followed colours"),
+        colour_source.FOLLOW_EXTERNAL: ("external", "external VJ colours"),
+        colour_source.MANUAL: ("manual", "manual palette"),
+    }
+
+    def _palette_cap_source(self, now: float) -> None:
+        """#73: hand the cap the colour source's colours (read only when a change
+        lands), and ask for a new manual palette on the next downbeat when the
+        operator picks one (or switches to manual)."""
+        cap = self.palette_cap
+        mode = self._colour_source()
+        cap.follow_keys = self.source_keys(now)
+        cap.follow_name, cap.follow_label = self._SOURCE_NAMES.get(mode, ("follow", "followed colours"))
+        cap.follow_hold = mode == colour_source.MANUAL
+        if mode != colour_source.MANUAL:
+            self._manual_seen = None
+            return
+        manual = tuple(self.palette_settings.manual_colours)
+        if manual == self._manual_seen:
+            return
+        self._manual_seen = manual
+        if cap.palette is None or self._palette_cap_resume is not None:
+            return          # the first palette (at once) or the idle look's return takes it anyway
+        p = cap.pending
+        section = p.section if p is not None and p.section else (self._rebuild_section or "verse").lower()
+        cap.request_palette(section, int(getattr(self.busk_energy, "tier", 1) or 1), cap.follow_keys or (),
+                            drop=False, now=now, name="manual", label="manual palette", kind="manual")
 
     def _palette_cap_idle_step(self, now: float) -> None:
         """The idle look (a long silence) shows one colour of its own: it becomes
@@ -4457,6 +4533,30 @@ class EffectsEngine:
     def showstate_status(self) -> Dict:
         return self.showstate_link.status(float(self.time), self.palette_settings.role)
 
+    def colour_source_status(self) -> Dict:
+        """#73, read only: the colour and energy sources, whether a follow source is
+        fresh, the manual palette, and every capture adapter (disabled ones with why)."""
+        now = float(self.time)
+        settings = self.palette_settings
+        mode = self._colour_source()
+        keys = self.source_keys(now)
+        level = self.source_level(now)
+        following = self._source_following(now)
+        energy_following = (settings.energy_source == colour_source.ENERGY_FOLLOW and level is not None
+                            and not self._show_quiet())
+        return {
+            "colour_source": mode,
+            "energy_source": settings.energy_source,
+            "choices": {"colour_source": list(colour_source.COLOUR_SOURCES),
+                        "energy_source": list(colour_source.ENERGY_SOURCES)},
+            "manual_colours": list(settings.manual_colours),
+            "following": following,
+            "keys": [showstate.rgb8(k) for k in keys] if keys else None,
+            "source_level": round(level, 4) if level is not None else None,
+            "energy_following": bool(energy_following),
+            "external": self.external_source.status(now),
+        }
+
     def _scheme_partner_of(self, colour: Tuple[float, float, float]):
         """The (bed, bars) that went with a scheme's beam colour, or None (a designed colour).
         Matched within a hair, not on exact floats, so a held colour always finds its bed."""
@@ -4514,6 +4614,7 @@ class EffectsEngine:
             },
             "cap": self.palette_cap_status(),
             "showstate": self.showstate_status(),
+            "source": self.colour_source_status(),
         }
 
     def set_palettes(self, **changes: Any) -> Dict:
@@ -6892,6 +6993,11 @@ class EffectsEngine:
     def stop(self):
         """Stop the effects engine."""
         self.running = False
+        # #73: close follow_external's capture adapters (its OSC port, its threads).
+        try:
+            self.external_source.ensure(False)
+        except Exception:
+            logger.exception("Could not stop the external colour source")
         # Stopped on purpose is not hung. Without this the watchdog would black
         # out the raw writes, test patterns and fixture tests that follow. The
         # stage refuses if the loop had already gone quiet and the fade begun.
