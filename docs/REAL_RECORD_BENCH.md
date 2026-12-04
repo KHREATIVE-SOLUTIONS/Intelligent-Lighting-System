@@ -170,7 +170,7 @@ between the corrections in dB.
    - So this is not a fault in the meter. It is the learning time, and on a real night it is
      what an operator at a low send would see for the first record.
 
-2. **The engine calls a new song inside one record.**
+2. **The engine calls a new song inside one record.** (Fixed by #67; see the #67 section.)
    - The engine called a new song in eight of the ten plays: Raving Energy at 30.7 s at both
      gains; Rhinoceros at 30.7 s at 0 dB only; Pixelland at 136.7 s (0 dB) and 130.8 s
      (-18 dB); Electrodoodle twice per play, at 77.1 and 120.2 s (0 dB) and at 77.7 and 149.7 s
@@ -240,6 +240,63 @@ with numbers, for its own backlog item.
 The test file's brightness check (`test_real_record_minus_18_db_is_as_bright_as_0_db_after_30_s`)
 asserts the #63 tolerance as asked and is a strict xfail carrying the measured numbers. It will
 fail as XPASS the day the send is learned fast enough on a real record.
+
+## #67: no false song changes inside one record
+
+Finding 2, fixed in `TrackChangeDetector` (`backend/app/services/audio/track_change.py`).
+
+- **Before / after** (this bench, five records, 150 s, 0 and -18 dB):
+  - Before: 9 song changes in 7 of the 10 plays. Electrodoodle 77.1, 120.2 s (0 dB) and
+    77.7, 149.7 s (-18 dB); Pixelland 136.7 s (0 dB) and 130.8 s (-18 dB); Raving Energy 30.7 s
+    at both gains; Rhinoceros 30.7 s (0 dB).
+  - After: 0 song changes in 10 plays.
+  - The point 2 count above, "eight of the ten plays", was a miscount: its own list, and this
+    run, give seven.
+- **Cause 1: tempo re-reads (7 of the 9 calls).**
+  - The tracker re-read each record's pulse at another metrical level: Raving Energy
+    60.9 -> 121.9, Rhinoceros 63 -> 126, Electrodoodle 60 -> 120 -> 80. Each was taken as a new
+    tempo.
+  - The Raving Energy and Rhinoceros re-reads were held from 13 s and fired the instant
+    `MIN_TRACK_S` (30 s) allowed.
+  - Fix: half, double and 3:2 either way count as the same tempo, and the reference moves to the
+    level now read. A new tempo found before `MIN_TRACK_S` becomes the reference instead of a
+    pending change.
+- **Cause 2: Pixelland modulates (2 calls).**
+  - It moves from C major to B flat minor at about 120 s (a Krumhansl key estimate on the
+    detector's own chroma). This is a real key change inside one record, and its novelty (0.88)
+    is higher than a synthetic blend's (0.82), so no threshold or hold separates them.
+  - What differs is how long the harmony sits between `NOVELTY_LEARN` (0.30) and `NOVELTY_ON`
+    (0.65) before reading as a new key: 38-40 s on Pixelland, 7 s and 18 s on the 16 and 32 bar
+    synthetic blends.
+  - Fix: past `MAX_DRIFT_S` (24 s) the profile learns the new harmony instead of calling.
+  - Rejected: letting the profile learn a section once the music returns home. Replayed, it
+    raised Pixelland's late novelty to 1.06 and called at 127 s.
+- **Gain dependence.** Chroma is normalised per frame. The gain only reached the decision through
+  the tempo path: which metrical level was read, and when the tempo was trusted. On these plays
+  both causes fired at both gains.
+- **Real track changes still caught.**
+  - Synthetic blend timings are unchanged (107.04, 135.0 and 101.01 s).
+  - Pixelland's first 75 s then Exit the Premises is called once (replayed analyser inputs): hard
+    cut 32 s after the join at 0 dB and 22 s at -18 dB, 4 s crossfade 17 s.
+  - These two records share a key (harmonic novelty peaks at 0.36), so the call is on tempo
+    (115 -> 128). The detector calls about 5 s after the analyser trusts the new tempo. The rest
+    is the analyser withholding tempo for up to 20 s after the cut, and that delay depends on the
+    gain.
+- **Brightness between gains** after both sends are learned (this run, before -> after):
+  - Pixelland -19.6% -> -13.5%, Electrodoodle -20.0% -> -15.5%, Raving Energy -27.3% -> -12.0%.
+  - Exit the Premises -25.0% unchanged. Rhinoceros +7.3% -> -26.7%.
+  - Every record still misses #63's tolerance: the cold start (point 1) is unchanged.
+- **Tests:**
+  - `tests/test_real_record_song_hold.py` (opt in): each record at both gains, and the join
+    (hard cut and 4 s crossfade, within 40 s).
+  - Unit tests in `tests/unit/test_track_change.py` for metrical re-reads, a stale pre-30 s tempo,
+    and a key reached after 16 s against 36 s in the middle zone.
+- **New limits:**
+  - A beatmatched blend that spends more than 24 s in the middle zone is now missed on harmony.
+    That is a blend longer than about 40 bars at 126 BPM. It is still caught on tempo if the
+    tempo moves.
+  - A real change between records whose tempos sit at a half, double or 3:2 ratio (within 4%) is
+    caught only on harmony.
 
 ## Known limits
 

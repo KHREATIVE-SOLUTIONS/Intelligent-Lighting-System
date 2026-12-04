@@ -221,7 +221,8 @@ def test_real_record_the_send_is_learned_18_db_apart(real_plays):
     "#66 finding: from a cold start the send is trusted only 60-90 s into a real record and "
     "converges by about 90-130 s (#63's documented cold-start limit), so after 30 s Pixelland "
     "at -18 dB renders 31.8% dimmer than at 0 dB (0.0270 against 0.0395 rig mean); after both "
-    "sends are learned still 19.6% (decisions diverge: a false track change at 136 s vs 130 s). "
+    "sends are learned still 19.6% (decisions diverge: a false track change at 136 s vs 130 s; "
+    "after #67 removed it, 26.7% and 13.5%). "
     "See docs/REAL_RECORD_BENCH.md."))
 def test_real_record_minus_18_db_is_as_bright_as_0_db_after_30_s(real_plays):
     res = RRB.compare_gains(real_plays[0.0], real_plays[-18.0])
