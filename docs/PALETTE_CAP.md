@@ -52,6 +52,10 @@ Code: `backend/app/services/effects/palette_cap.py`, wired in `EffectsEngine._em
 - **No locked clock means no bar grid.** A change then lands on the analyser's next beat one, or after 2 s.
 - **First palette:** the show's first frame (or the cap switched on mid-song) takes the section's palette
   at once.
+- **The idle look.** After a minute of silence the idle look's one colour (warm by default) becomes the
+  palette at once, since silence has no downbeat. When it fades out, the music's palette comes back on the
+  next downbeat. Neither is a musical change, so neither is held to the no-repeat rule, and section
+  requests made during the idle look are not taken.
 
 ## The crossfade rule
 

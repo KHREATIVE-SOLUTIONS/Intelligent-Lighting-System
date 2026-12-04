@@ -238,9 +238,15 @@ class PaletteCap:
     # --- requests from the engine ---------------------------------------------------
 
     def request_palette(self, section: str, tier: int, keys: Iterable[Sequence[float]], *,
-                        drop: bool, now: float, turn: int = 0, name: str = "", label: str = "") -> None:
-        """A section change (or a drop) asks for its palette; it lands on the next downbeat."""
-        self.pending = _Pending(kind="drop" if drop else "section", section=str(section or ""),
+                        drop: bool, now: float, turn: int = 0, name: str = "", label: str = "",
+                        kind: Optional[str] = None) -> None:
+        """A section change (or a drop) asks for its palette; it lands on the next downbeat.
+
+        `kind` "idle": the idle look's own colour after a long silence, landed at
+        once (silence has no downbeat). "resume": the music's palette back when
+        the idle look ends, on the next downbeat. Neither is a musical palette
+        change, so neither is held to the no-repeat rule."""
+        self.pending = _Pending(kind=kind or ("drop" if drop else "section"), section=str(section or ""),
                                 tier=int(tier), keys=tuple(tuple(k)[:3] for k in keys if k is not None),
                                 name=name, label=label, turn=int(turn), asked_at=float(now))
 
@@ -279,7 +285,9 @@ class PaletteCap:
         else:
             keys = distinct_keys(p.keys, self.n)
             pal = CapPalette(p.name or "section", p.label or (p.name or "section"), keys) if keys else None
-            if pal is None or not any(is_chromatic(k) for k in pal.keys) or pal.same_as(self.palette):
+            musical = p.kind in ("section", "drop")
+            if pal is None or not any(is_chromatic(k) for k in pal.keys) or \
+                    (musical and pal.same_as(self.palette)):
                 pal = library_palette(p.section, p.tier, self.n, self.palette)
             self.palette = pal
             self.turn = int(p.turn or 0)
@@ -321,6 +329,8 @@ class PaletteCap:
             return False
         if self.palette is None:
             return p.kind != "turn"            # the first palette: at once
+        if p.kind == "idle":
+            return True                        # silence has no downbeat
         if bars is not None:
             if not (-1.0e9 < bars < 1.0e9):
                 return False

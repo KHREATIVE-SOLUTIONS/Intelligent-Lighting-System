@@ -870,6 +870,8 @@ class EffectsEngine:
         self.palette_cap = palette_cap.PaletteCap()
         self._palette_slots: Dict[str, int] = {}
         self._palette_cap_section: Optional[str] = None   # the legacy renderer's section, as last seen
+        # While the idle look has the rig: the music's palette and turn, to come back to.
+        self._palette_cap_resume: Optional[Tuple[Any, int]] = None
         # D7: the layer order (look, auto, operator, safety), each layer's HTP
         # or LTP and playback level, and each group's level (dimmer_mix).
         self.dimmer_mix = dimmer_mix.DimmerMixer()
@@ -4298,6 +4300,8 @@ class EffectsEngine:
             return
         self._palette_cap_sync(n)
         cap = self.palette_cap
+        if self._palette_cap_resume is not None:
+            return          # the idle look has the rig; the music's palette comes back after it
         if change_kind == busking.COLOUR and cap.palette is not None:
             cap.request_turn(section, float(self.time))
             return
@@ -4322,6 +4326,7 @@ class EffectsEngine:
             if cap.palette is not None or cap.pending is not None:
                 cap.reset()
                 self._palette_cap_section = None
+            self._palette_cap_resume = None
             return
         try:
             fixtures = list(self.fixtures.fixtures.values())
@@ -4332,6 +4337,7 @@ class EffectsEngine:
             if not (self.config.auto_mode and self._rebuild_busker_enabled):
                 self._palette_slots.clear()      # the legacy renderer gives no slots
                 self._palette_cap_observe_legacy(fixtures, n, now)
+            self._palette_cap_idle_step(now)
             if cap.palette is None and cap.pending is None:
                 # Nothing asked yet (switched on mid-song): the section's palette, now.
                 section = (self._rebuild_section or "verse").lower()
@@ -4349,6 +4355,30 @@ class EffectsEngine:
         except Exception:
             logger.exception("Could not apply the palette cap on this frame")
 
+    def _palette_cap_idle_step(self, now: float) -> None:
+        """The idle look (a long silence) shows one colour of its own: it becomes
+        the palette at once, and the music's palette comes back on the downbeat
+        after the idle look has gone."""
+        cap = self.palette_cap
+        idle = self._idle_mix > 0.0
+        if idle and self._palette_cap_resume is None:
+            pal = cap.palette
+            self._palette_cap_resume = (pal, cap.turn) if pal is not None else (None, 0)
+            _, spec = self._idle_look_spec()
+            rgb = spec["rgb"]
+            if rgb is None:
+                base = self._rebuild_base_color
+                rgb = (base.r, base.g, base.b)
+            cap.request_palette("idle", 0, (tuple(rgb),), drop=False, now=now, name="idle",
+                                label="idle look", kind="idle")
+        elif not idle and self._palette_cap_resume is not None:
+            pal, turn = self._palette_cap_resume
+            self._palette_cap_resume = None
+            if pal is not None:
+                section = (self._rebuild_section or "verse").lower()
+                cap.request_palette(section, 1, pal.keys, drop=False, now=now, turn=turn,
+                                    name=pal.name, label=pal.label, kind="resume")
+
     def _palette_cap_sync(self, n: int) -> None:
         """A new N (or the cap switched back on) starts afresh: the next palette lands at once."""
         cap = self.palette_cap
@@ -4356,6 +4386,7 @@ class EffectsEngine:
             cap.n = n
             cap.reset()
             self._palette_cap_section = None
+            self._palette_cap_resume = None
 
     def _palette_cap_observe_legacy(self, fixtures: List[Fixture], n: int, now: float) -> None:
         """The legacy renderer gives no slots and no change points: a change of

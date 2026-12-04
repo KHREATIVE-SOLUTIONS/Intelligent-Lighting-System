@@ -339,6 +339,22 @@ def test_a_repeat_is_refused_white_and_black_pass_and_brightness_is_kept():
     assert min(C.hue_distance(h * 360.0, C._hsv(k)[0]) for k in cap.palette.keys) < 0.5
 
 
+def test_the_idle_look_brings_its_own_colour_at_once_and_the_music_palette_returns_on_a_downbeat():
+    cap = C.PaletteCap(n=3)
+    music = (P._hsv(280, 0.9), P._hsv(45))
+    cap.request_palette("verse", 1, music, drop=False, now=0.0)
+    cap.step(0.0, 0.0, 0.5)
+    warm = ((1.0, 0.55, 0.2),)
+    cap.request_palette("idle", 0, warm, drop=False, now=70.0, kind="idle")
+    cap.step(70.0, 3.6, 0.5)                    # mid bar: silence has no downbeat to wait for
+    assert cap.palette.keys == warm and cap.history[-1].kind == "idle"
+    cap.request_palette("verse", 1, music, drop=False, now=80.0, kind="resume")
+    cap.step(80.0, 9.5, 0.5)
+    assert cap.palette.keys == warm             # waits for the downbeat
+    cap.step(80.3, 10.01, 0.5)
+    assert cap.palette.keys == music and cap.history[-1].kind == "resume"   # not refused as a repeat
+
+
 def test_off_is_the_show_before_the_cap():
     manager, _ = create_venue_rig("club_night")
     a, b = Show(manager), Show(create_venue_rig("club_night")[0])
