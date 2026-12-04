@@ -29,6 +29,16 @@ GREEN, ORANGE = [0, 255, 0], [255, 128, 0]          # 120 and 30 degrees: no lib
 VJ_HUES = [120.0, 30.1]
 
 
+@pytest.fixture
+def steady_wall_clock(monkeypatch):
+    """The beat clock adds the wall time since the last frame to each analysis
+    block (`_beat_clock_observe`), so two runs of one show differ by how busy the
+    machine is. Held still, twin runs are exactly comparable."""
+    from app.services.effects import effects_engine as EE
+
+    monkeypatch.setattr(EE.time, "monotonic", lambda: 1000.0)
+
+
 def vj_message(keys=(GREEN, ORANGE), level=None, tier=None, **extra):
     msg = {"type": "showstate", "version": 1, "source": "vj"}
     if keys is not None:
@@ -175,7 +185,7 @@ def _changes(show):
 
 
 @pytest.mark.parametrize("n", [2, 3])
-def test_follow_biases_the_palette_toward_the_vj_but_the_cap_and_change_rule_hold(n):
+def test_follow_biases_the_palette_toward_the_vj_but_the_cap_and_change_rule_hold(n, steady_wall_clock):
     worst, faded, agree = [], [], []
     check = _frame_check(n, worst, faded, agree)
 
@@ -342,14 +352,33 @@ def test_extra_fields_are_allowed_and_the_parse_keeps_bytes_as_0_to_1():
 # --- the beat clock stays local --------------------------------------------------------------
 
 
-def test_a_followed_show_state_never_moves_the_beat_clock():
+def test_a_followed_show_state_never_moves_the_beat_clock(steady_wall_clock):
     clockish = vj_message(level=0.9, clock={"bpm": 90.0, "beat_phase": 0.5, "bar_phase": 0.75,
                                              "beat_count": 999, "locked": True}, bpm=90.0)
+    def pulsed(engine, feed=None):
+        # A kick at 128 BPM: the clock locks to it, so a moved clock would show.
+        beat_s, beat, n = 60.0 / 128.0, 0, 0
+        for i in range(1500):
+            if feed is not None:
+                feed(engine)
+            if i % 3 == 0:
+                t = i * DT
+                on = t - beat * beat_s >= 0.0
+                if on:
+                    beat += 1
+                    n += 1
+                engine.update_audio(energy=0.9 if on else 0.25, bass=0.9 if on else 0.2, mid=0.4, high=0.3,
+                                    is_beat=on, beat_number=n, spectral_flux=0.4 if on else 0.02, bpm=128,
+                                    programme_level=0.6, tempo_confidence=0.9)
+            engine.update(DT)
+
     quiet = _energy_engine("follow")
     fed = _energy_engine("follow")
-    _run(quiet, 600, 0.5)
-    _run(fed, 600, 0.5, feed=lambda e: e.showstate_receive(clockish))
-    assert fed.showstate_link.accepted == 600
+    pulsed(quiet)
+    pulsed(fed, feed=lambda e: e.showstate_receive(clockish))
+    assert fed.showstate_link.accepted == 1500
+    assert fed._clock_locked, "the clock never locked: the comparison would be of an idle clock"
+    assert 60.0 / fed._clock_period == pytest.approx(128.0, abs=3.0)      # the music's tempo, not the 90 sent
     for name in ("_clock_period", "_clock_beats", "_clock_bar_offset", "_clock_locked", "beat_phase", "bar_phase"):
         assert getattr(fed, name) == getattr(quiet, name), name
     # And nothing in the link's code writes one of the engine's clock fields.

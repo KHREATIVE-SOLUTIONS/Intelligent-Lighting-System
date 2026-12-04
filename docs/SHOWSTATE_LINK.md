@@ -61,7 +61,7 @@ names against it; the `version` field exists so either side can change it safely
 | `type` | string | Always `"showstate"`. |
 | `version` | integer | The schema version, `1`. A change that breaks a reader raises it. |
 | `source` | string | Always `"lighting"`. A message with this source is never followed, so an echo is harmless. |
-| `seq` | integer | Counts up from 0 on each connection. A gap means messages were skipped. |
+| `seq` | integer | Counts up by one per message sent, from 0 on each connection. |
 | `t` | seconds | The engine's clock: seconds since the engine started. Use it only for differences. |
 | `role` | `"lead"` \| `"follow"` | The Lighting app's role setting. |
 | `following` | bool | True when the role is follow and a fresh VJ show-state is being followed. |
@@ -77,17 +77,20 @@ names against it; the `version` field exists so either side can change it safely
 | `crossfading` | bool | True during the one-beat crossfade after a change. `keys` is already the new palette. |
 | `source` | `"cap"` \| `"frame"` | `cap`: the #71 palette. `frame`: the cap is off, so `keys` are the frame's own 3 most used hues, fully saturated, and `name` is null. |
 
-### `energy`: the local reading
+### `energy`
 
-The energy is always the local reading, even when following. The VJ's energy is never sent back, so the
-two apps cannot feed each other.
+`level` and `relative` are always the local reading, even when following. `tier` is the tier the show
+actually runs on, so in follow it has the VJ's bias in it.
+
+To keep the two apps from feeding each other, the VJ app should follow `level` (or its own analysis),
+not `tier`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `tier` | `"calm"` \| `"mid"` \| `"high"` \| null | The energy tier the show runs on: the mean energy of each whole bar, with hysteresis. It goes up at 0.45 and 0.70 and down at 0.35 and 0.58. In follow, this is the biased tier (see below). Null before the first frame. |
+| `tier` | `"calm"` \| `"mid"` \| `"high"` \| null | The energy tier the show runs on: the mean energy of each whole bar, with hysteresis. It goes up at 0.45 and 0.70 and down at 0.35 and 0.58. In follow, this is the biased tier (see below). Null until the automatic look engine's first frame, and the last tier stays while the automatic look engine is off (the legacy renderer has no tiers). |
 | `tier_index` | 0 \| 1 \| 2 \| null | The same tier as a number. |
-| `level` | 0–1 | The energy the tiers read: gain free (measured against the track, so the input gain does not move it) when the analyser publishes that, else the raw level. Unbiased. |
-| `relative` | number \| null | The analyser's gain-free level relative to the track's reference loudness (about 1 on the track's loud parts). Null until the analyser has a reference. |
+| `level` | 0–1 | The local energy the tiers start from, unbiased. It is gain free (measured against the track, so the input gain does not move it) when the analyser publishes that, else the raw level. |
+| `relative` | number \| null | The analyser's level as an amplitude ratio to its reference level for the track (1.0 = the reference), unclipped. Null when the analyser publishes none (no reference yet, or no analyser). |
 
 ### Section and drop
 
@@ -219,8 +222,10 @@ is `/showstate`, with one string argument: the message's JSON, as above.
     ignores both. The published level stays local.
   - **Ignored:** 27 malformed messages (the last good one stands), an oversized one, everything in lead,
     and a stale one, which stops the bias in both palette and energy.
-  - **Beat clock:** a twin engine fed a conflicting clock keeps the same clock fields, and the link's code
-    writes none.
+  - **Beat clock:** a twin engine locked to a 128 BPM kick and fed a conflicting 90 BPM clock keeps the
+    same clock fields, and the link's code writes none.
+  - The two twin-run tests hold the wall clock still, which the beat clock otherwise mixes into stepped
+    frames, so they compare exactly under any load.
 - `backend/tests/integration/test_api_showstate.py`:
   - The role round-trips through the API and `palettes.json`; a 422 changes nothing.
   - `GET /api/effects/showstate`.
