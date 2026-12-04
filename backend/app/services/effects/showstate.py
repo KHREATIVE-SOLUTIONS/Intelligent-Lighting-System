@@ -25,6 +25,10 @@ Nothing received is trusted: a message that is not exactly the schema, or is
 older than `STALE_S` by the time it would be used, is ignored.
 
 The role is saved with the palette settings (`palettes.json`).
+
+#76: the published tier's memory (its 0.03 band going down) moves once every
+engine frame (`ShowTier.advance`, from `EffectsEngine.update`). Building a
+message only reads it.
 """
 
 from __future__ import annotations
@@ -59,6 +63,9 @@ TIER_LINES: Tuple[float, ...] = (0.30, 0.55, 0.80)
 # Going down, a tier is left only this far under its line, so a level sitting on a
 # line does not flicker the published tier.
 TIER_HYSTERESIS = 0.03
+# Where each tier above calm is left going down (the same sums classify_tier makes).
+_TIER_FLOORS: Tuple[float, ...] = tuple(line - TIER_HYSTERESIS for line in TIER_LINES)
+_LINE_MID, _LINE_HIGH, _LINE_PEAK = TIER_LINES
 # A VJ that sends a tier and no level: the level taken for each tier (the middle of
 # its band; peak is the middle of 0.80 to 1).
 TIER_LEVELS = {"calm": 0.15, "mid": 0.425, "high": 0.675, "peak": 0.90}
@@ -148,7 +155,11 @@ class ShowTier:
 
     The level's own tier is tracked underneath a drop, so when the drop ends the
     tier is the level's again at once, not a held peak. It reads only the level
-    it is given, so asking twice with the same level answers the same."""
+    it is given, so asking twice with the same level answers the same.
+
+    #76: the engine moves the memory once a frame (`advance`), whether or not
+    anyone is reading. A reader asks `read`, which changes nothing, so readers
+    at any rate, or none for a while, see the same tier."""
 
     def __init__(self) -> None:
         self.reset()
@@ -161,6 +172,37 @@ class ShowTier:
         self.level_tier = classify_tier(level, False, self.level_tier)
         self.tier = classify_tier(level, drop, self.level_tier)
         return self.tier
+
+    def advance(self, level: Any) -> None:
+        """#76: one engine frame. Moves the level's memory exactly as `observe`
+        does, with plain comparisons and nothing built. The drop is not needed
+        here: it never moves the memory, and `read` puts its peak on top."""
+        try:
+            v = float(level)
+        except (TypeError, ValueError):
+            v = 0.0
+        if not 0.0 <= v <= 1.0:                    # out of range, infinite or NaN
+            v = 1.0 if 1.0 < v < math.inf else 0.0
+        if v >= _LINE_PEAK:
+            plain = 3
+        elif v >= _LINE_HIGH:
+            plain = 2
+        elif v >= _LINE_MID:
+            plain = 1
+        else:
+            plain = 0
+        tier = self.level_tier
+        if tier is None or plain >= tier:
+            self.level_tier = plain
+            return
+        while tier > 0 and v < _TIER_FLOORS[tier - 1]:
+            tier -= 1
+        self.level_tier = tier
+
+    def read(self, level: Any, drop: bool = False) -> int:
+        """#76: the tier to publish for `level` now, from the memory as the last
+        frame left it. Changes nothing, however often it is asked."""
+        return classify_tier(level, drop, self.level_tier)
 
     @property
     def name(self) -> Optional[str]:
@@ -211,10 +253,11 @@ def build_message(engine: Any, seq: int = 0) -> Dict[str, Any]:
 
     # Energy: the local, gain-free reading, never the followed one (the two apps would echo).
     # #75: the tier is the approved show-state tier of that same level (peak while `drop`),
-    # not the dimmer's own tier.
+    # not the dimmer's own tier. #76: the engine's frame moves the tier's memory; a
+    # message only reads it.
     level = engine.show_energy()
     tracker = getattr(engine, "showstate_tier", None)
-    tier = tracker.observe(level, drop) if isinstance(tracker, ShowTier) else classify_tier(level, drop)
+    tier = tracker.read(level, drop) if isinstance(tracker, ShowTier) else classify_tier(level, drop)
     relative = getattr(engine, "_energy_relative", None)
     energy = {
         "tier": TIERS[tier],

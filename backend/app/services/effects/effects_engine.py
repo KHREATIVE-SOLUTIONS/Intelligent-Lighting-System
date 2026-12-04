@@ -878,7 +878,8 @@ class EffectsEngine:
         # sent, followed only when the role (a palette setting) is follow.
         self.showstate_link = showstate.ShowStateLink()
         # #75: the published show-state tier's memory (calm / mid / high / peak). Only the
-        # message reads it; the dimmer and the look engine keep `busk_energy`.
+        # message reads it; the dimmer and the look engine keep `busk_energy`. #76: it
+        # moves once a frame in `update`, never when a message is built.
         self.showstate_tier = showstate.ShowTier()
         # #73: follow_external's capture adapters (Spout, NDI, Resolume OSC) and the
         # frame analyser. Nothing opens until the colour source is follow_external.
@@ -5696,6 +5697,9 @@ class EffectsEngine:
         # feed that is no longer arriving.
         self._audio_loss_check()
         self._settle_if_audio_lost(delta_time)
+        # #76: the published show-state tier's memory moves every frame, read or not
+        # (after the settle above, which moves the level it reads). Readers only read.
+        self.showstate_tier.advance(self.show_energy())
         self._idle_look_step(delta_time)
 
         # Update decision engine - genre-aware mode when pro lighting is active
