@@ -1418,7 +1418,8 @@ been moved since. Only where the record held some, the answer adds
 `message` a sentence on them, and the GET preview `pillar_slides`;
 `available` and the applied answer's `undo_available` count them. Every other
 answer is as it was. `DELETE .../room-shell?restore_fixtures=true` does not put
-them back (it is as it was before #74; see "What backlog #74 built").
+them back (it is as it was before #74) but keeps them in the record, so this
+undo still can afterwards; see "What backlog #74 built".
 
 ### `PUT /api/rigs/{rig_id}/fixtures/{fixture_id}/position`
 
@@ -2018,10 +2019,16 @@ while Edit Room's Undo did put back a pillar's slides.
 - **The UI**: `undoCount` counts `pillar_slides` too, so a scan that only slid
   shows **Undo room scan moves**, and the result names a slid fixture left
   alone with the rest.
+- **Taking the room off** with its fixtures
+  (`DELETE .../room-shell?restore_fixtures=true`) still leaves a slid fixture
+  where it was slid (a test pins that, and whether it should is an open
+  question), but now keeps its slide in the record instead of dropping it:
+  the answer says "Undo room scan moves still puts it back.", and it does.
+- **A second scan** carries an earlier slide's `from` only where it slid the
+  fixture on from where the first left it; one a person moved in between goes
+  back only to where they put it.
 - **What is as it was**: Edit Room's pillar Undo (`room-shell/undo`) and its
-  slides; `DELETE .../room-shell?restore_fixtures=true`, which still leaves a
-  slid fixture where it was slid (a test pins that, and the question of
-  whether it should is open); and the still-open rule on whether a pillar
+  slides, and the still-open rule on whether a pillar
   rename, or any change other than a move or resize, slides a fixture already
   inside it: untouched and not assumed either way.
 - **A fixture put back stands inside the pillar again.** The room stays after

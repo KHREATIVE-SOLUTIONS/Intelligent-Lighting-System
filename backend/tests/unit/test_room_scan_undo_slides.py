@@ -48,6 +48,13 @@ def test_a_second_scan_keeps_the_first_from_and_the_last_to_and_the_first_scans_
     assert recorded_slides(first)[0]["to"]["x"] == 2.4
 
 
+def test_a_fixture_moved_between_the_two_scans_goes_back_only_to_where_it_was_put():
+    first = record_moves(None, [], "a.obj", [slide(1, 2.0, 2.4)])
+    # A person dragged it to 3.0 before the second scan slid it on to 3.3.
+    second = record_moves(first, [], "b.obj", [slide(1, 3.0, 3.3)])
+    assert recorded_slides(second) == [slide(1, 3.0, 3.3)]
+
+
 def test_the_words():
     assert slides_put_back_words(1, 0) == "1 fixture the scan slid out of a pillar put back where it stood before it."
     assert slides_put_back_words(2, 1) == (

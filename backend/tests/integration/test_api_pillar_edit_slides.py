@@ -167,8 +167,8 @@ class TestFromTheScan:
         # A place only: its tags are as they were.
         assert spot["tags"] == before["tags"] and spot["position_y"] == 1.0
 
-        # Not in the scan's undo record, which only puts back template guesses: taking the room off
-        # with its fixtures leaves the slid one where it was slid, and says nothing of it.
+        # Taking the room off with its fixtures leaves the slid one where it was slid, and does not
+        # list it as skipped. (Backlog #74: the scan's own Undo can still put it back afterwards.)
         removed = await client.delete(f"/api/rigs/{rig_id}/room-shell", params={"restore_fixtures": True})
         assert removed.status_code == 200, removed.text
         assert all(entry["name"] != "Spot 1" for entry in removed.json()["skipped_fixtures"])

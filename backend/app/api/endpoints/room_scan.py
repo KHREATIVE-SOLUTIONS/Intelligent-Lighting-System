@@ -139,8 +139,8 @@ from app.services.room_scan.outline_edit import (
 )
 from app.services.room_scan.suggest import TAG_SCAN_HINT, turned_rotation
 from app.services.room_scan.undo import (
-    pillar_words as undo_pillar_words, plan_undo, record_moves, recorded_slides, restore, slides_put_back_words,
-    undo_count, undo_message,
+    PILLAR_SLIDES, pillar_words as undo_pillar_words, plan_undo, record_moves, recorded_slides, restore,
+    slides_kept_words, slides_put_back_words, undo_count, undo_message,
 )
 from app.services.venue_import.apply import SOURCE_TEMPLATE, is_unconfirmed, with_position_source
 
@@ -471,14 +471,23 @@ def _undo_moves(rig: Rig, keep_clear_of_pillars: bool = True, put_back_slides: b
     restore(plan)
     # Spent whether or not anything was skipped: what was skipped is what a
     # person has placed since, and that is not the scan's to take back later.
-    rig.room_scan_undo = None
+    # Backlog #74: slides this call was not asked to put back stay in the record, so the scan's
+    # Undo can still put them back afterwards (their `from` is kept nowhere else).
+    kept = recorded_slides(rig.room_scan_undo) if not put_back_slides else []
+    previous = rig.room_scan_undo or {}
+    rig.room_scan_undo = (
+        {"file": previous.get("file"), "applied_at": previous.get("applied_at"), "moves": [], PILLAR_SLIDES: kept}
+        if kept else None
+    )
     words = [*undo_pillar_words(plan)]
+    if kept:
+        words.append(slides_kept_words(len(kept)))
     if slides:
         # A record of pillar slides alone is not "no room scan moves to undo".
         if restored or plan.skipped:
             words.insert(0, undo_message(len(restored), len(plan.skipped)))
         words.append(slides_put_back_words(len(slid_back), len(slides_skipped)))
-    else:
+    elif not kept or restored or plan.skipped:
         words.insert(0, undo_message(len(restored), len(plan.skipped)))
     answer: Dict[str, Any] = {
         "rig_id": rig.id,
@@ -523,6 +532,10 @@ async def undo_room_scan_moves(rig_id: int, db: AsyncSession = Depends(get_db)):
     A fixture a person has tapped, confirmed, dragged or moved since is not
     touched; it comes back in `skipped_fixtures` with the reason. The stored
     room stays. Nothing reaches a device.
+
+    Backlog #74: a fixture the scan slid out of one of its pillars goes back
+    to exactly where it stood (`pillar_slides_restored`), confirmed or not,
+    unless it has been moved since (`pillar_slides_skipped`).
     """
     rig = await _rig_with_fixtures(db, rig_id)
     answer = _undo_moves(rig)

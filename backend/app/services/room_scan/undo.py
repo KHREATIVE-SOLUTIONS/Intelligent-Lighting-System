@@ -13,6 +13,11 @@ in flash-and-tap, confirmed, dragged, fitted between two taps, moved in the
 layout view, or removed from the rig) is left alone and reported, with the
 reason.
 
+Backlog #74: the record also keeps the fixtures the scan slid out of its
+pillars (`pillar_slides`). They are not template guesses, so they are not
+planned here: the caller puts them back to exactly their `from` with
+carry.put_back, the function the room's own Undo uses for a pillar's slides.
+
     record = record_moves(previous_record, moved, file)   # at apply
     plan   = plan_undo(rig.fixtures, record)              # read-only
     restore(plan)                                         # writes the fixtures
@@ -83,8 +88,14 @@ def _merged_slides(
     Each is the apply answer's `pillar_slides` entry (carry.py's shape:
     rig_fixture_id, name, from, to, clear_of). A fixture both slid keeps the
     place it stood before either (the earlier `from`) and where it stands now
-    (the later `to`), so one undo takes it all the way back.
+    (the later `to`), so one undo takes it all the way back, but only where the
+    second slide started where the first left it: one a person moved in
+    between goes back only as far as where they put it.
     """
+    def chained(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+        left, started = _unpoint(before.get("to")), _unpoint(after.get("from"))
+        return left is not None and started is not None and _same_place(left, started)
+
     earlier = {
         entry.get("rig_fixture_id"): entry
         for entry in ((previous or {}).get(PILLAR_SLIDES) or [])
@@ -94,7 +105,7 @@ def _merged_slides(
     for slide in slides or []:
         before = earlier.pop(slide.get("rig_fixture_id"), None)
         entry = dict(slide)
-        if before and isinstance(before.get("from"), dict):
+        if before and isinstance(before.get("from"), dict) and chained(before, slide):
             entry["from"] = dict(before["from"])
         entries.append(entry)
     entries.extend(earlier.values())
@@ -347,6 +358,16 @@ def slides_put_back_words(restored: int, skipped: int) -> str:
             f"{'it has' if skipped == 1 else 'they have'} been moved since."
         )
     return " ".join(parts)
+
+
+def slides_kept_words(kept: int) -> str:
+    """For taking the room off with its fixtures: the pillar slides it leaves to the scan's Undo (backlog #74)."""
+    lights = f"{kept} fixture{'' if kept == 1 else 's'}"
+    return (
+        f"{lights} the scan slid out of a pillar {'was' if kept == 1 else 'were'} left where "
+        f"{'it was' if kept == 1 else 'they were'} slid; Undo room scan moves still puts "
+        f"{'it' if kept == 1 else 'them'} back."
+    )
 
 
 def undo_message(restored: int, skipped: int) -> str:

@@ -111,6 +111,28 @@ class TestScanUndoPutsSlidesBack:
         assert place(spot) == point(first["applied"]["pillar_slides"][0]["from"])
 
     @pytest.mark.asyncio
+    async def test_taking_the_room_off_with_its_fixtures_leaves_the_slide_to_the_scans_undo(
+        self, client: AsyncClient, sample_rig_data, sample_fixture_data,
+    ):
+        rig_id = await build_rig(client, sample_rig_data, sample_fixture_data)
+        answer = await applied_with_a_slide(client, rig_id)
+        slid = (await fixtures_by_name(client, rig_id))["Spot 1"]
+
+        removed = await client.delete(f"/api/rigs/{rig_id}/room-shell", params={"restore_fixtures": True})
+        assert removed.status_code == 200, removed.text
+        # As before #74, the slid fixture stays where it was slid; but its record is kept, not thrown away.
+        assert (await fixtures_by_name(client, rig_id))["Spot 1"] == slid
+        assert removed.json()["undo_available"] == 1
+        assert "Undo room scan moves still puts it back." in removed.json()["message"]
+        assert "no room scan moves to undo" not in removed.json()["message"]
+
+        undone = await client.post(f"/api/rigs/{rig_id}/room-scan/undo")
+        assert [entry["name"] for entry in undone.json()["pillar_slides_restored"]] == ["Spot 1"]
+        assert place((await fixtures_by_name(client, rig_id))["Spot 1"]) == point(
+            answer["applied"]["pillar_slides"][0]["from"],
+        )
+
+    @pytest.mark.asyncio
     async def test_a_scan_without_slides_answers_its_undo_as_before(
         self, client: AsyncClient, sample_rig_data, sample_fixture_data,
     ):
