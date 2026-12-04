@@ -128,6 +128,13 @@ class Play:
     analyser_bpm: np.ndarray = field(default_factory=lambda: np.zeros(0))
     send_learned: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
     send_correction_db: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    level_energy: np.ndarray = field(default_factory=lambda: np.zeros(0))   # the send-corrected level, per block
+    song_changes: List[float] = field(default_factory=list)                 # when the engine called a new song
+
+    @property
+    def learned_at(self) -> Optional[float]:
+        """When the analyser first trusted the send (#63), or None."""
+        return float(self.chunk_t[np.argmax(self.send_learned)]) if self.send_learned.any() else None
 
     @property
     def rig(self) -> np.ndarray:
@@ -138,8 +145,9 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
     """One fresh boot: this record through the analyser and the venue engine."""
     frame = {"steps": {}, "auto": {}}
     rec = {k: [] for k in ("locked", "bpm", "beats", "d5", "eff", "chase_off",
-                           "ct", "abpm", "learned", "corr")}
+                           "ct", "abpm", "learned", "corr", "lvl")}
     hits: List[Tuple[float, str]] = []
+    songs: List[float] = []
     state = {"engine": None, "analyzer": None, "last_hit": None, "n": 0}
 
     def on_start(engine, analyzer):
@@ -167,6 +175,13 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
             return inner_update(*a, **kw)
 
         engine.update = update
+        inner_song = engine._on_song_change
+
+        def song_change(*a, **kw):
+            songs.append(round(float(engine.time), 2))
+            return inner_song(*a, **kw)
+
+        engine._on_song_change = song_change
 
     def on_chunk(analysis, kwargs, t):
         meter = state["analyzer"].show_energy
@@ -174,6 +189,7 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
         rec["abpm"].append(float(kwargs.get("bpm") or 0.0))
         rec["learned"].append(bool(meter.send_learned))
         rec["corr"].append(float(meter.send_correction_db))
+        rec["lvl"].append(float(meter.level_energy))
 
     def on_frame(engine, t, captured):
         locked = bool(engine._clock_locked)
@@ -207,6 +223,7 @@ async def play(track: LB.Track, gain_db: float, rig: str = "club_night", seed: i
         analyser_bpm=np.asarray(rec["abpm"], dtype=float),
         send_learned=np.asarray(rec["learned"], dtype=bool),
         send_correction_db=np.asarray(rec["corr"], dtype=float),
+        level_energy=np.asarray(rec["lvl"], dtype=float), song_changes=songs,
     )
 
 
@@ -243,10 +260,41 @@ def tempo_report(p: Play) -> dict:
         i = min(len(p.t) - 1, int(np.searchsorted(p.t, at)))
         series.append([round(float(at)), _r(p.clock_bpm[i], 1)])
     out["bpm_every_10s"] = series
+    out.update(settled_report(p))
     if p.analyser_bpm.size:
         out["analyser_bpm_median"] = _r(np.median(p.analyser_bpm[p.chunk_t >= 10.0]) if np.any(p.chunk_t >= 10.0)
                                         else np.median(p.analyser_bpm), 1)
     return out
+
+
+def settled_report(p: Play, hold_s: float = 15.0) -> dict:
+    """When the clock first held one tempo, rather than merely raised its lock flag.
+
+    `steady_15s_from_s`: the first frame from which the clock stays locked and
+    within 2% of the tempo it has on that frame for `hold_s`. `held_from_s`:
+    the first frame from which it does so to the end of the play.
+    """
+    n = len(p.t)
+    bpm = np.where(p.locked, p.clock_bpm, np.nan)
+    if n == 0 or not np.isfinite(bpm).any():
+        return {"steady_15s_from_s": None, "held_from_s": None}
+    hi_b, lo_b = np.where(np.isfinite(bpm), bpm, np.inf), np.where(np.isfinite(bpm), bpm, -np.inf)
+    # Suffix extremes: an unlocked frame poisons every suffix that holds it.
+    suf_max = np.maximum.accumulate(hi_b[::-1])[::-1]
+    suf_min = np.minimum.accumulate(lo_b[::-1])[::-1]
+    ok_end = (suf_max <= bpm * (1 + TEMPO_STEADY_SHARE)) & (suf_min >= bpm * (1 - TEMPO_STEADY_SHARE))
+    held = np.flatnonzero(np.nan_to_num(ok_end, nan=0).astype(bool))
+    w = int(round(hold_s * LB.FPS))
+    steady = None
+    if n > w:
+        from numpy.lib.stride_tricks import sliding_window_view
+        win_max = sliding_window_view(hi_b, w).max(axis=1)
+        win_min = sliding_window_view(lo_b, w).min(axis=1)
+        start = bpm[: len(win_max)]
+        ok = (win_max <= start * (1 + TEMPO_STEADY_SHARE)) & (win_min >= start * (1 - TEMPO_STEADY_SHARE))
+        idx = np.flatnonzero(np.nan_to_num(ok, nan=0).astype(bool))
+        steady = float(p.t[idx[0]]) if idx.size else None
+    return {"steady_15s_from_s": _r(steady, 2), "held_from_s": _r(float(p.t[held[0]]), 2) if held.size else None}
 
 
 def section_report(p: Play) -> dict:
@@ -311,19 +359,23 @@ def off_report(p: Play) -> dict:
             "layer_zero_share": _r(layer_ok / frames) if frames else None,
             "wire_frames": wire_checked,
             "wire_zero_share": _r(wire_ok / wire_checked) if wire_checked else None,
-            "handover_frames": handover, "handover_frames_lit": handover_lit}
+            "handover_frames": handover, "handover_frames_lit": handover_lit,
+            # Every chase frame, handovers included: the plain "do off fixtures read 0" figure.
+            "wire_zero_share_all_frames": (_r((wire_ok + handover - handover_lit) / (wire_checked + handover))
+                                           if wire_checked + handover else None)}
 
 
-def beat_report(p: Play) -> dict:
+def beat_report(p: Play, after_s: float = 0.0) -> dict:
     """Do fixtures change on the clock's beat lines more than between them?
 
     Uses the engine's own clock, so it shows the render follows the clock;
-    whether the clock follows the music is the tempo report's job.
+    whether the clock follows the music is the tempo report's job. Only beats
+    from `after_s` on count.
     """
     def crossings(offset: float) -> np.ndarray:
         b = np.floor(p.clock_beats - offset)
         i = np.flatnonzero(np.diff(b) == 1) + 1
-        return i[p.locked[i] & (i >= 2) & (i + 1 < len(p.t))]
+        return i[p.locked[i] & (i >= 2) & (i + 1 < len(p.t)) & (p.t[i] >= after_s)]
 
     def share(idx: np.ndarray) -> Tuple[Optional[float], Optional[float]]:
         if not idx.size:
@@ -342,7 +394,9 @@ def report(p: Play) -> dict:
     return {"track": p.track, "gain_db": p.gain_db, "seconds": _r(p.t[-1] if len(p.t) else 0.0, 1),
             "tempo": tempo_report(p), "sections": section_report(p), "d5": d5_report(p),
             "d11": d11_report(p), "off_fixtures": off_report(p), "beats": beat_report(p),
-            "send": {"learned_at_s": _r(p.chunk_t[np.argmax(p.send_learned)], 1) if p.send_learned.any() else None,
+            "beats_after_send_learned": beat_report(p, p.learned_at) if p.learned_at is not None else None,
+            "song_changes_at_s": list(p.song_changes),
+            "send": {"learned_at_s": _r(p.learned_at, 1),
                      "final_correction_db": _r(p.send_correction_db[-1], 2) if p.send_correction_db.size else None}}
 
 
@@ -362,11 +416,31 @@ def compare_gains(ref: Play, other: Play, after_s: float = COMPARE_AFTER_S) -> d
         return out
     ra, rb = float(a[m].mean()), float(b[m].mean())
     windows = []
+    k = min(len(ref.chunk_t), len(other.chunk_t))
+
+    def chunk_mean(x: np.ndarray, cm: np.ndarray) -> Optional[float]:
+        return _r(float(x[:k][cm].mean()), 4) if x.size >= k and cm.any() else None
+
     for lo in np.arange(after_s, float(t[-1]), SAMPLE_EVERY_S):
         w = (t >= lo) & (t < lo + SAMPLE_EVERY_S)
         if w.sum() > 30:
             wa, wb = float(a[w].mean()), float(b[w].mean())
-            windows.append([round(float(lo)), _r(wa), _r(wb), within_tolerance(wb, wa)])
+            cm = (ref.chunk_t[:k] >= lo) & (ref.chunk_t[:k] < lo + SAMPLE_EVERY_S)
+            gap = (other.send_correction_db[:k] - ref.send_correction_db[:k]) if ref.send_correction_db.size >= k \
+                and other.send_correction_db.size >= k else np.zeros(0)
+            # [start s, rig ref, rig other, within #63, level_energy ref, level_energy other, correction gap dB]
+            windows.append([round(float(lo)), _r(wa), _r(wb), within_tolerance(wb, wa),
+                            chunk_mean(ref.level_energy, cm), chunk_mean(other.level_energy, cm),
+                            _r(float(gap[cm].mean()), 2) if gap.size and cm.any() else None])
+    learned = [x for x in (ref.learned_at, other.learned_at) if x is not None]
+    both_learned = max(learned) if len(learned) == 2 else None
+    if both_learned is not None:
+        ml = t >= max(after_s, both_learned)
+        if ml.any():
+            la, lb = float(a[ml].mean()), float(b[ml].mean())
+            out["after_both_learned"] = {"from_s": _r(both_learned, 1), "ref_mean": _r(la, 4), "other_mean": _r(lb, 4),
+                                         "rel_diff": _r((lb - la) / la, 3) if la > 0 else None,
+                                         "within_63_tolerance": within_tolerance(lb, la)}
     out.update({
         "ref_gain_db": ref.gain_db, "other_gain_db": other.gain_db,
         "ref_mean": _r(ra, 4), "other_mean": _r(rb, 4), "diff": _r(rb - ra, 4),
@@ -409,7 +483,7 @@ def _sections_brief(per: dict) -> str:
 
 
 def show(result: dict) -> None:
-    head = (f"{'record':<18} {'gain':>5} {'lock':>5} {'bpm':>6} {'p10-p90':>11} {'steady':>6} {'retk':>4} "
+    head = (f"{'record':<18} {'gain':>5} {'lock':>5} {'held15':>6} {'bpm':>6} {'p10-p90':>11} {'steady':>6} {'retk':>4} "
             f"{'drops at (s)':<18} {'D5 pk/sw':>8} {'D11':>4} {'off=0 L/W':>10} {'beat/ctl':>9}  rig mean/p95 by section")
     print("\n" + head)
     print("-" * len(head))
@@ -417,6 +491,7 @@ def show(result: dict) -> None:
         for r in rec["plays"]:
             tm, s, d5, off, bt = r["tempo"], r["sections"], r["d5"], r["off_fixtures"], r["beats"]
             lock = f"{tm['lock_s']:.1f}" if tm["lock_s"] is not None else "never"
+            held = f"{tm['steady_15s_from_s']:.1f}" if tm["steady_15s_from_s"] is not None else "never"
             bpm = f"{tm['bpm_median']:.1f}" if tm["bpm_median"] else "-"
             spread = f"{tm['bpm_p10']:.0f}-{tm['bpm_p90']:.0f}" if tm["bpm_median"] else "-"
             steady = f"{tm['bpm_steady_share'] * 100:.0f}%" if tm["bpm_steady_share"] is not None else "-"
@@ -424,7 +499,7 @@ def show(result: dict) -> None:
 
             def pct(x):
                 return "-" if x is None else f"{x * 100:.0f}%"
-            print(f"{rec['record'][:18]:<18} {r['gain_db']:>+5.0f} {lock:>5} {bpm:>6} {spread:>11} {steady:>6} "
+            print(f"{rec['record'][:18]:<18} {r['gain_db']:>+5.0f} {lock:>5} {held:>6} {bpm:>6} {spread:>11} {steady:>6} "
                   f"{tm['tempo_retakes']:>4} {drops[:18]:<18} {d5['picks']:>3}/{d5['switches']:<4} "
                   f"{r['d11']['count']:>4} {pct(off['layer_zero_share']):>4}/{pct(off['wire_zero_share']):<5} "
                   f"{pct(bt['beats_with_change_share']):>4}/{pct(bt['control_share']):<4}  "
@@ -436,7 +511,16 @@ def show(result: dict) -> None:
                   f"{gc['other_mean']:.4f} at {gc['other_gain_db']:+.0f} dB ({gc['rel_diff'] * 100:+.1f}%), "
                   f"#63 tolerance {'met' if gc['within_63_tolerance'] else 'MISSED'}; "
                   f"10 s windows all within from {gc['within_from_s']} s")
-    print("\nlock: seconds to the first beat clock lock.  retk: tempo re-takes over 1.5% in a frame.  "
+            al = gc.get("after_both_learned")
+            if al:
+                print(f"{'':<18} after both sends learned ({al['from_s']:.0f} s): rig {al['ref_mean']:.4f} / "
+                      f"{al['other_mean']:.4f} ({al['rel_diff'] * 100:+.1f}%), "
+                      f"#63 tolerance {'met' if al['within_63_tolerance'] else 'MISSED'}")
+        songs = [f"{r['gain_db']:+.0f} dB at {r['song_changes_at_s']}" for r in rec["plays"] if r["song_changes_at_s"]]
+        if songs:
+            print(f"{'':<18} engine called a new song: {'; '.join(songs)}")
+    print("\nlock: seconds to the first beat clock lock.  held15: first time the clock then held one tempo "
+          "(+-2%) for 15 s.  retk: tempo re-takes over 1.5% in a frame.  "
           "off=0 L/W: chase frames whose off fixtures are exactly 0 in D5's layer / on the wire.  "
           "beat/ctl: beats where a fixture moves >= 0.1, against the same at an off-beat phase.")
 

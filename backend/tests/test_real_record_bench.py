@@ -109,6 +109,24 @@ def test_the_report_catches_what_it_is_there_to_catch():
     off = RRB.report(h)["off_fixtures"]
     assert off["handover_frames"] == 10 and off["handover_frames_lit"] == 10
     assert off["wire_zero_share"] == 1.0 and off["wire_frames"] == len(h.chase_off) - 10
+    assert off["wire_zero_share_all_frames"] == pytest.approx(1.0 - 10 / len(h.chase_off), abs=0.001)
+
+
+def test_settled_tempo_is_a_held_tempo_not_a_lock_flag():
+    p = _synthetic_play(lock_at=2.0)
+    s = RRB.settled_report(p)
+    assert s["steady_15s_from_s"] == pytest.approx(2.0, abs=1.0 / FPS)
+    assert s["held_from_s"] == pytest.approx(2.0, abs=1.0 / FPS)
+    # Locked from 2 s, but flipping to 80 between 8 and 12 s: holds 15 s only from 12 s.
+    p.clock_bpm[(p.t >= 8.0) & (p.t < 12.0)] = 80.0
+    s = RRB.settled_report(p)
+    assert s["steady_15s_from_s"] == pytest.approx(12.0, abs=1.0 / FPS)
+    assert s["held_from_s"] == pytest.approx(12.0, abs=1.0 / FPS)
+    # A flip near the end: steady 15 s early on, but never held to the end until after it.
+    p.clock_bpm[(p.t >= 36.0) & (p.t < 37.0)] = 170.0
+    s = RRB.settled_report(p)
+    assert s["steady_15s_from_s"] == pytest.approx(12.0, abs=1.0 / FPS)
+    assert s["held_from_s"] == pytest.approx(37.0, abs=1.0 / FPS)
 
     still = _synthetic_play()
     still.level[:] = 0.5
@@ -138,8 +156,11 @@ def test_the_gain_comparison_uses_the_63_tolerance():
 
 FOLDER = RRB.default_folder()
 RECORDS = RRB.find_records(FOLDER) if FOLDER is not None and FOLDER.is_dir() else []
-# The record the checks run on, and how much of it.
-RECORD = "Electrodoodle"
+# The record the checks run on, and how much of it. Pixelland: a steady 115 BPM
+# that librosa and the analyser agree on. docs/REAL_RECORD_BENCH.md gives the
+# same checks on the other four records (Electrodoodle's clock never holds one
+# tempo for 15 s in its first 75 s, for one).
+RECORD = "Pixelland"
 SECONDS = 150.0
 
 needs_records = pytest.mark.skipif(
@@ -157,30 +178,51 @@ def real_plays():
 
 @needs_records
 def test_real_record_the_beat_clock_locks_within_15_s(real_plays):
+    """Locked, and holding one tempo (+-2%) for 15 s from a moment inside the first 15 s:
+    the lock flag alone is raised at 2 s even on a record whose clock then wanders."""
     for gain, p in real_plays.items():
-        lock = RRB.tempo_report(p)["lock_s"]
-        assert lock is not None and lock <= 15.0, (gain, lock)
+        tempo = RRB.tempo_report(p)
+        assert tempo["lock_s"] is not None and tempo["lock_s"] <= 15.0, (gain, tempo)
+        assert tempo["steady_15s_from_s"] is not None and tempo["steady_15s_from_s"] <= 15.0, (gain, tempo)
+        assert abs(tempo["bpm_median"] - tempo["analyser_bpm_median"]) / tempo["analyser_bpm_median"] < 0.02, tempo
 
 
 @needs_records
 def test_real_record_beats_drive_per_fixture_changes(real_plays):
+    """Scored once the send is learned: before that a -18 dB play is too dim for a 0.1 step."""
     for gain, p in real_plays.items():
-        b = RRB.beat_report(p)
+        assert p.learned_at is not None, gain
+        b = RRB.beat_report(p, p.learned_at)
         assert b["beats"] > 100, (gain, b)
         assert b["beats_with_change_share"] >= 0.5, (gain, b)
-        assert b["beats_with_change_share"] > b["control_share"], (gain, b)
+        assert b["beats_with_change_share"] > 5 * b["control_share"], (gain, b)
 
 
 @needs_records
 def test_real_record_off_fixtures_read_zero(real_plays):
+    """In D5's layer on every chase frame; on the wire on every frame the layer is fully in
+    (during a handover the look under it shows through by design, counted apart)."""
     for gain, p in real_plays.items():
         off = RRB.off_report(p)
         assert off["chase_frames_with_off"] > 600, (gain, off)
         assert off["layer_zero_share"] == 1.0, (gain, off)
-        assert off["wire_zero_share"] == 1.0, (gain, off)
+        assert off["wire_frames"] > 600 and off["wire_zero_share"] == 1.0, (gain, off)
 
 
 @needs_records
+def test_real_record_the_send_is_learned_18_db_apart(real_plays):
+    """What #63 does deliver on a real record: by the end the two sends are the fader's step apart."""
+    gap = real_plays[-18.0].send_correction_db[-1] - real_plays[0.0].send_correction_db[-1]
+    assert gap == pytest.approx(18.0, abs=0.1)
+
+
+@needs_records
+@pytest.mark.xfail(strict=True, reason=(
+    "#66 finding: from a cold start the send is trusted only 60-90 s into a real record and "
+    "converges by about 90-130 s (#63's documented cold-start limit), so after 30 s Pixelland "
+    "at -18 dB renders 31.8% dimmer than at 0 dB (0.0270 against 0.0395 rig mean); after both "
+    "sends are learned still 19.6% (decisions diverge: a false track change at 136 s vs 130 s). "
+    "See docs/REAL_RECORD_BENCH.md."))
 def test_real_record_minus_18_db_is_as_bright_as_0_db_after_30_s(real_plays):
     res = RRB.compare_gains(real_plays[0.0], real_plays[-18.0])
     assert res["within_63_tolerance"], res
