@@ -46,6 +46,12 @@ def showstate_engine():
     app.state.effects_engine, effects_api._effects_engine = saved
 
 
+def _feed(engine, level):
+    engine.update_audio(energy=level, bass=0.4, mid=0.4, high=0.3, spectral_flux=0.05, bpm=128,
+                        programme_level=0.6)
+    engine.update(1 / 60)
+
+
 VJ = {"type": "showstate", "version": 1, "source": "vj",
       "palette": {"keys": [[0, 255, 0], [255, 128, 0]]}, "energy": {"level": 0.8, "tier": "high"}}
 
@@ -88,6 +94,22 @@ class TestShowStateApi:
         assert body["message"]["type"] == "showstate" and body["message"]["version"] == 1
         assert body["link"]["role"] == "lead" and body["link"]["following"] is False
 
+    @pytest.mark.asyncio
+    async def test_get_showstate_carries_the_approved_tier(self, client: AsyncClient, showstate_engine):
+        """#75: calm / mid / high / peak on the approved lines, of the message's own level."""
+        for level, want in ((0.10, "calm"), (0.29, "calm"), (0.30, "mid"), (0.60, "high"), (0.90, "peak")):
+            _feed(showstate_engine, level)
+            message = (await client.get("/api/effects/showstate")).json()["message"]
+            assert message["version"] == 1 and message["version_minor"] == S.SCHEMA_VERSION_MINOR == 2
+            assert message["energy"]["level"] == pytest.approx(level, abs=1e-4)
+            assert message["energy"]["tier"] == want, (level, message["energy"])
+            assert message["energy"]["tier_index"] == S.TIERS.index(want)
+        # Going down, the tier is held 0.03 under its line (0.78 alone would be high).
+        _feed(showstate_engine, 0.78)
+        assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "peak"
+        _feed(showstate_engine, 0.70)
+        assert (await client.get("/api/effects/showstate")).json()["message"]["energy"]["tier"] == "high"
+
 
 @pytest.fixture
 def open_client(monkeypatch, showstate_engine):
@@ -115,4 +137,34 @@ def test_the_socket_streams_the_message_and_follows_the_vj(open_client, showstat
         link = showstate_engine.showstate_link
         assert link.accepted == 1 and link.refused == 3
         assert link.last.keys[0] == (0.0, 1.0, 0.0) and link.last.level == 0.8
+    showstate_engine.palette_settings.set(role="lead")
+
+
+def test_the_socket_carries_the_approved_tier_and_takes_peak_from_the_vj(open_client, showstate_engine):
+    """#75: the stream's tier is the approved one, and a followed VJ may send `peak`."""
+    showstate_engine.palette_settings.set(role="follow")
+    _feed(showstate_engine, 0.90)
+    with open_client.websocket_connect("/ws/showstate") as ws:
+        msg = ws.receive_json()
+        assert msg["version"] == 1 and msg["version_minor"] == 2
+        assert msg["energy"]["tier"] == "peak" and msg["energy"]["tier_index"] == 3
+        assert msg["energy"]["level"] == pytest.approx(0.90, abs=1e-4)
+        ws.send_json({"type": "showstate", "version": 1, "source": "vj", "energy": {"tier": "peak"}})
+        ws.send_json({"type": "showstate", "version": 1, "source": "vj", "energy": {"tier": "loud"}})
+        for _ in range(40):
+            msg = ws.receive_json()
+            link = showstate_engine.showstate_link
+            if link.accepted and link.refused:
+                break
+        assert link.accepted == 1 and link.refused == 1
+        assert link.last.tier == "peak" and link.last.level == pytest.approx(S.TIER_LEVELS["peak"])
+        assert link.last_error == "energy.tier must be calm, mid, high or peak"
+        # What the VJ sent never moves the published tier or level.
+        assert msg["energy"]["tier"] == "peak" and msg["energy"]["level"] == pytest.approx(0.90, abs=1e-4)
+        _feed(showstate_engine, 0.10)
+        for _ in range(40):
+            msg = ws.receive_json()
+            if msg["energy"]["tier"] != "peak":
+                break
+        assert msg["energy"]["tier"] == "calm" and msg["energy"]["tier_index"] == 0
     showstate_engine.palette_settings.set(role="lead")

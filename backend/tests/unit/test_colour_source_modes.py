@@ -277,7 +277,7 @@ def test_the_message_carries_the_sources_and_the_minor_version():
     engine = _engine(colour_source="manual", energy_source="follow_source")
     _run(engine, 30, 0.3)
     msg = engine.showstate_message()
-    assert msg["version"] == 1 and msg["version_minor"] == S.SCHEMA_VERSION_MINOR == 1
+    assert msg["version"] == 1 and msg["version_minor"] == S.SCHEMA_VERSION_MINOR == 2    # 2 since #75
     assert msg["colour_source"] == "manual" and msg["energy_source"] == "follow_source"
     assert msg["role"] == "lead" and msg["following"] is False
     assert msg["palette"]["name"] == "manual"
