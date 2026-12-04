@@ -190,7 +190,8 @@ between the corrections in dB.
    - The detector's docstring already says it is "not yet validated on recorded DJ sets, where
      chroma is less clean". This is the first evidence on recorded music.
 
-3. **The beat clock does not hold some records' tempo.**
+3. **The beat clock does not hold some records' tempo.** (Mostly fixed by #68; see the #68
+   section. Electrodoodle still follows its analyser's 3:2 re-reads.)
    - **Electrodoodle** is about 80 BPM (analyser 80.1, librosa 79.5). The clock locks at 2 s,
      but sits at about 120 (3:2) for most of the play and visits 150-175. It re-takes the tempo
      55-69 times, and holds one tempo for 15 s only from about 76 s.
@@ -326,6 +327,115 @@ Finding 2, fixed in `TrackChangeDetector` (`backend/app/services/audio/track_cha
     caught only on harmony.
   - 4:3 is not folded. Electrodoodle at -18 dB read 160.2 against a 120 reference for 7 s, and
     only its 0.43 confidence (gate 0.5) kept that from being a change.
+
+## #68: the beat clock holds real-record tempos
+
+Finding 3. Fixed in the engine's beat clock (`effects_engine.py`, `_beat_clock_observe`) and the
+analyser's tempo tracker (`tempo_tracker.py`).
+
+- **Before / after** (this bench, five records, 150 s; one run each side, 3-4 Dec 2026):
+
+  | record | gain | clock BPM median (p10-p90), before -> after | re-takes | held 15 s from | held to the end from |
+  |---|---|---|---|---|---|
+  | Electrodoodle | +0 | 119.8 (79.8-150.1) -> 80.7 (80.0-120.0) | 69 -> 7 | 77.18 -> 6.65 | 136.55 -> 114.67 |
+  | Electrodoodle | -18 | 119.7 (80.1-159.1) -> 80.7 (79.1-120.5) | 55 -> 7 | 75.2 -> 6.28 | 143.7 -> 143.7 |
+  | Exit the Premises | +0 | 128.4 (126.9-161.1) -> 128.1 (127.7-129.2) | 83 -> 15 | 13.9 -> 13.57 | 128.08 -> 13.57 |
+  | Exit the Premises | -18 | 128.4 (127.3-161.5) -> 128.1 (127.7-128.6) | 83 -> 15 | 15.2 -> 12.73 | 128.08 -> 12.73 |
+  | Pixelland | +0 | 115.0 (114.8-115.1) -> 115.0 (114.8-115.0) | 0 -> 0 | 2.1 -> 2.0 | 2.1 -> 2.0 |
+  | Pixelland | -18 | 115.0 (114.8-115.1) -> 115.0 (114.8-115.0) | 0 -> 0 | 1.97 -> 1.97 | 1.97 -> 1.97 |
+  | Raving Energy | +0 | 122.0 (121.9-122.1) -> 121.9 (121.9-122.0) | 2 -> 0 | 12.4 -> 4.13 | 12.4 -> 4.23 |
+  | Raving Energy | -18 | 122.0 (121.9-122.1) -> 121.9 (121.9-122.0) | 4 -> 0 | 12.4 -> 3.82 | 12.4 -> 3.87 |
+  | Rhinoceros | +0 | 125.9 (123.6-126.6) -> 126.1 (125.9-126.5) | 20 -> 3 | 29.73 -> 6.13 | 125.07 -> 114.58 |
+  | Rhinoceros | -18 | 126.0 (125.3-126.5) -> 126.1 (125.9-126.3) | 13 -> 1 | 4.83 -> 6.1 | 124.98 -> 6.1 |
+
+  - The clock at 10 s: Raving Energy 60.1 -> 121.7, Rhinoceros 63.0 -> 128.5 (0 dB), Electrodoodle
+    120.5 -> 81.5 (0 dB).
+  - Exit the Premises' 15 re-takes all fall before 13.3 s, when its analyser first publishes a
+    tempo; after that there are none (83 before, most of them 160 and 108).
+  - The opt-in bench test's lock check (held 15 s from inside the first 15 s, median within 2% of
+    the analyser's) now passes on all ten plays; before, it failed on four.
+  - No song changes in any play (#67 holds). Sections, D5, D11 and brightness were not compared
+    for this change.
+- **Cause 1: the comb re-took peaks that were not the beat.** The clock's tempo comb sees one
+  loudness value per analysis block, and on real records its best peak is often off the beat. It
+  re-took any peak that led by 10% for 0.2 s: 160 and 107 (5:4 and 5:6) on Exit the Premises
+  while the analyser said 128 at confidence 1.0, and 120, 150 and 180 on Electrodoodle. No list
+  of ratios covers those. The analyser was consulted only through its instantaneous confidence,
+  which on Electrodoodle reads 0 for 20 s at a time while it still names 80.
+- **Cause 2: the analyser published half tempo first.** On Raving Energy and Rhinoceros the clock
+  locked the right level at 1.95 s, then followed the analyser's first publication: 60.9 and 63.
+  At 4.1 s one long-window read at half tempo (confidence 1.0) was paired with two at the tempo
+  and won as "the more confident". The fast correction just after a publish never fired, because
+  the held-support veto counts the held tempo's own double and half, and so removed the recent
+  read it needed. The level then took the full 8 s (`LEVEL_UPDATES`). On Electrodoodle the
+  analyser first published 60 (3:4) and took until 17.9 s to reach 80.
+- **Fix, tracker:**
+  - The first tempo is the level most of the agreeing reads name, by summed confidence.
+  - For 4 s after the first publish, both windows naming another level (octave, 3:2 or 4:3) for
+    1 s corrects it, judged on the recent read before the held-support veto.
+  - Replayed: Raving Energy and Rhinoceros publish 121.9 and 126.0 at 4.1 s, and Electrodoodle
+    corrects 60 -> 80 at 5.6 s.
+- **Fix, clock: the analyser's tempo anchors it.**
+  - Once a drum-aware analyser has reached confidence 0.35 on a tempo, that tempo anchors the
+    clock for as long as the analyser names it, through zero-confidence stretches.
+  - Held within 6% of it, no comb challenger is taken, and the rate eases to the analyser's tempo
+    inside a 2% band. This changes the rate only, never the phase.
+  - Away from it, the clock moves to the anchor (at the analyser's tempo, the phase slewed in, not
+    snapped) only where the comb's own best is the anchor or a metrical level of it.
+  - Without a tempo confidence, or before the analyser is trusted, the clock is exactly as before.
+- **D6 still holds: an unambiguous comb overrules the anchor.**
+  - The analyser publishes a real change 3-4 s late, still at full confidence on the old tempo.
+    The musical 128 -> 150 test needs the phase back within 2 s, and the anchor alone failed it.
+  - The comb overrules the anchor when its best peak scores at least 0.85 of its onset mass, the
+    held tempo is under 0.6 of the best, the new tempo is no metrical level of the anchor, and all
+    of that holds for 0.2 s. The tempo taken is then held the same way for 4 s; after that, an
+    anchor still naming the old tempo takes the clock back.
+  - Measured on the comb where the old clock challenged: the records' spurious peaks reach 0.52
+    (Raving Energy), 0.60 (Exit the Premises) and 0.75 (Rhinoceros). Electrodoodle's loud 120 grid
+    reaches 1.17, but mostly at levels of 80; it overrules twice in a 0 dB play (57.2 s to 180,
+    68.6 s to 150, each a few seconds).
+  - The musical change overrules at +1.78 s with a 0.91 peak; the old clock took +1.76 s. The
+    margin is thin, and the thresholds were set on these six inputs.
+  - Synthetic 128 <-> 174 with the real analyser: followed at +4.0 to 4.5 s, the same as before
+    #68 (the analyser leads it there; 174/128 is close to 4:3, so it never overrules).
+- **A brief misread the comb does not hear moves nothing.** In the gain-free set's breakdown at
+  -6 dB, the analyser published 60.3 on a 128 BPM set at confidence 1.0, then decayed to 0 within
+  1.5 s. Following it, the clock sat at 60 for 14 s and `test_gain_free_brightness` failed. The
+  comb-level condition above keeps it out.
+- **Tests:**
+  - `tests/unit/test_beat_clock_anchor.py` (12, fast):
+    - 80 not read as 120, with a comb control that does read 120;
+    - 128 drum and bass never re-taken at 160 through the real analyser;
+    - the first-level choice and its correction in two updates;
+    - an ambiguous level kept;
+    - 128 <-> 174 still followed, with the phase continuous every frame;
+    - a brief misread ignored.
+    - Five of these fail on the code before #68: 80 read at 120.5, 128 re-taken at 159, the
+      first level, its correction, and 174 -> 128 drum and bass not held after the change. The
+      misread guard fails on the #68 commit before it.
+  - `tests/test_real_record_tempo_hold.py` (opt in): each record at 0 and -18 dB needs at least 60%
+    of its frames after 20 s within 4% of its tempo, and at most 10 re-takes after 20 s. 9 pass;
+    Electrodoodle at -18 dB is a strict xfail (below).
+  - The re-take window (after 20 s, like the share) was chosen after seeing that Exit the Premises'
+    15 all fall before its analyser publishes. The 60% and 4% were fixed before the after-run.
+  - No existing assertion, tolerance or marker was changed. The bench test's strict xfail
+    (brightness at -18 dB) still fails as it describes.
+- **Known limits:**
+  - Electrodoodle follows its analyser's own re-reads. The tracker hears 120 (3:2) at confidence
+    0.9-1.0 from about 67 s, when the recent window stops hearing 80 (support 0.12-0.4), so no
+    held-pulse test separates it from a real DJ move. It returns to 80 only at 113.9 s, because its
+    80 reads sit under the publish confidence.
+    - At -18 dB it also re-reads 120 and 160 from 127.8 to 143.7 s, at 0.49-0.52.
+    - Held: 57.4% of the frames after 20 s at -18 dB (the xfail); 0 dB passes.
+    - A confidence gate on 3:2 moves would also block the returns to 80 (confidence 0.40-0.41),
+      so it was not added.
+  - Rhinoceros at 0 dB still follows a one-second 126 -> 84 -> 126 re-read by the analyser at
+    112.9-114.4 s.
+  - On real records a real tempo change is followed when the analyser publishes it (about 3-4 s),
+    unless the comb is as plain as a synthetic one. D6's 2 s is held on the synthetic material it
+    is tested on, not shown on recorded music.
+  - Before the analyser first publishes (13.3 s on Exit the Premises), the comb chatters as
+    before.
 
 ## Known limits
 
