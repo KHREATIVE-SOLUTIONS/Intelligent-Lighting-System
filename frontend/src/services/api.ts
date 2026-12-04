@@ -1509,8 +1509,10 @@ export interface BuskingStatus {
 
 /** D12b, read only on the Dashboard: which palette libraries run and what each shows now. */
 export interface PaletteStatus {
-  settings: { colour: 'designed' | 'library'; gobo: 'off' | 'auto'; position: 'looks' | 'focus' };
-  defaults: { colour: string; gobo: string; position: string };
+  settings: { colour: 'designed' | 'library'; gobo: 'off' | 'auto'; position: 'looks' | 'focus'; cap?: PaletteCapSetting };
+  defaults: { colour: string; gobo: string; position: string; cap?: string };
+  /** #71: the palette cap; absent on an older backend. */
+  cap?: PaletteCapStatus;
   colour: {
     mode: 'designed' | 'library';
     scheme: string | null;
@@ -1539,6 +1541,34 @@ export interface PaletteStatus {
     room_targets: string[];
   };
 }
+
+/** #71: how many key colours the rig shows at once. */
+export type PaletteCapSetting = '2' | '3' | 'off';
+
+/** #71: the active rig palette the cap holds every colour to. */
+export interface PaletteCapStatus {
+  setting: PaletteCapSetting;
+  colours: 2 | 3 | null;
+  palette: string | null;
+  label: string | null;
+  keys: number[][] | null;
+  turn: number | null;
+  crossfading: boolean;
+  waiting: 'section' | 'drop' | 'turn' | null;
+  changes: number;
+  last_change: { kind: string; section: string; palette: string; ago_s: number } | null;
+}
+
+/** D12b and #71: the palette settings, saved on the backend in palettes.json. */
+export const palettesApi = {
+  status: async (): Promise<PaletteStatus> => (await api.get('/effects/palettes')).data,
+  set: async (body: {
+    colour?: string;
+    gobo?: string;
+    position?: string;
+    cap?: PaletteCapSetting;
+  }): Promise<PaletteStatus & { status: string }> => (await api.post('/effects/palettes', body)).data,
+};
 
 export type SmartHitType = 'drop' | 'impact' | 'accent' | 'pop';
 

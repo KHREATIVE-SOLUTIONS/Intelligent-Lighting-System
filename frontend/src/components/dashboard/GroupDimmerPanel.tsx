@@ -11,6 +11,7 @@ import {
 } from '@mui/material';
 import {
   groupDimmerApi,
+  palettesApi,
   type GroupDimmerCycle,
   type GroupDimmerDirection,
   type GroupDimmerEffect,
@@ -26,6 +27,7 @@ import DimmerLayerMixView from './DimmerLayerMix';
 import MoveLinkStatusView from './MoveLinkStatus';
 import SmartHitsStatusView from './SmartHitsStatus';
 import BuskingStatusView from './BuskingStatus';
+import PaletteCapView from './PaletteCapControl';
 
 export const EFFECT_LABELS: Record<GroupDimmerEffectName, string> = {
   beat_bump: 'Beat bump',
@@ -240,6 +242,7 @@ export default function GroupDimmerPanel() {
       <MoveLinkStatusView status={status?.move_link} />
       <SmartHitsStatusView status={status?.hits} />
       <BuskingStatusView status={status?.busking} />
+      <PaletteCapView cap={status?.busking?.palettes?.cap} onChange={(cap) => act(palettesApi.set({ cap }))} />
       <Box component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="Group" value={chosen} onChange={(e) => setGroup(e.target.value)} sx={{ minWidth: 140 }}>
           {groups.map((name) => (

@@ -14,6 +14,7 @@ vi.mock('../services/api', () => ({
     tap: (...a: unknown[]) => tap(...a),
     setAuto: vi.fn(),
   },
+  palettesApi: { set: vi.fn() },
 }));
 
 import GroupDimmerPanel from '../components/dashboard/GroupDimmerPanel';
