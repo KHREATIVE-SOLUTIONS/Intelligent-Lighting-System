@@ -171,6 +171,74 @@ def test_transition_rises_before_the_change_is_called():
     assert 0.0 < max(seen) < 1.0
 
 
+# ---------------------------------------------------------------------------
+# #77: beatmatched blends, called from sound and harmony moving together
+# ---------------------------------------------------------------------------
+
+def _bright_blend(blend_bars=64, incoming="e_flat"):
+    """The same tempo, the incoming record with a sound of its own (no low end,
+    16th hats). Over 64 bars the drift rule learns its key, so before #77 it was
+    never called."""
+    return SA.dj_mix_track(blend_bars=blend_bars, incoming=incoming, incoming_highpass_hz=400.0,
+                           name=f"beatmatch_{incoming}_{blend_bars}")
+
+
+@pytest.mark.parametrize("gain_db", [0.0, -18.0])
+def test_a_long_beatmatched_blend_into_a_new_sound_is_one_new_record(gain_db):
+    track = _bright_blend().with_gain_db(gain_db)
+    times, detector = _changes(track)
+    bar_s = 4 * 60.0 / track.bpm
+    end = _blend_end_s(track, blend_bars=64)
+
+    assert len(times) == 1, times
+    assert detector.cause == "beatmatch"
+    # Called once the incoming record carries the mix (measured -13.3 bars of a
+    # 64-bar blend: the incoming has about 90% of the power), never in its first
+    # three quarters, and no later than two bars after it ends.
+    assert end - 16 * bar_s <= times[0] <= end + 2 * bar_s, ((times[0] - end) / bar_s)
+
+
+def test_the_same_blend_without_the_beatmatch_path_is_missed(monkeypatch):
+    """The path is what calls it: switched off, the drift rule learns the new key."""
+    monkeypatch.setattr(TrackChangeDetector, "BLEND_HOLD_S", float("inf"))
+    times, _ = _changes(_bright_blend())
+    assert times == []
+
+
+def test_a_new_sound_in_the_same_key_is_the_same_record():
+    """Sound alone never calls: a record's own sections move it (Electrodoodle's
+    9 dB section with its harmony at home)."""
+    times, detector = _changes(_bright_blend(blend_bars=16, incoming="a_minor"))
+    assert times == [] and detector.track_id == 0
+
+
+def test_a_short_beatmatched_blend_into_a_new_sound_is_called_by_the_end():
+    track = _bright_blend(blend_bars=16)
+    times, _ = _changes(track)
+    bar_s = 4 * 60.0 / track.bpm
+    end = _blend_end_s(track, blend_bars=16)
+    assert len(times) == 1, times
+    assert end - 4 * bar_s <= times[0] <= end + 2 * bar_s, ((times[0] - end) / bar_s)
+
+
+def test_the_cause_of_each_change_is_published():
+    _, harmony = _changes(SA.dj_mix_track())
+    assert harmony.cause == "harmony"
+    readings = [(126.0, 1.0)] * 60 + [(134.0, 1.0)] * 60
+    detector = TrackChangeDetector(44100)
+    block = np.zeros(44100, dtype=np.float32)
+    for bpm, confidence in readings:
+        detector.push(block, bpm, confidence)
+    assert detector.track_id == 1 and detector.cause == "tempo"
+    assert TrackChangeDetector().cause is None
+
+
+def test_without_audio_bands_the_beatmatch_path_has_no_evidence():
+    """Frames fed with no band powers (as `_key_move` does) never reach it."""
+    times, detector = _key_move(between_s=36)
+    assert times == [] and detector.timbre_distance == 0.0
+
+
 async def test_the_analyzer_publishes_the_track():
     track = SA.dj_mix_track()
     analyzer = AudioAnalyzer()

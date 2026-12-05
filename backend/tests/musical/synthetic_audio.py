@@ -781,8 +781,12 @@ def dj_mix_track(
     incoming_bpm: Optional[float] = None,
     sample_rate: int = SAMPLE_RATE,
     name: Optional[str] = None,
+    incoming_highpass_hz: Optional[float] = None,
 ) -> SyntheticTrack:
     """Two records beatmatched and crossfaded with no gap, as a DJ mixes them.
+
+    `incoming_highpass_hz` gives the incoming record a sound of its own (no
+    low end, brighter), as a different production would have (#77).
 
     The incoming record starts at bar `outgoing_bars`, plays under the outgoing
     one for `blend_bars` on an equal-power crossfade, then carries on alone.
@@ -797,6 +801,8 @@ def dj_mix_track(
     a = _song_buffer(PROGRESSIONS["a_minor"], out_bars, bpm, sample_rate, rng_a)
     in_bpm = incoming_bpm or bpm
     b = _song_buffer(PROGRESSIONS[incoming], blend_bars + incoming_bars, in_bpm, sample_rate, rng_b, hats_per_beat=4)
+    if incoming_highpass_hz:
+        b = (_highpass(b, incoming_highpass_hz, sample_rate) * 1.5).astype(np.float32)
 
     start_b = int(round(outgoing_bars * bar_samples))
     blend_len = int(round(blend_bars * bar_samples))
