@@ -338,6 +338,8 @@ class AudioAnalyzer:
             "id": int(detector.track_id),
             "changed": bool(detector.changed),
             "transition": round(float(detector.transition), 3),
+            # What called the last change: tempo, harmony or beatmatch (#77).
+            "cause": detector.cause,
         }
 
     def _update_loudness(self, audio_data: np.ndarray) -> float:

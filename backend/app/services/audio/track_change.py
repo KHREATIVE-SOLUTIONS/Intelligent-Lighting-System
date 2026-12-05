@@ -61,6 +61,22 @@ after the rule engaged are learned too, and are caught only on tempo
 (Electrodoodle into Pixelland, 120 against 115 BPM, is missed). A modulation
 straight from home is still called. `MAX_DRIFT_S = float("inf")` restores the
 old harmony behaviour and keeps the tempo fix.
+
+Beatmatched blends (#77). A DJ blending the next record at the same tempo, in
+a near key, was never called: tempo does not move, the harmony stays under
+`NOVELTY_ON` or is learned by the drift rule. The detector also learns the
+record's sound (its power shares in 12 log bands, from the same FFT) and
+calls a change when sound and harmony have both moved away from the record's,
+together, for `BLEND_HOLD_S`. Either move alone is common inside one record;
+both together, held, is not on the five #66 records. Calls land after the
+blend, not on its last bar: +1 to +8 bars on the real blends measured
+(docs/REAL_RECORD_BENCH.md, #77). Blends between records that sound alike
+and share a key are still one record. The detector has no downbeat; the
+engine starts the new record's phrase grid on its own bar clock.
+
+Published too: `cause`, what called the last change ("tempo", "harmony",
+"beatmatch"), and `timbre_distance`, the window's sound against the record's
+in dB.
 """
 
 from collections import deque
@@ -96,6 +112,26 @@ class TrackChangeDetector:
     # double, or the dotted 3:2 either way) has not heard a new record (#67).
     TEMPO_METRIC_RATIOS = (1.0, 2.0, 0.5, 1.5, 2.0 / 3.0)
 
+    # Beatmatched mixes (#77). The record's sound is its share of power in
+    # TIMBRE_BANDS log bands; a window's timbre distance is the RMS difference
+    # in dB from the record's learned sound. Timbre and harmony that have both
+    # moved, together, for BLEND_HOLD_S is the next record taking over a blend,
+    # even when its key is near enough that harmony alone stays under NOVELTY_ON
+    # or would be learned by the drift rule. Each move alone is common inside
+    # one record (Electrodoodle's sound moves 9 dB with its harmony at home;
+    # Pixelland modulates with its sound at home). Replayed over the five #66
+    # records at full length, no record holds both for more than 1 s at these
+    # values; at 3.5 dB / 0.5 Pixelland holds both at 195 s, and with no hold
+    # Raving Energy's outro is called (266 s). `BLEND_HOLD_S = float("inf")`
+    # turns the path off.
+    TIMBRE_EDGES = (40.0, 16000.0)
+    TIMBRE_BANDS = 12
+    TIMBRE_FLOOR = 1e-3        # shares under this do not count (dB of share + floor)
+    TIMBRE_LEARN_DB = 2.0      # the record's sound only learns below this
+    BLEND_TIMBRE_DB = 4.0
+    BLEND_NOVELTY = 0.45
+    BLEND_HOLD_S = 3.0
+
     def __init__(self, sample_rate: int = 44100):
         self.sample_rate = int(sample_rate)
         self._build_pitch_map()
@@ -115,6 +151,11 @@ class TrackChangeDetector:
         midi = 69.0 + 12.0 * np.log2(freqs[self._bins] / 440.0)
         self._pitch_class = np.mod(np.rint(midi).astype(int), 12)
         self._window = np.hanning(self.FFT_SIZE).astype(np.float32)
+        edges = np.geomspace(self.TIMBRE_EDGES[0], self.TIMBRE_EDGES[1], self.TIMBRE_BANDS + 1)
+        band = np.digitize(freqs, edges) - 1
+        inside = (band >= 0) & (band < self.TIMBRE_BANDS)
+        self._timbre_bins = np.nonzero(inside)[0]
+        self._timbre_band = band[inside]
 
     def reset(self) -> None:
         self._buffer = np.zeros(self.FFT_SIZE, dtype=np.float32)
@@ -133,11 +174,22 @@ class TrackChangeDetector:
         self._tempo_ref: Optional[float] = None
         self._tempo_new: Optional[float] = None
         self._tempo_new_since: Optional[float] = None
+        self._acc_bands = np.zeros(self.TIMBRE_BANDS)
+        self._recent_bands: Deque[np.ndarray] = deque(maxlen=self._recent.maxlen)
+        self._reset_timbre()
 
         self.track_id = 0
         self.transition = 0.0
         self.changed = False
         self.novelty = 0.0
+        self.timbre_distance = 0.0
+        # What called the last change: "tempo", "harmony" or "beatmatch" (#77).
+        self.cause: Optional[str] = None
+
+    def _reset_timbre(self) -> None:
+        self._timbre_sum = np.zeros(self.TIMBRE_BANDS)
+        self._timbre_seconds = 0.0
+        self._blend_since: Optional[float] = None
 
     # ------------------------------------------------------------------
     # Input
@@ -159,24 +211,33 @@ class TrackChangeDetector:
         self._seconds += seconds
         self._acc_seconds += seconds
         if float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) >= self.SILENCE_RMS:
-            self._acc += self._chroma_frame()
+            chroma, bands = self._frame()
+            self._acc += chroma
+            self._acc_bands += bands
             self._acc_frames += 1
 
         if self._acc_seconds < self.UPDATE_S:
             return False
         self._acc_seconds -= self.UPDATE_S
         frame = self._acc / self._acc_frames if self._acc_frames else None
+        bands = self._acc_bands if self._acc_frames else None
         self._acc = np.zeros(12)
+        self._acc_bands = np.zeros(self.TIMBRE_BANDS)
         self._acc_frames = 0
-        self._update(frame, bpm, tempo_confidence)
+        self._update(frame, bpm, tempo_confidence, bands)
         return True
 
-    def _chroma_frame(self) -> np.ndarray:
-        spectrum = np.abs(np.fft.rfft(self._buffer * self._window))[self._bins]
-        power = spectrum.astype(np.float64) ** 2
-        chroma = np.bincount(self._pitch_class, weights=power, minlength=12)
+    def _frame(self):
+        """One FFT: the block's chroma (shares) and its band powers (#77)."""
+        power = np.abs(np.fft.rfft(self._buffer * self._window)).astype(np.float64) ** 2
+        chroma = np.bincount(self._pitch_class, weights=power[self._bins], minlength=12)
         total = chroma.sum()
-        return chroma / total if total > 0 else np.zeros(12)
+        bands = np.bincount(self._timbre_band, weights=power[self._timbre_bins],
+                            minlength=self.TIMBRE_BANDS)
+        return (chroma / total if total > 0 else np.zeros(12)), bands
+
+    def _chroma_frame(self) -> np.ndarray:
+        return self._frame()[0]
 
     # ------------------------------------------------------------------
     # Decision
@@ -206,10 +267,18 @@ class TrackChangeDetector:
         self._profile_sum += profile
         self._profile_seconds += self.UPDATE_S
 
-    def _update(self, frame: Optional[np.ndarray], bpm: Optional[float], tempo_confidence: float) -> None:
+    def _timbre_db(self, shares: np.ndarray) -> np.ndarray:
+        return 10.0 * np.log10(shares + self.TIMBRE_FLOOR)
+
+    def _update(self, frame: Optional[np.ndarray], bpm: Optional[float], tempo_confidence: float,
+                bands: Optional[np.ndarray] = None) -> None:
         now = self._seconds
         if frame is not None:
             self._recent.append(frame)
+        if bands is not None:
+            total = float(np.sum(bands))
+            if total > 0.0:
+                self._recent_bands.append(np.asarray(bands, dtype=np.float64) / total)
         window = np.mean(self._recent, axis=0) if self._recent else None
         tonal = (
             window is not None
@@ -220,13 +289,20 @@ class TrackChangeDetector:
         tempo_jumped = self._tempo_jumped(now, bpm, tempo_confidence, settled)
 
         if tempo_jumped and settled:
-            self._confirm(now, window if tonal else None)
+            self._confirm(now, window if tonal else None, "tempo")
             return
+
+        # The record's sound over the same window (#77). None without audio
+        # (no evidence either way).
+        timbre = (self._timbre_db(np.mean(self._recent_bands, axis=0))
+                  if len(self._recent_bands) >= self._recent_bands.maxlen // 2 else None)
 
         if not tonal:
             # Nothing to compare. An in-flight transition decays rather than
             # snapping back, so a drum-only bar in a blend does not restart it.
             self.novelty = 0.0
+            self.timbre_distance = 0.0
+            self._blend_since = None
             if self._novel_since is not None:
                 self.transition = max(0.0, self.transition - self.UPDATE_S / self.CONFIRM_S)
                 if self.transition <= 0.0:
@@ -236,11 +312,24 @@ class TrackChangeDetector:
 
         if self._profile_seconds < self.ESTABLISH_S:
             self._learn(window)
+            self._learn_timbre(timbre)
             self.novelty = 0.0
             self.transition = 0.0
             return
 
         self.novelty = self._distance(window, self._profile_sum)
+        self.timbre_distance = self._timbre_distance(timbre)
+        if not settled:
+            # A record's first half minute is its sound: learned whatever it is,
+            # so a change called inside a blend relearns from the incoming one.
+            self._learn_timbre(timbre)
+        elif timbre is not None and self.novelty < self.NOVELTY_LEARN \
+                and self.timbre_distance < self.TIMBRE_LEARN_DB:
+            self._learn_timbre(timbre)
+
+        if self._blend_moved(now, settled):
+            self._confirm(now, window, "beatmatch")
+            return
         if self.novelty < self.NOVELTY_LEARN:
             self._away_since = None
             self._drifted = False
@@ -264,7 +353,7 @@ class TrackChangeDetector:
             held = now - self._novel_since
             self.transition = min(1.0, held / self.CONFIRM_S)
             if held >= self.CONFIRM_S:
-                self._confirm(now, window)
+                self._confirm(now, window, "harmony")
             return
 
         # Back inside the track's own material.
@@ -273,6 +362,35 @@ class TrackChangeDetector:
         self.transition = 0.0
         if self.novelty < self.NOVELTY_LEARN or self._drifted:
             self._learn(window)
+
+    def _learn_timbre(self, timbre: Optional[np.ndarray]) -> None:
+        if timbre is not None:
+            self._timbre_sum += timbre
+            self._timbre_seconds += self.UPDATE_S
+
+    def _timbre_distance(self, timbre: Optional[np.ndarray]) -> float:
+        """RMS dB between the window's band shares and the record's sound; 0
+        without both."""
+        if timbre is None or self._timbre_seconds <= 0.0:
+            return 0.0
+        home = self._timbre_sum / (self._timbre_seconds / self.UPDATE_S)
+        return float(np.sqrt(np.mean((timbre - home) ** 2)))
+
+    def _blend_moved(self, now: float, settled: bool) -> bool:
+        """Sound and harmony both away from the record's, together, for
+        BLEND_HOLD_S: the next record has taken over a beatmatched blend (#77)."""
+        moved = (
+            settled
+            and self._timbre_seconds >= self.ESTABLISH_S
+            and self.timbre_distance >= self.BLEND_TIMBRE_DB
+            and self.novelty >= self.BLEND_NOVELTY
+        )
+        if not moved:
+            self._blend_since = None
+            return False
+        if self._blend_since is None:
+            self._blend_since = now
+        return now - self._blend_since >= self.BLEND_HOLD_S
 
     def _tempo_jumped(self, now: float, bpm: Optional[float], confidence: float,
                       settled: bool = True) -> bool:
@@ -314,10 +432,12 @@ class TrackChangeDetector:
             return False
         return True
 
-    def _confirm(self, now: float, window: Optional[np.ndarray]) -> None:
+    def _confirm(self, now: float, window: Optional[np.ndarray], cause: str = "harmony") -> None:
         self.track_id += 1
         self.changed = True
         self.transition = 1.0
+        self.cause = cause
+        self._reset_timbre()
         heard = list(self._pending)
         if window is not None:
             heard.append(window)
