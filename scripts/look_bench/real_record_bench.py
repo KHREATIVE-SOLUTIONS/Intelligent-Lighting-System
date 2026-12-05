@@ -69,7 +69,9 @@ SAMPLE_EVERY_S = 10.0
 
 def default_folder() -> Optional[Path]:
     env = os.environ.get("LIS_REAL_TRACKS")
-    if env:
+    # A folder path names the records; any other value (`LIS_REAL_TRACKS=1`) only
+    # opts in, and the records are looked for in the usual place (#77).
+    if env and Path(env).is_dir():
         return Path(env)
     for parent in [LB.ROOT, *LB.ROOT.parents]:
         candidate = parent / ".grok-team" / "tracks"
